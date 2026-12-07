@@ -7,6 +7,7 @@ from joseph_api import AuthDeclaration, Credentials, RevisionRecord
 from joseph_dal import CapabilityDeclaration, Window, locate
 
 from .client import IfindClient
+from .contract_day import ContractDaySample
 from .model import SCHEMAS, SOURCE, CandidateSet, validate_interval
 from .revision import Sample, SamplePins, publish_sample
 
@@ -51,6 +52,9 @@ class IfindProvider:
         bars = self._client.fetch_bars(trade_date, contract, start, end)
         self._sample = Sample(contracts=contracts, bars=bars)
         return self._sample
+
+    def acquire_contract_day(self, trade_date: date, contract: str) -> ContractDaySample:
+        return self._client.fetch_contract_day(trade_date, contract)
 
     def export(self, capability: str, window: Window | None, out_dir: Path) -> RevisionRecord:
         if self._sample is None:

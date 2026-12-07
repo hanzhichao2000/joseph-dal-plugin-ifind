@@ -1,0 +1,109 @@
+"""Verified offline row model for a single physical CFFEX contract and day."""
+
+import re
+from datetime import date, datetime, time
+from typing import Annotated, Literal, Self
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from .model import ContractCode, Number, _Payload
+
+CONTRACT_DAY = "contract-day"
+CONTRACT_DAY_SCHEMA = "ifind-contract-day-offline-1"
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+DAY_FIELDS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "open_interest",
+    "settle",
+    "listing_date",
+    "maturity_date",
+    "multiplier",
+)
+
+Nonnegative = Annotated[Number, Field(ge=0)]
+Positive = Annotated[Number, Field(gt=0)]
+Nonempty = Annotated[str, Field(min_length=1)]
+
+
+def validate_closed_trade_date(trade_date: date) -> None:
+    now = datetime.now(SHANGHAI)
+    # The latest regular CFFEX close is 15:15 Shanghai time.
+    if trade_date > now.date() or (trade_date == now.date() and now.time() < time(15, 15)):
+        raise ValueError("select a closed CFFEX trading date")
+
+
+def contract_product(contract: str) -> str:
+    match = re.fullmatch(r"([A-Z]{1,3})[0-9]{2}(?:0[1-9]|1[0-2])\.CFE", contract)
+    if match is None:
+        raise ValueError("expected a physical CFFEX futures contract")
+    return match[1]
+
+
+class FieldSource(_Payload):
+    endpoint: Nonempty
+    source_field: Nonempty
+    unit: Nonempty
+
+
+class ContractDayRow(_Payload):
+    day: date
+    product: str
+    symbol: ContractCode
+    open: Number | None
+    high: Number | None
+    low: Number | None
+    close: Number | None
+    volume: Nonnegative | None
+    open_interest: Nonnegative | None
+    settle: Number | None
+    listing_date: date | None
+    maturity_date: date | None
+    multiplier: Positive | None
+    availability: dict[str, AwareDatetime | None]
+    provenance: dict[str, FieldSource]
+    missing: dict[str, Literal["missing", "unsupported"]]
+
+    @model_validator(mode="after")
+    def validate_row(self) -> Self:
+        if self.product != contract_product(self.symbol):
+            raise ValueError("product differs from the physical contract")
+        if self.availability.keys() != set(DAY_FIELDS):
+            raise ValueError("expected an availability entry for every contract-day field")
+        present = {name for name in DAY_FIELDS if getattr(self, name) is not None}
+        absent = set(DAY_FIELDS) - present
+        if self.provenance.keys() != present or self.missing.keys() != absent:
+            raise ValueError(
+                "value provenance and missing diagnostics must match the sample fields"
+            )
+        if any(self.availability[name] is not None for name in absent):
+            raise ValueError("missing values cannot carry visibility timestamps")
+        prices = [
+            value for value in (self.open, self.high, self.low, self.close) if value is not None
+        ]
+        if self.low is not None and self.low > min(prices):
+            raise ValueError("invalid low price")
+        if self.high is not None and self.high < max(prices):
+            raise ValueError("invalid high price")
+        if self.listing_date is not None and self.listing_date > self.day:
+            raise ValueError("listing date follows trade date")
+        if self.maturity_date is not None and self.maturity_date < self.day:
+            raise ValueError("maturity date precedes trade date")
+        return self
+
+
+class ContractDaySample(_Payload):
+    trade_date: date
+    contract: ContractCode
+    rows: Annotated[tuple[ContractDayRow, ...], Field(min_length=1, max_length=1)]
+
+    @model_validator(mode="after")
+    def validate_coordinates(self) -> Self:
+        (row,) = self.rows
+        if (row.day, row.symbol) != (self.trade_date, self.contract):
+            raise ValueError("contract-day row does not match the selected contract and trade date")
+        return self
