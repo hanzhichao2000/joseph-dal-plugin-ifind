@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "joseph-dal-ifind"
+version = "0.1.0"
+description = "Private iFinD provider for bounded CFFEX samples."
+requires-python = ">=3.11"
+dependencies = [
+    "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@f3fd16c7fb1bc301a37f276d7909de0dda58644a",
+    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@58a5290ed22e46168a28745be85b1378098a89fe",
+    "pydantic>=2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.17.6"]
+
+[project.scripts]
+joseph-ifind = "joseph_dal_ifind.cli:main"
+
+[project.entry-points."joseph_dal.providers"]
+ifind = "joseph_dal_ifind.provider:IfindProvider"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
