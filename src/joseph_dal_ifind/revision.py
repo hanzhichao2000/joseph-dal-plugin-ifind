@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -57,6 +58,12 @@ class SamplePins(_Payload):
     contracts: RevisionRecord
     bars: RevisionRecord
 
+    def to_bytes(self) -> bytes:
+        return self.model_dump_json().encode("utf-8")
+
+    def sha256(self) -> str:
+        return hashlib.sha256(self.to_bytes()).hexdigest()
+
 
 def _stage_payload(
     payload: ContractList | Bars, capability: str, window: Window | None, out_dir: Path
@@ -91,7 +98,7 @@ def publish_sample(sample: Sample, root: Path) -> SamplePins:
     )
     bars = publish_revision(sample, CONTRACT_BARS, window, root / "bars", receipt_name=RECEIPT)
     pins = SamplePins(trade_date=day, contract=sample.bars.contract, contracts=contracts, bars=bars)
-    _save_pins(root, pins.model_dump_json().encode("utf-8"))
+    _save_pins(root, pins.to_bytes())
     return pins
 
 
@@ -118,8 +125,15 @@ def _read_payload(root: Path, capability: str, pin: RevisionRecord) -> bytes:
     return admit_receipt_file(root, RECEIPT, pin).read_bytes(DATA)
 
 
-def replay_sample(root: Path) -> Sample:
-    pins = SamplePins.model_validate_json((root / PINS).read_bytes(), strict=True)
+def replay_sample(root: Path, *, expected_pins_sha256: str) -> Sample:
+    if not isinstance(expected_pins_sha256, str) or not re.fullmatch(
+        r"[0-9a-fA-F]{64}", expected_pins_sha256
+    ):
+        raise RevisionVerificationError("expected pins SHA-256 must be 64 hexadecimal characters")
+    data = (root / PINS).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_pins_sha256.lower():
+        raise RevisionVerificationError("sample pins SHA-256 mismatch")
+    pins = SamplePins.model_validate_json(data, strict=True)
     contracts = ContractList.model_validate_json(
         _read_payload(root / "contracts", CONTRACT_LIST, pins.contracts), strict=True
     )

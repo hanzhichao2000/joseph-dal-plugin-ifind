@@ -1,6 +1,7 @@
 """Explicit live acquisition and pinned-only offline replay commands."""
 
 import argparse
+import json
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -29,10 +30,17 @@ def main(argv: list[str] | None = None) -> int:
         "replay", help="read a sample using the independently saved pins"
     )
     replay.add_argument("sample_dir", type=Path)
+    replay.add_argument(
+        "--expected-pins-sha256",
+        required=True,
+        metavar="HEX",
+        help="SHA-256 recorded independently when the sample was published",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "replay":
-            print(replay_sample(args.sample_dir).model_dump_json())
+            sample = replay_sample(args.sample_dir, expected_pins_sha256=args.expected_pins_sha256)
+            print(sample.model_dump_json())
         else:
             _publish(args)
     except (OSError, RuntimeError, ValueError, RevisionVerificationError) as exc:
@@ -54,7 +62,7 @@ def _publish(args: argparse.Namespace) -> None:
     provider = IfindProvider(credentials=resolve_auth(IfindProvider.auth))
     provider.acquire(args.trade_date, start, end, candidates=candidates, contract=args.contract)
     pins = provider.publish(args.sample_dir)
-    print(pins.model_dump_json())
+    print(json.dumps({"pins_sha256": pins.sha256(), "pins": pins.model_dump(mode="json")}))
 
 
 if __name__ == "__main__":

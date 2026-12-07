@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import date, datetime
 from http.client import BadStatusLine, IncompleteRead
 from traceback import format_exception
@@ -194,12 +196,18 @@ def test_cli_publish_and_pinned_replay(monkeypatch, tmp_path, capsys):
     )
     pins_json = capsys.readouterr().out
     assert SECRET not in pins_json
-    assert SamplePins.model_validate_json(pins_json).contract == CODE
+    published = json.loads(pins_json)
+    assert SamplePins.model_validate(published["pins"]).contract == CODE
+    expected_digest = published["pins_sha256"]
+    assert expected_digest == hashlib.sha256((root / "pins.json").read_bytes()).hexdigest()
     for path in root.rglob("*.json"):
         assert SECRET.encode() not in path.read_bytes()
     monkeypatch.delenv("JOSEPH_IFIND_REFRESH_TOKEN")
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: pytest.fail("queried iFinD"))
-    assert main(["replay", str(root)]) == 0
+    with pytest.raises(SystemExit) as missing:
+        main(["replay", str(root)])
+    assert missing.value.code == 2
+    assert main(["replay", str(root), "--expected-pins-sha256", expected_digest]) == 0
     replayed = Sample.model_validate_json(capsys.readouterr().out)
     assert replayed.contracts.contracts == (CODE,)
     assert replayed.contracts.candidates == scope

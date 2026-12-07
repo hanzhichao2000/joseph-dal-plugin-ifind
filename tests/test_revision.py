@@ -1,15 +1,17 @@
+import hashlib
 import os
 import stat
 import subprocess
 import sys
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from joseph_dal.exceptions import RevisionVerificationError
 from joseph_dal.verify import admit_receipt_file
 
 from joseph_dal_ifind.model import Bars, CandidateSet, ContractList, PriceBar
-from joseph_dal_ifind.revision import Sample, publish_sample, replay_sample
+from joseph_dal_ifind.revision import Sample, SamplePins, publish_sample, replay_sample
 
 DAY = date(2026, 12, 4)
 CODE = "IF2612.CFE"
@@ -40,10 +42,15 @@ def sample(basis="synthetic test candidates"):
     )
 
 
+def _pins_digest(root: Path) -> str:
+    return hashlib.sha256((root / "pins.json").read_bytes()).hexdigest()
+
+
 def test_round_trip(tmp_path):
     expected = sample()
     pins = publish_sample(expected, tmp_path)
-    assert replay_sample(tmp_path) == expected
+    assert pins.sha256() == _pins_digest(tmp_path)
+    assert replay_sample(tmp_path, expected_pins_sha256=pins.sha256().upper()) == expected
     assert pins.contracts.revision_id != pins.bars.revision_id
 
 
@@ -62,17 +69,17 @@ def test_payloads_are_private_under_existing_shared_root(tmp_path):
 
 
 def test_tampering(tmp_path):
-    publish_sample(sample(), tmp_path)
+    pins = publish_sample(sample(), tmp_path)
     (tmp_path / "contracts" / "data.json").write_text("{}")
     with pytest.raises(RevisionVerificationError, match="size or digest mismatch"):
-        replay_sample(tmp_path)
+        replay_sample(tmp_path, expected_pins_sha256=pins.sha256())
 
 
 def test_missing_receipt_does_not_fall_back(tmp_path):
-    publish_sample(sample(), tmp_path)
+    pins = publish_sample(sample(), tmp_path)
     (tmp_path / "bars" / "receipt.json").unlink()
     with pytest.raises(RevisionVerificationError, match="cannot open revision receipt"):
-        replay_sample(tmp_path)
+        replay_sample(tmp_path, expected_pins_sha256=pins.sha256())
 
 
 def test_pin_differs_from_receipt(tmp_path):
@@ -82,7 +89,7 @@ def test_pin_differs_from_receipt(tmp_path):
         pins.model_copy(update={"bars": wrong_pin}).model_dump_json()
     )
     with pytest.raises(RevisionVerificationError, match="pin mismatch"):
-        replay_sample(tmp_path)
+        replay_sample(tmp_path, expected_pins_sha256=_pins_digest(tmp_path))
 
 
 @pytest.mark.parametrize("change", [{"source": "foreign"}, {"schema_version": "unknown"}])
@@ -99,7 +106,7 @@ def test_matching_pin_and_receipt_are_incompatible(tmp_path, change):
         pins.model_copy(update={"bars": wrong_pin}).model_dump_json()
     )
     with pytest.raises(RevisionVerificationError, match="unexpected iFinD source"):
-        replay_sample(tmp_path)
+        replay_sample(tmp_path, expected_pins_sha256=_pins_digest(tmp_path))
 
 
 def test_swapped_capabilities_are_incompatible(tmp_path):
@@ -111,7 +118,7 @@ def test_swapped_capabilities_are_incompatible(tmp_path):
     swapped = pins.model_copy(update={"contracts": pins.bars, "bars": pins.contracts})
     (tmp_path / "pins.json").write_text(swapped.model_dump_json())
     with pytest.raises(RevisionVerificationError, match="unexpected iFinD source"):
-        replay_sample(tmp_path)
+        replay_sample(tmp_path, expected_pins_sha256=_pins_digest(tmp_path))
 
 
 def test_cannot_replace_fixed_revision(tmp_path):
@@ -120,12 +127,12 @@ def test_cannot_replace_fixed_revision(tmp_path):
     assert publish_sample(sample(), sample_root) == first
     with pytest.raises(RevisionVerificationError, match="pin mismatch"):
         publish_sample(sample("different basis"), sample_root)
-    assert replay_sample(sample_root) == sample()
+    assert replay_sample(sample_root, expected_pins_sha256=first.sha256()) == sample()
 
 
 def test_replay_fresh_process_with_no_live_client_or_credentials(tmp_path):
     expected = sample()
-    publish_sample(expected, tmp_path)
+    pins = publish_sample(expected, tmp_path)
     script = """
 import socket
 import sys
@@ -138,11 +145,14 @@ class BlockLiveClient:
 sys.meta_path.insert(0, BlockLiveClient())
 socket.create_connection = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('network'))
 from joseph_dal_ifind.cli import main
-raise SystemExit(main(['replay', sys.argv[1]]))
+raise SystemExit(main(['replay', sys.argv[1], '--expected-pins-sha256', sys.argv[2]]))
 """
     env = {key: value for key, value in os.environ.items() if key in {"PATH", "PYTHONPATH"}}
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)], env=env, check=True, capture_output=True
+        [sys.executable, "-c", script, str(tmp_path), pins.sha256()],
+        env=env,
+        check=True,
+        capture_output=True,
     )
     assert Sample.model_validate_json(result.stdout) == expected
 
@@ -189,4 +199,34 @@ def test_rejects_pair_with_individually_valid_inputs(tmp_path, mismatch):
         original_pins.model_copy(update={"bars": alternate_pins.bars}).model_dump_json()
     )
     with pytest.raises(RevisionVerificationError, match="sample"):
-        replay_sample(root)
+        replay_sample(root, expected_pins_sha256=_pins_digest(root))
+
+
+def test_replaced_sample_is_rejected_by_original_digest(tmp_path):
+    root = tmp_path / "sample"
+    expected = publish_sample(sample(), root).sha256()
+    swapped = sample("replacement candidate basis")
+    alternate = tmp_path / "alternate"
+    swapped_digest = publish_sample(swapped, alternate).sha256()
+    root.rename(tmp_path / "original")
+    alternate.rename(root)
+
+    assert replay_sample(root, expected_pins_sha256=swapped_digest) == swapped
+    with pytest.raises(RevisionVerificationError, match="sample pins SHA-256 mismatch"):
+        replay_sample(root, expected_pins_sha256=expected)
+
+
+def test_pins_digest_checked_before_parsing(tmp_path, monkeypatch):
+    pins = publish_sample(sample(), tmp_path)
+    (tmp_path / "pins.json").write_bytes(b"corrupt")
+    monkeypatch.setattr(
+        SamplePins, "model_validate_json", lambda *a, **kw: pytest.fail("parsed pins")
+    )
+    with pytest.raises(RevisionVerificationError, match="sample pins SHA-256 mismatch"):
+        replay_sample(tmp_path, expected_pins_sha256=pins.sha256())
+
+
+@pytest.mark.parametrize("digest", ["", "0" * 63, "g" * 64, "0" * 64 + "\n"])
+def test_invalid_digest_is_rejected_before_sample_access(tmp_path, digest):
+    with pytest.raises(RevisionVerificationError, match="64 hexadecimal characters"):
+        replay_sample(tmp_path / "nonexistent", expected_pins_sha256=digest)
