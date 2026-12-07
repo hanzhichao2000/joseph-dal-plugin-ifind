@@ -1,0 +1,61 @@
+"""Explicit live acquisition and pinned-only offline replay commands."""
+
+import argparse
+from datetime import date, datetime, time
+from pathlib import Path
+
+from joseph_dal.exceptions import RevisionVerificationError
+
+from .model import CandidateSet
+from .revision import replay_sample
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="joseph-ifind")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+    publish = subcommands.add_parser("publish", help="acquire and publish one private sample")
+    publish.add_argument("sample_dir", type=Path)
+    publish.add_argument("--trade-date", required=True, type=date.fromisoformat)
+    publish.add_argument("--start", required=True, type=time.fromisoformat, help="China local time")
+    publish.add_argument("--end", required=True, type=time.fromisoformat, help="China local time")
+    publish.add_argument(
+        "--candidates",
+        type=Path,
+        required=True,
+        help="JSON candidate set with trade_date, basis and contracts",
+    )
+    publish.add_argument("--contract", help="explicit physical iFinD contract from the day's list")
+    replay = subcommands.add_parser(
+        "replay", help="read a sample using the independently saved pins"
+    )
+    replay.add_argument("sample_dir", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "replay":
+            print(replay_sample(args.sample_dir).model_dump_json())
+        else:
+            _publish(args)
+    except (OSError, RuntimeError, ValueError, RevisionVerificationError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    return 0
+
+
+def _publish(args: argparse.Namespace) -> None:
+    from joseph_api import resolve_auth
+
+    from .client import SHANGHAI
+    from .provider import IfindProvider
+
+    if args.start.tzinfo is not None or args.end.tzinfo is not None:
+        raise ValueError("enter --start and --end as local times without an offset")
+    start = datetime.combine(args.trade_date, args.start, SHANGHAI)
+    end = datetime.combine(args.trade_date, args.end, SHANGHAI)
+    candidates = CandidateSet.model_validate_json(args.candidates.read_bytes(), strict=True)
+    provider = IfindProvider(credentials=resolve_auth(IfindProvider.auth))
+    provider.acquire(args.trade_date, start, end, candidates=candidates, contract=args.contract)
+    pins = provider.publish(args.sample_dir)
+    print(pins.model_dump_json())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,115 @@
+"""Normalized CFFEX sample values stored in verified revision payloads."""
+
+import hashlib
+from datetime import date, datetime, timedelta
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+CONTRACT_LIST = "ifind-cffex-contract-list"
+CONTRACT_BARS = "contract-bars-5m"
+SOURCE = "ifind"
+SCHEMAS = {CONTRACT_LIST: "ifind-contract-list-1", CONTRACT_BARS: "ifind-contract-bars-5m-1"}
+ContractCode = Annotated[str, Field(pattern=r"^[A-Z]{1,3}[0-9]{4}\.CFE$")]
+Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+
+
+class _Payload(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class CandidateSet(_Payload):
+    trade_date: date
+    basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    contracts: Annotated[tuple[ContractCode, ...], Field(min_length=1)]
+
+    @field_validator("contracts")
+    @classmethod
+    def order_contracts(cls, contracts: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(contracts)) != len(contracts):
+            raise ValueError("duplicate physical contract")
+        return tuple(sorted(contracts))
+
+    def digest(self) -> str:
+        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()
+
+
+class ContractList(_Payload):
+    trade_date: date
+    exchange: Literal["CFFEX"] = "CFFEX"
+    coverage: Literal["trade-observed"] = "trade-observed"
+    candidates: CandidateSet
+    candidate_digest: str
+    contracts: Annotated[tuple[ContractCode, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if self.candidates.trade_date != self.trade_date:
+            raise ValueError("candidate set must be for the requested trade date")
+        if self.candidate_digest != self.candidates.digest():
+            raise ValueError("candidate set digest mismatch")
+        if tuple(sorted(set(self.contracts))) != self.contracts:
+            raise ValueError("traded contracts must be unique and sorted")
+        if not set(self.contracts).issubset(self.candidates.contracts):
+            raise ValueError("traded contracts must come from the candidate set")
+        return self
+
+
+class PriceBar(_Payload):
+    timestamp: datetime
+    open: Number
+    high: Number
+    low: Number
+    close: Number
+    volume: Annotated[Number, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def validate_prices(self) -> Self:
+        if not self.low <= min(self.open, self.close) <= max(self.open, self.close) <= self.high:
+            raise ValueError("invalid OHLC price bounds")
+        return self
+
+
+class Bars(_Payload):
+    trade_date: date
+    exchange: Literal["CFFEX"] = "CFFEX"
+    contract: ContractCode
+    start: datetime
+    end: datetime
+    timestamp_label: Literal["bar-end"] = "bar-end"
+    volume_unit: Literal["ifind-native"] = "ifind-native"
+    rows: Annotated[tuple[PriceBar, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> Self:
+        validate_interval(self.trade_date, self.start, self.end)
+        previous = None
+        for row in self.rows:
+            check_clock(self.trade_date, row.timestamp)
+            if not self.start <= row.timestamp <= self.end:
+                raise ValueError("bar outside requested interval")
+            if previous is not None and row.timestamp <= previous:
+                raise ValueError("bar timestamps must be unique and increasing")
+            previous = row.timestamp
+        return self
+
+
+def check_clock(trade_date: date, timestamp: datetime) -> None:
+    if timestamp.utcoffset() != timedelta(hours=8) or timestamp.date() != trade_date:
+        raise ValueError("time must be on the trade date in China Standard Time (+08:00)")
+    if timestamp.minute % 5 or timestamp.second or timestamp.microsecond:
+        raise ValueError("time must be aligned to the five-minute grid")
+
+
+def validate_interval(trade_date: date, start: datetime, end: datetime) -> None:
+    check_clock(trade_date, start)
+    check_clock(trade_date, end)
+    if start >= end:
+        raise ValueError("bar start must precede end")
