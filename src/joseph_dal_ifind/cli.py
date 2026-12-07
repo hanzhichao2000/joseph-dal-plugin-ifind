@@ -8,7 +8,7 @@ from pathlib import Path
 from joseph_dal.exceptions import RevisionVerificationError
 
 from .model import CandidateSet
-from .revision import replay_sample
+from .revision import publish_contract_day, replay_contract_day, replay_sample
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,6 +29,37 @@ def main(argv: list[str] | None = None) -> int:
     replay = subcommands.add_parser(
         "replay", help="read a sample using the independently saved pins"
     )
+    _replay_arguments(replay)
+    publish_day = subcommands.add_parser(
+        "publish-contract-day", help="acquire and publish one physical CFFEX contract-day row"
+    )
+    publish_day.add_argument("sample_dir", type=Path)
+    publish_day.add_argument("--trade-date", required=True, type=date.fromisoformat)
+    publish_day.add_argument("--contract", required=True, help="physical iFinD contract code")
+    replay_day = subcommands.add_parser(
+        "replay-contract-day", help="read a verified contract-day revision offline"
+    )
+    _replay_arguments(replay_day)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "replay":
+            sample = replay_sample(args.sample_dir, expected_pins_sha256=args.expected_pins_sha256)
+            print(sample.model_dump_json())
+        elif args.command == "replay-contract-day":
+            day = replay_contract_day(
+                args.sample_dir, expected_pins_sha256=args.expected_pins_sha256
+            )
+            print(day.model_dump_json())
+        elif args.command == "publish-contract-day":
+            _publish_contract_day(args)
+        else:
+            _publish(args)
+    except (OSError, RuntimeError, ValueError, RevisionVerificationError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    return 0
+
+
+def _replay_arguments(replay: argparse.ArgumentParser) -> None:
     replay.add_argument("sample_dir", type=Path)
     replay.add_argument(
         "--expected-pins-sha256",
@@ -36,16 +67,6 @@ def main(argv: list[str] | None = None) -> int:
         metavar="HEX",
         help="SHA-256 recorded independently when the sample was published",
     )
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "replay":
-            sample = replay_sample(args.sample_dir, expected_pins_sha256=args.expected_pins_sha256)
-            print(sample.model_dump_json())
-        else:
-            _publish(args)
-    except (OSError, RuntimeError, ValueError, RevisionVerificationError) as exc:
-        parser.exit(1, f"{parser.prog}: {exc}\n")
-    return 0
 
 
 def _publish(args: argparse.Namespace) -> None:
@@ -62,6 +83,17 @@ def _publish(args: argparse.Namespace) -> None:
     provider = IfindProvider(credentials=resolve_auth(IfindProvider.auth))
     provider.acquire(args.trade_date, start, end, candidates=candidates, contract=args.contract)
     pins = provider.publish(args.sample_dir)
+    print(json.dumps({"pins_sha256": pins.sha256(), "pins": pins.model_dump(mode="json")}))
+
+
+def _publish_contract_day(args: argparse.Namespace) -> None:
+    from joseph_api import resolve_auth
+
+    from .provider import IfindProvider
+
+    provider = IfindProvider(credentials=resolve_auth(IfindProvider.auth))
+    sample = provider.acquire_contract_day(args.trade_date, args.contract)
+    pins = publish_contract_day(sample, args.sample_dir)
     print(json.dumps({"pins_sha256": pins.sha256(), "pins": pins.model_dump(mode="json")}))
 
 

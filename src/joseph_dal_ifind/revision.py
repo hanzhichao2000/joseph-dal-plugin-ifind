@@ -1,4 +1,4 @@
-"""Stage, publish and replay the two independently pinned DAL revisions."""
+"""Stage, publish and replay independently pinned iFinD DAL revisions."""
 
 import hashlib
 import os
@@ -14,6 +14,12 @@ from joseph_dal.exceptions import RevisionVerificationError
 from joseph_dal.verify import admit_receipt_file
 from pydantic import model_validator
 
+from .contract_day import (
+    CONTRACT_DAY,
+    CONTRACT_DAY_SCHEMA,
+    ContractDaySample,
+    validate_closed_trade_date,
+)
 from .model import (
     CONTRACT_BARS,
     CONTRACT_LIST,
@@ -28,6 +34,8 @@ from .model import (
 RECEIPT = "receipt.json"
 DATA = "data.json"
 PINS = "pins.json"
+DAY_REVISION_DIR = "contract-day"
+DAY_PINS = "contract-day-pins.json"
 
 
 class Sample(_Payload):
@@ -52,11 +60,9 @@ class Sample(_Payload):
         return _stage_payload(payload, capability, window, out_dir)
 
 
-class SamplePins(_Payload):
+class _Pins(_Payload):
     trade_date: date
     contract: ContractCode
-    contracts: RevisionRecord
-    bars: RevisionRecord
 
     def to_bytes(self) -> bytes:
         return self.model_dump_json().encode("utf-8")
@@ -65,18 +71,39 @@ class SamplePins(_Payload):
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
+class SamplePins(_Pins):
+    contracts: RevisionRecord
+    bars: RevisionRecord
+
+
+class ContractDayPins(_Pins):
+    contract_day: RevisionRecord
+
+
+class _ContractDayExport:
+    def __init__(self, sample: ContractDaySample):
+        self._sample = sample
+
+    def export(self, capability: str, window: Window | None, out_dir: Path) -> RevisionRecord:
+        if capability != CONTRACT_DAY:
+            raise ValueError("unsupported iFinD contract-day capability")
+        return _stage_payload(self._sample, capability, window, out_dir)
+
+
 def _stage_payload(
-    payload: ContractList | Bars, capability: str, window: Window | None, out_dir: Path
+    payload: ContractList | Bars | ContractDaySample,
+    capability: str,
+    window: Window | None,
+    out_dir: Path,
 ) -> RevisionRecord:
-    expected = CONTRACT_LIST if isinstance(payload, ContractList) else CONTRACT_BARS
-    if capability != expected or window != Window(start=payload.trade_date, end=payload.trade_date):
+    if window != Window(start=payload.trade_date, end=payload.trade_date):
         raise ValueError("export capability or window does not match the configured sample")
     data = payload.model_dump_json().encode("utf-8")
     fd = os.open(out_dir / DATA, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
     files = (RevisionFile(path=DATA, digest=hashlib.sha256(data).hexdigest(), size=len(data)),)
-    schema = SCHEMAS[capability]
+    schema = CONTRACT_DAY_SCHEMA if capability == CONTRACT_DAY else SCHEMAS[capability]
     content_digest = RevisionRecord.compute_content_digest(capability, schema, SOURCE, files)
     return RevisionRecord(
         capability_id=capability,
@@ -102,38 +129,39 @@ def publish_sample(sample: Sample, root: Path) -> SamplePins:
     return pins
 
 
-def _save_pins(root: Path, data: bytes) -> None:
-    # Publish the complete independent pin pair at once, without replacing a winner.
+def _save_pins(root: Path, data: bytes, *, name: str = PINS) -> None:
+    # Publish complete pins at once, without replacing a winner.
     with tempfile.TemporaryDirectory(dir=root, prefix=".pins-") as tmp:
-        candidate = Path(tmp) / PINS
+        candidate = Path(tmp) / name
         candidate.write_bytes(data)
         candidate.chmod(0o600)
         try:
-            os.link(candidate, root / PINS)
+            os.link(candidate, root / name)
         except FileExistsError:
-            if (root / PINS).read_bytes() != data:
+            if (root / name).read_bytes() != data:
                 raise RevisionVerificationError("existing sample pins differ") from None
 
 
 def _read_payload(root: Path, capability: str, pin: RevisionRecord) -> bytes:
-    if (pin.source, pin.capability_id, pin.schema_version) != (
-        SOURCE,
-        capability,
-        SCHEMAS[capability],
-    ):
+    schema = CONTRACT_DAY_SCHEMA if capability == CONTRACT_DAY else SCHEMAS[capability]
+    if (pin.source, pin.capability_id, pin.schema_version) != (SOURCE, capability, schema):
         raise RevisionVerificationError("unexpected iFinD source, capability or schema")
     return admit_receipt_file(root, RECEIPT, pin).read_bytes(DATA)
 
 
-def replay_sample(root: Path, *, expected_pins_sha256: str) -> Sample:
+def _read_pins(root: Path, expected_pins_sha256: str, *, name: str = PINS) -> bytes:
     if not isinstance(expected_pins_sha256, str) or not re.fullmatch(
         r"[0-9a-fA-F]{64}", expected_pins_sha256
     ):
         raise RevisionVerificationError("expected pins SHA-256 must be 64 hexadecimal characters")
-    data = (root / PINS).read_bytes()
+    data = (root / name).read_bytes()
     if hashlib.sha256(data).hexdigest() != expected_pins_sha256.lower():
         raise RevisionVerificationError("sample pins SHA-256 mismatch")
-    pins = SamplePins.model_validate_json(data, strict=True)
+    return data
+
+
+def replay_sample(root: Path, *, expected_pins_sha256: str) -> Sample:
+    pins = SamplePins.model_validate_json(_read_pins(root, expected_pins_sha256), strict=True)
     contracts = ContractList.model_validate_json(
         _read_payload(root / "contracts", CONTRACT_LIST, pins.contracts), strict=True
     )
@@ -146,3 +174,38 @@ def replay_sample(root: Path, *, expected_pins_sha256: str) -> Sample:
     if contracts.trade_date != pins.trade_date or bars.contract != pins.contract:
         raise RevisionVerificationError("verified revisions do not match the pinned sample")
     return Sample(contracts=contracts, bars=bars)
+
+
+def publish_contract_day(sample: ContractDaySample, root: Path) -> ContractDayPins:
+    # Recheck mappings that can be mutated after Pydantic constructed the frozen models.
+    sample = ContractDaySample.model_validate_json(sample.model_dump_json(), strict=True)
+    validate_closed_trade_date(sample.trade_date)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    day = sample.trade_date
+    pin = publish_revision(
+        _ContractDayExport(sample),
+        CONTRACT_DAY,
+        Window(start=day, end=day),
+        root / DAY_REVISION_DIR,
+        receipt_name=RECEIPT,
+    )
+    pins = ContractDayPins(trade_date=day, contract=sample.contract, contract_day=pin)
+    _save_pins(root, pins.to_bytes(), name=DAY_PINS)
+    return pins
+
+
+def replay_contract_day(root: Path, *, expected_pins_sha256: str) -> ContractDaySample:
+    pins = ContractDayPins.model_validate_json(
+        _read_pins(root, expected_pins_sha256, name=DAY_PINS), strict=True
+    )
+    pin = pins.contract_day
+    if pin.window != RevisionWindow(start=pins.trade_date, end=pins.trade_date):
+        raise RevisionVerificationError("pinned window differs from sample trade date")
+    sample = ContractDaySample.model_validate_json(
+        _read_payload(root / DAY_REVISION_DIR, CONTRACT_DAY, pin), strict=True
+    )
+    if (sample.trade_date, sample.contract) != (pins.trade_date, pins.contract):
+        raise RevisionVerificationError(
+            "verified contract-day revision differs from the pinned sample"
+        )
+    return sample

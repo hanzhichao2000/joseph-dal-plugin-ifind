@@ -5,14 +5,31 @@ import math
 from datetime import date, datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from zoneinfo import ZoneInfo
 
+from .contract_day import (
+    DAY_FIELDS,
+    SHANGHAI,
+    ContractDayRow,
+    ContractDaySample,
+    FieldSource,
+    contract_product,
+    validate_closed_trade_date,
+)
 from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 FIELDS = ("open", "high", "low", "close", "volume")
-SHANGHAI = ZoneInfo("Asia/Shanghai")
+DAILY_ENDPOINT = "cmd_history_quotation"
+BASIC_ENDPOINT = "basic_data_service"
+# Key, date argument template, and retained unit from the verified iFinD field mapping.
+BASIC_DAY_FIELDS = {
+    "open_interest": ("ths_open_interest_future", ("TD",), "ifind-native"),
+    "settle": ("ths_settle_adj_future", ("TD", "0", "TD"), "ifind-native"),
+    "listing_date": ("ths_contract_listed_date_future", (), "calendar-date"),
+    "maturity_date": ("ths_last_td_date_future", ("TD",), "calendar-date"),
+    "multiplier": ("ths_contract_multiplier", ("TD",), "ifind-native"),
+}
 
 
 class IfindError(RuntimeError):
@@ -86,6 +103,88 @@ class IfindClient:
             contracts=traded,
         )
 
+    def fetch_contract_day(self, trade_date: date, contract: str) -> ContractDaySample:
+        product = contract_product(contract)
+        validate_closed_trade_date(trade_date)
+        day = trade_date.isoformat()
+        daily = self._query(
+            DAILY_ENDPOINT,
+            {
+                "codes": contract,
+                "indicators": ",".join(FIELDS),
+                "startdate": day,
+                "enddate": day,
+                "functionpara": {"Interval": "D", "Fill": "Omit"},
+            },
+        )
+        try:
+            series = _contract_table(daily, contract)
+            if series["time"] != [day]:
+                raise ValueError("unexpected daily date")
+            daily_values = {name: _single_value(series["table"], name) for name in FIELDS}
+        except (KeyError, TypeError, ValueError):
+            pass
+        else:
+            if any(value is not None for value in daily_values.values()):
+                return self._fetch_day_metadata(trade_date, contract, product, daily_values)
+        raise IfindError("iFinD returned empty, invalid or mismatched daily quotes")
+
+    def _fetch_day_metadata(
+        self, trade_date: date, contract: str, product: str, daily_values: dict[str, object]
+    ) -> ContractDaySample:
+        day = trade_date.isoformat()
+        basic = self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": contract,
+                "indipara": [
+                    {
+                        "indicator": field,
+                        "indiparams": [day if arg == "TD" else arg for arg in args],
+                    }
+                    for field, args, _ in BASIC_DAY_FIELDS.values()
+                ],
+            },
+        )
+        try:
+            basic_series = None if basic["tables"] == [] else _contract_table(basic, contract)
+            if basic_series is not None and basic_series.get("time") not in (None, [day]):
+                raise ValueError("unexpected basic-data date")
+            table = {} if basic_series is None else basic_series["table"]
+            values = dict(daily_values)
+            source = {
+                name: FieldSource(endpoint=DAILY_ENDPOINT, source_field=name, unit="ifind-native")
+                for name, value in daily_values.items()
+                if value is not None
+            }
+            for name, (field, _, unit) in BASIC_DAY_FIELDS.items():
+                value = _single_value(table, field)
+                if value is not None:
+                    if name == "listing_date":
+                        value = date.fromisoformat(value)
+                    elif name == "maturity_date":
+                        value = datetime.strptime(value, "%Y%m%d").date()
+                    source[name] = FieldSource(
+                        endpoint=BASIC_ENDPOINT, source_field=field, unit=unit
+                    )
+                values[name] = value
+            row = ContractDayRow.model_validate(
+                {
+                    "day": trade_date,
+                    "product": product,
+                    "symbol": contract,
+                    "availability": dict.fromkeys(DAY_FIELDS),
+                    "provenance": source,
+                    "missing": {name: "missing" for name, value in values.items() if value is None},
+                    **values,
+                },
+                strict=True,
+            )
+            return ContractDaySample(trade_date=trade_date, contract=contract, rows=(row,))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        raise IfindError("iFinD returned invalid or mismatched contract-day values")
+
     def fetch_bars(self, trade_date: date, contract: str, start: datetime, end: datetime) -> Bars:
         validate_interval(trade_date, start, end)
         response = self._query(
@@ -116,6 +215,25 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched five-minute bars")
+
+
+def _contract_table(response: dict, contract: str) -> dict:
+    tables = response["tables"]
+    if not isinstance(tables, list):
+        raise TypeError("expected contract tables")
+    (series,) = tables
+    if series["thscode"] != contract or not isinstance(series["table"], dict):
+        raise ValueError("unexpected contract table")
+    return series
+
+
+def _single_value(table: dict, field: str) -> object:
+    if field not in table:
+        return None
+    column = table[field]
+    if not isinstance(column, list) or len(column) != 1:
+        raise ValueError("expected exactly one value for the requested field")
+    return column[0]
 
 
 def _traded_contracts(response: dict, candidates: tuple[str, ...], day: str) -> tuple[str, ...]:
