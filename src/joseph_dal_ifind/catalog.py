@@ -19,7 +19,7 @@ from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
-from .contract_day import SHANGHAI, contract_product
+from .contract_day import SHANGHAI, contract_product, post_eod_availability
 from .model import ContractCode, _Payload
 
 CAPABILITY = "contract-catalog"
@@ -31,11 +31,12 @@ _QUOTE_HEADER = (
     "instrument,openprice,highest,lowest,lastprice,updown,"
     "bprice,bamount,sprice,samount,volume,position"
 )
+_HISTORY_HEADER = "合约代码,今开盘,最高价,最低价,成交量,成交金额,持仓量,持仓变化,今收盘,今结算,前结算,涨跌1,涨跌2,Delta"
 _ACQUISITION_KEY = secrets.token_bytes(32)
 
 
 class CatalogEnumeration(_Payload):
-    source: Literal["cffex-exchange-quote"]
+    source: Literal["cffex-exchange-quote", "cffex-history-daily-csv"]
     day: date
     product: Product
     source_modified_at: AwareDatetime
@@ -43,22 +44,89 @@ class CatalogEnumeration(_Payload):
     document: Annotated[str, Field(min_length=1)]
     content_length: Annotated[int, Field(gt=0)]
     transport_security: Literal["explicit-trusted-plaintext-cffex-http"]
+    document_format: Literal["current-quote", "historical-daily-csv"] = "current-quote"
+    document_encoding: Literal["utf-8", "gb18030"] = "utf-8"
+    archive_url: str | None = None
+    archive_sha256: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None
+    csv_name: str | None = None
     acquisition_proof: Annotated[str | None, Field(default=None, exclude=True, repr=False)]
 
     @model_validator(mode="after")
     def validate_document(self) -> Self:
-        if self.source_modified_at.astimezone(SHANGHAI).date() != self.day:
+        source_day = self.source_modified_at.astimezone(SHANGHAI).date()
+        if self.source == "cffex-exchange-quote" and source_day != self.day:
             raise ValueError("exchange enumeration does not carry the requested date")
+        if self.source == "cffex-history-daily-csv" and (
+            source_day < self.day or source_day.strftime("%Y%m") != self.day.strftime("%Y%m")
+        ):
+            raise ValueError("historical archive does not cover the requested month")
         if self.observed_at < self.source_modified_at:
             raise ValueError("exchange enumeration observation precedes its source clock")
-        if len(self.document.encode()) != self.content_length:
+        if len(self.document.encode(self.document_encoding)) != self.content_length:
             raise ValueError("exchange enumeration response length mismatch")
         lines = self.document.splitlines()
-        if not lines or lines[0] != _QUOTE_HEADER:
-            raise ValueError("invalid CFFEX quote document")
+        if self.document_format == "current-quote":
+            if (
+                self.source != "cffex-exchange-quote"
+                or self.document_encoding != "utf-8"
+                or self.archive_url is not None
+                or self.archive_sha256 is not None
+                or self.csv_name is not None
+                or not lines
+                or lines[0] != _QUOTE_HEADER
+            ):
+                raise ValueError("invalid CFFEX quote document")
+        else:
+            expected_url = (
+                f"http://www.cffex.com.cn/sj/historysj/{self.day:%Y%m}/zip/{self.day:%Y%m}.zip"
+            )
+            if (
+                self.source != "cffex-history-daily-csv"
+                or self.document_encoding != "gb18030"
+                or self.archive_url != expected_url
+                or self.archive_sha256 is None
+                or self.csv_name != f"{self.day:%Y%m%d}_1.csv"
+                or not lines
+                or lines[0] != _HISTORY_HEADER
+            ):
+                raise ValueError("invalid CFFEX historical daily document")
         product = self.product.removeprefix("CFFEX.")
         for line in lines[1:]:
             values = line.split(",")
+            if self.document_format == "historical-daily-csv":
+                values[0] = values[0].strip()
+                if not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
+                    if any(
+                        values[0].startswith(prefix)
+                        for prefix in ("IF", "IC", "IM", "IH", "IO", "MO", "HO", "TS", "TF", "TL")
+                        if prefix != product
+                    ):
+                        continue
+                    if values[0].startswith(product):
+                        raise ValueError("malformed target product in CFFEX historical row")
+                    if values[0].startswith("小计") or values[0].startswith("合计"):
+                        continue
+                    if values[0] and (
+                        values[0][:2]
+                        in {
+                            "IF",
+                            "IC",
+                            "IM",
+                            "IH",
+                            "IO",
+                            "MO",
+                            "HO",
+                            "TS",
+                            "TF",
+                            "TL",
+                        }
+                        or values[0].startswith("T")
+                    ):
+                        continue
+                    raise ValueError("invalid CFFEX historical row")
+                if len(values) != 14:
+                    raise ValueError("invalid CFFEX historical row width")
+                continue
             if len(values) != 12 or not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
                 raise ValueError("invalid or foreign CFFEX quote row")
             try:
@@ -71,13 +139,26 @@ class CatalogEnumeration(_Payload):
 
     @property
     def contracts(self) -> tuple[str, ...]:
+        product = self.product.removeprefix("CFFEX.")
+        if self.document_format == "historical-daily-csv":
+            return tuple(
+                sorted(
+                    {
+                        f"{line.split(',', 1)[0].strip()}.CFE"
+                        for line in self.document.splitlines()[1:]
+                        if re.fullmatch(
+                            rf"{re.escape(product)}[0-9]{{4}}", line.split(",", 1)[0].strip()
+                        )
+                    }
+                )
+            )
         return tuple(
             sorted({f"{line.split(',', 1)[0]}.CFE" for line in self.document.splitlines()[1:]})
         )
 
     @property
     def content_digest(self) -> str:
-        return hashlib.sha256(self.document.encode()).hexdigest()
+        return hashlib.sha256(self.document.encode(self.document_encoding)).hexdigest()
 
 
 def _acquisition_payload(value: CatalogEnumeration) -> bytes:
@@ -91,6 +172,11 @@ def _acquisition_payload(value: CatalogEnumeration) -> bytes:
             "document": value.document,
             "content_length": value.content_length,
             "transport_security": value.transport_security,
+            "document_format": value.document_format,
+            "document_encoding": value.document_encoding,
+            "archive_url": value.archive_url,
+            "archive_sha256": value.archive_sha256,
+            "csv_name": value.csv_name,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -156,7 +242,10 @@ class CatalogSample(_Payload):
             actual = {row.symbol for row in self.rows if (row.day, row.product) == key}
             if actual != expected:
                 raise ValueError("catalog rows differ from the exchange enumeration")
-            if max(item.observed_at, item.source_modified_at) > complete[key]:
+            if item.source == "cffex-history-daily-csv":
+                if complete[key] != post_eod_availability(key[0])["close"]:
+                    raise ValueError("historical catalog completeness lacks its declared clock")
+            elif max(item.observed_at, item.source_modified_at) > complete[key]:
                 raise ValueError("catalog enumeration is later than its completeness evidence")
         for row in self.rows:
             key = (row.day, row.product)
@@ -187,7 +276,7 @@ class CatalogSample(_Payload):
         enumeration_records = []
         for item in sorted(self.enumerations, key=lambda value: (value.day, value.product)):
             path = f"enumerations/{item.day.isoformat()}-{item.product}.txt"
-            payloads[path] = item.document.encode()
+            payloads[path] = item.document.encode(item.document_encoding)
             enumeration_records.append(
                 {
                     "source": item.source,
@@ -198,6 +287,11 @@ class CatalogSample(_Payload):
                     "content_digest": item.content_digest,
                     "content_length": item.content_length,
                     "transport_security": item.transport_security,
+                    "document_format": item.document_format,
+                    "document_encoding": item.document_encoding,
+                    "archive_url": item.archive_url,
+                    "archive_sha256": item.archive_sha256,
+                    "csv_name": item.csv_name,
                     "contracts": item.contracts,
                     "path": path,
                 }

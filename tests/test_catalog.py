@@ -4,12 +4,14 @@ import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from joseph_api import RevisionFile, RevisionRecord
 from joseph_dal import select_preflight
 from joseph_dal.coverage import CoverageCell
 from joseph_dal.universe_filter import admitted_catalog
 from joseph_dal.verify import admit_receipt_file
 from test_capabilities import batch_registrations
 
+from joseph_dal_ifind.capabilities import ContractCatalogProvider
 from joseph_dal_ifind.catalog import (
     _ACQUISITION_KEY,
     CatalogEnumeration,
@@ -209,6 +211,43 @@ def enumeration(document, *, content_length=None):
         transport_security="explicit-trusted-plaintext-cffex-http",
     )
     return value.model_copy(update={"acquisition_proof": acquisition_proof(value)})
+
+
+def test_provider_defaults_pre_pr4_catalog_metadata(tmp_path):
+    root, record = publish(tmp_path)
+    path = root / "enumeration.json"
+    metadata = json.loads(path.read_text())
+    for key in (
+        "document_format",
+        "document_encoding",
+        "archive_url",
+        "archive_sha256",
+        "csv_name",
+    ):
+        metadata[0].pop(key)
+    data = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode()
+    path.write_bytes(data)
+    files = tuple(
+        RevisionFile(
+            path=entry.path,
+            size=len(data) if entry.path == "enumeration.json" else entry.size,
+            digest=hashlib.sha256(data).hexdigest()
+            if entry.path == "enumeration.json"
+            else entry.digest,
+        )
+        for entry in record.files
+    )
+    digest = RevisionRecord.compute_content_digest(
+        record.capability_id, record.schema_version, record.source, files
+    )
+    record = record.model_copy(
+        update={"files": files, "revision_id": digest, "content_digest": digest}
+    )
+    (root / "receipt.json").write_text(record.to_json())
+
+    revision = admit_receipt_file(root, "receipt.json", record)
+
+    assert ContractCatalogProvider.coverage(revision).cells == {CELL}
 
 
 @pytest.mark.parametrize(

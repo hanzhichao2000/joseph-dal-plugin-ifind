@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -15,9 +16,15 @@ from pydantic import (
 
 CONTRACT_LIST = "ifind-cffex-contract-list"
 CONTRACT_BARS = "contract-bars-5m"
+INDEX_BARS = "index-bars-5m"
 SOURCE = "ifind"
-SCHEMAS = {CONTRACT_LIST: "ifind-contract-list-1", CONTRACT_BARS: "ifind-contract-bars-5m-1"}
+SCHEMAS = {
+    CONTRACT_LIST: "ifind-contract-list-1",
+    CONTRACT_BARS: "ifind-contract-bars-5m-1",
+    INDEX_BARS: "ifind-index-bars-5m-1",
+}
 ContractCode = Annotated[str, Field(pattern=r"^[A-Z]{1,3}[0-9]{4}\.CFE$")]
+IndexCode = Annotated[str, Field(pattern=r"^[0-9]{6}\.SH$")]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
 
@@ -85,6 +92,10 @@ class Bars(_Payload):
     end: datetime
     timestamp_label: Literal["bar-end"] = "bar-end"
     volume_unit: Literal["ifind-native"] = "ifind-native"
+    availability_convention: (
+        Literal["historical-viewpoint-bar-end-not-real-time-arrival"] | None
+    ) = None
+    observed_at: AwareDatetime | None = None
     rows: Annotated[tuple[PriceBar, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
@@ -98,6 +109,55 @@ class Bars(_Payload):
             if previous is not None and row.timestamp <= previous:
                 raise ValueError("bar timestamps must be unique and increasing")
             previous = row.timestamp
+        return self
+
+    @model_validator(mode="after")
+    def validate_visibility(self) -> Self:
+        if self.availability_convention is not None and (
+            self.observed_at is None or self.observed_at < max(row.timestamp for row in self.rows)
+        ):
+            raise ValueError("historical bars require an actual observation after the final bar")
+        return self
+
+
+class IndexBars(_Payload):
+    trade_date: date
+    index: IndexCode
+    product: Literal["IF", "IC", "IM"]
+    start: datetime
+    end: datetime
+    timestamp_label: Literal["bar-end"] = "bar-end"
+    volume_unit: Literal["ifind-native"] = "ifind-native"
+    availability_convention: (
+        Literal["historical-viewpoint-bar-end-not-real-time-arrival"] | None
+    ) = None
+    observed_at: AwareDatetime | None = None
+    rows: Annotated[tuple[PriceBar, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> Self:
+        validate_interval(self.trade_date, self.start, self.end)
+        previous = None
+        for row in self.rows:
+            check_clock(self.trade_date, row.timestamp)
+            if not self.start <= row.timestamp <= self.end:
+                raise ValueError("bar outside requested interval")
+            if previous is not None and row.timestamp <= previous:
+                raise ValueError("bar timestamps must be unique and increasing")
+            previous = row.timestamp
+        return self
+
+    @model_validator(mode="after")
+    def validate_visibility(self) -> Self:
+        expected = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}
+        if self.index != expected[self.product]:
+            raise ValueError("index identity does not match its futures product")
+        if self.availability_convention is not None and (
+            self.observed_at is None or self.observed_at < max(row.timestamp for row in self.rows)
+        ):
+            raise ValueError(
+                "historical index bars require an actual observation after the final bar"
+            )
         return self
 
 

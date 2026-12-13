@@ -25,9 +25,17 @@ joseph-ifind = "joseph_dal_ifind.cli:main"
 
 [project.entry-points."joseph_dal.providers"]
 ifind = "joseph_dal_ifind.provider:IfindProvider"
+ifind_contract_authority = "joseph_dal_ifind.capabilities:ContractAuthorityProvider"
+ifind_calendar = "joseph_dal_ifind.capabilities:CalendarProvider"
+ifind_contract_bars = "joseph_dal_ifind.capabilities:ContractBarProvider"
+ifind_index_bars = "joseph_dal_ifind.capabilities:IndexBarProvider"
+ifind_contract_day = "joseph_dal_ifind.capabilities:ContractDayProvider"
 ifind_execution_costs = "joseph_dal_ifind.capabilities:ExecutionCostProvider"
 ifind_contract_catalog = "joseph_dal_ifind.capabilities:ContractCatalogProvider"
 ifind_contract_observation = "joseph_dal_ifind.capabilities:ContractObservationProvider"
+
+[project.entry-points."joseph_dal.universe_filters"]
+ifind_futures = "joseph_dal_ifind.universe:IfindFuturesUniverseFilter"
 
 [tool.setuptools.packages.find]
 where = ["src"]

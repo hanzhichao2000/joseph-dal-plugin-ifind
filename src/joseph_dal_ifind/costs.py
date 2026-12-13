@@ -4,12 +4,13 @@ import hashlib
 import json
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
+from .contract_day import preopen_availability
 from .model import ContractCode, Number, _Payload
 
 CAPABILITY = "execution-costs"
@@ -32,17 +33,83 @@ class ExecutionCostRow(_Payload):
     close_today_fixed_per_lot: Nonnegative
 
 
+class CostProvenance(_Payload):
+    symbol: ContractCode
+    trading_date: date
+    observed_at: AwareDatetime
+    availability_convention: Literal[
+        "observed-clock", "effective-day-pre-open-not-real-time-arrival"
+    ]
+    raw_rate: Number
+    raw_close_today_rate: Number
+    raw_multiplier: Number
+    raw_fixed_per_lot: Number | None
+    raw_close_today_fixed_per_lot: Number | None
+    rate_mapping: Literal["native/1000"]
+    fixed_fee_mapping: Literal["native", "null-to-zero"]
+    close_today_fixed_fee_mapping: Literal["native", "null-to-zero"]
+
+
 class ExecutionCostSample(_Payload):
     rows: Annotated[tuple[ExecutionCostRow, ...], Field(min_length=1)]
+    provenance: Annotated[tuple[CostProvenance, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def validate_rows(self) -> Self:
         keys = [(row.symbol, row.trading_date, row.known_at) for row in self.rows]
         if len(set(keys)) != len(keys):
             raise ValueError("duplicate execution-cost row")
+        provenance = {(item.symbol, item.trading_date): item for item in self.provenance}
+        if len(provenance) != len(self.provenance) or provenance.keys() != {
+            (row.symbol, row.trading_date) for row in self.rows
+        }:
+            raise ValueError("execution-cost provenance must match every row")
+        for row in self.rows:
+            item = provenance[(row.symbol, row.trading_date)]
+            expected_clock = (
+                item.observed_at
+                if item.availability_convention == "observed-clock"
+                else preopen_availability(row.trading_date)
+            )
+            if row.known_at != expected_clock:
+                raise ValueError("execution-cost clock differs from its declared convention")
+            if row.close_rate != row.rate or (
+                row.rate,
+                row.close_today_rate,
+                row.multiplier,
+            ) != (
+                item.raw_rate / 1000,
+                item.raw_close_today_rate / 1000,
+                item.raw_multiplier,
+            ):
+                raise ValueError("execution-cost values differ from raw provenance")
+            for raw, mapping, value in (
+                (
+                    item.raw_fixed_per_lot,
+                    item.fixed_fee_mapping,
+                    row.fixed_per_lot,
+                ),
+                (
+                    item.raw_close_today_fixed_per_lot,
+                    item.close_today_fixed_fee_mapping,
+                    row.close_today_fixed_per_lot,
+                ),
+            ):
+                if raw is None:
+                    if mapping != "null-to-zero" or value != 0:
+                        raise ValueError("invalid null fixed-fee normalization")
+                elif mapping != "native" or value != raw:
+                    raise ValueError("fixed fee differs from raw provenance")
+            if row.close_fixed_per_lot != row.fixed_per_lot:
+                raise ValueError("close fixed fee differs from open fixed-fee provenance")
+            if (row.fixed_per_lot == 0 and row.rate == 0) or (
+                row.close_today_fixed_per_lot == 0 and row.close_today_rate == 0
+            ):
+                raise ValueError("fixed fee and proportional rate cannot both be zero")
         return self
 
     def export(self, capability, window, out_dir):
+        self.validate_rows()
         days = {row.trading_date for row in self.rows}
         if capability != CAPABILITY or window != Window(start=min(days), end=max(days)):
             raise ValueError("export capability or window does not match the cost sample")
@@ -55,6 +122,12 @@ class ExecutionCostSample(_Payload):
         )
         payloads = {
             "execution-costs.json": encode(ordered),
+            "acquisition-provenance.json": encode(
+                sorted(
+                    (item.model_dump(mode="json") for item in self.provenance),
+                    key=lambda item: (item["trading_date"], item["observed_at"], item["symbol"]),
+                )
+            ),
             "coverage.json": encode({"days": sorted(day.isoformat() for day in days)}),
             "publication.json": encode({"closed_through": max(days).isoformat()}),
         }

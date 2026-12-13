@@ -33,9 +33,37 @@ def row(**changes):
     return value
 
 
-def publish(tmp_path, rows=None):
+def publish(tmp_path, rows=None, *, null_fixed=False):
+    rows = [row()] if rows is None else rows
+    provenance = [
+        {
+            "symbol": value["symbol"],
+            "trading_date": value["trading_date"],
+            "observed_at": value["known_at"],
+            "availability_convention": "observed-clock",
+            "raw_rate": value["rate"] * 1000 if value["rate"] is not None else None,
+            "raw_close_today_rate": (
+                value["close_today_rate"] * 1000 if value["close_today_rate"] is not None else None
+            ),
+            "raw_multiplier": value["multiplier"],
+            "raw_fixed_per_lot": None if null_fixed else value["fixed_per_lot"],
+            "raw_close_today_fixed_per_lot": (
+                None if null_fixed else value["close_today_fixed_per_lot"]
+            ),
+            "rate_mapping": "native/1000",
+            "fixed_fee_mapping": (
+                "null-to-zero" if null_fixed or value["fixed_per_lot"] is None else "native"
+            ),
+            "close_today_fixed_fee_mapping": (
+                "null-to-zero"
+                if null_fixed or value["close_today_fixed_per_lot"] is None
+                else "native"
+            ),
+        }
+        for value in rows
+    ]
     sample = ExecutionCostSample.model_validate_json(
-        json.dumps({"rows": [row()] if rows is None else rows}), strict=True
+        json.dumps({"rows": rows, "provenance": provenance}), strict=True
     )
     record = publish_execution_costs(sample, tmp_path / "costs")
     return tmp_path / "costs", record
@@ -58,6 +86,10 @@ def test_real_cost_consumer_reads_all_components_and_explicit_zero(tmp_path):
 
     assert provider_id == "ifind_execution_costs"
     assert result.revisions[0].revision.record.revision_id == record.revision_id
+    provenance = json.loads(result.revisions[0].revision.read_bytes("acquisition-provenance.json"))
+    assert len(provenance) == 1
+    assert provenance[0]["fixed_fee_mapping"] == "native"
+    assert provenance[0]["close_today_fixed_fee_mapping"] == "native"
     cost = ExecutionCostInputs(result.revisions[0].revision).fee("IF2612.CFE", DAY, CLOCK)
     assert (
         cost.rate,
@@ -72,6 +104,26 @@ def test_real_cost_consumer_reads_all_components_and_explicit_zero(tmp_path):
         ExecutionCostInputs(result.revisions[0].revision).fee(
             "IF2612.CFE", DAY, CLOCK - timedelta(microseconds=1)
         )
+
+
+def test_null_fixed_fee_revision_preserves_raw_provenance(tmp_path):
+    root, _ = publish(tmp_path, null_fixed=True)
+
+    _, result = select(tmp_path, root)
+
+    provenance = json.loads(result.revisions[0].revision.read_bytes("acquisition-provenance.json"))
+    assert provenance[0]["raw_fixed_per_lot"] is None
+    assert provenance[0]["raw_close_today_fixed_per_lot"] is None
+    assert provenance[0]["fixed_fee_mapping"] == "null-to-zero"
+    assert provenance[0]["close_today_fixed_fee_mapping"] == "null-to-zero"
+    cost = ExecutionCostInputs(result.revisions[0].revision).fee("IF2612.CFE", DAY, CLOCK)
+    assert cost.fixed_per_lot == cost.close_fixed_per_lot == 0.0
+    assert cost.close_today_fixed_per_lot == 0.0
+
+
+def test_close_fixed_fee_must_match_open_fixed_provenance(tmp_path):
+    with pytest.raises(ValueError, match="close fixed fee"):
+        publish(tmp_path, [row(close_fixed_per_lot=5.0)])
 
 
 @pytest.mark.parametrize(
