@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import os
@@ -128,6 +129,39 @@ def test_historical_database_partial_fields_keep_missing_diagnostics(vendor):
     assert row.availability["open_interest"] is None
     assert row.availability["settle"] is None
     assert set(row.missing) == {"open_interest", "settle"}
+
+
+def test_batched_contract_day_uses_two_calls_for_all_candidates(vendor):
+    daily = vendor["cmd_history_quotation"]
+    basic = vendor["basic_data_service"]
+    for payload in (daily, basic):
+        extra = copy.deepcopy(payload["tables"][0])
+        extra["thscode"] = "IF2701.CFE"
+        payload["tables"].append(extra)
+    calls = []
+    original = client.IfindClient._query
+    responses = {
+        "cmd_history_quotation": daily,
+        "basic_data_service": basic,
+    }
+
+    def query(self, endpoint, payload):
+        calls.append(endpoint)
+        return responses[endpoint]
+
+    client.IfindClient._query = query
+    try:
+        values = client.IfindClient(SECRET).fetch_contract_days(
+            DAY, (CODE, "IF2701.CFE"), historical_database=True
+        )
+    finally:
+        client.IfindClient._query = original
+    assert len(values) == 2
+    assert calls == ["cmd_history_quotation", "basic_data_service"]
+    assert all(
+        value.availability_convention == "database-post-eod-not-real-time-arrival"
+        for value in values
+    )
 
 
 def test_missing_is_distinct_from_zero_and_close(vendor, tmp_path):

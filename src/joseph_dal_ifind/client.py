@@ -186,6 +186,78 @@ class IfindClient:
             if basic_series is not None and basic_series.get("time") not in (None, [day]):
                 raise ValueError("unexpected basic-data date")
             table = {} if basic_series is None else basic_series["table"]
+            return self._parse_contract_day(
+                trade_date, contract, product, daily_values, table, historical_database
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            pass
+        raise IfindError("iFinD returned invalid or mismatched contract-day values")
+
+    def fetch_contract_days(
+        self,
+        trade_date: date,
+        contracts: tuple[str, ...],
+        *,
+        historical_database: bool = False,
+    ) -> tuple[ContractDaySample, ...]:
+        codes = tuple(sorted(set(contracts)))
+        validate_closed_trade_date(trade_date)
+        day = trade_date.isoformat()
+        daily = self._query(
+            DAILY_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indicators": ",".join(FIELDS),
+                "startdate": day,
+                "enddate": day,
+                "functionpara": {"Interval": "D", "Fill": "Omit"},
+            },
+        )
+        basic = self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indipara": [
+                    {
+                        "indicator": field,
+                        "indiparams": [day if arg == "TD" else arg for arg in args],
+                    }
+                    for field, args, _ in BASIC_DAY_FIELDS.values()
+                ],
+            },
+        )
+        try:
+            daily_tables = _daily_tables(daily, codes, day)
+            basic_tables = _basic_tables(basic, codes)
+            samples = []
+            for code in codes:
+                daily_values = {name: _single_value(daily_tables[code], name) for name in FIELDS}
+                if all(value is None for value in daily_values.values()):
+                    raise ValueError("empty contract-day quotes")
+                samples.append(
+                    self._parse_contract_day(
+                        trade_date,
+                        code,
+                        contract_product(code),
+                        daily_values,
+                        basic_tables[code],
+                        historical_database,
+                    )
+                )
+            return tuple(samples)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError("iFinD returned invalid or incomplete contract-day rows") from None
+
+    @staticmethod
+    def _parse_contract_day(
+        trade_date: date,
+        contract: str,
+        product: str,
+        daily_values: dict[str, object],
+        table: dict,
+        historical_database: bool,
+    ) -> ContractDaySample:
+        try:
             values = dict(daily_values)
             source = {
                 name: FieldSource(endpoint=DAILY_ENDPOINT, source_field=name, unit="ifind-native")
@@ -690,6 +762,23 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched index bars")
+
+
+def _daily_tables(response: dict, contracts: tuple[str, ...], day: str) -> dict[str, dict]:
+    if not contracts or len(set(contracts)) != len(contracts):
+        raise ValueError("expected a nonempty unique candidate set")
+    tables = response["tables"]
+    if not isinstance(tables, list):
+        raise TypeError("expected daily-data tables")
+    result = {}
+    for series in tables:
+        code = series["thscode"]
+        if code not in contracts or code in result or series["time"] != [day]:
+            raise ValueError("unexpected or duplicate daily-data contract")
+        result[code] = series["table"]
+    if result.keys() != set(contracts):
+        raise ValueError("incomplete daily-data candidate coverage")
+    return result
 
 
 def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]:
