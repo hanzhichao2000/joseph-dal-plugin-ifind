@@ -92,7 +92,7 @@ def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
         ContractBarProvider.iter_events(result.revisions[0].revision, "contract-bars-5m")
     )
     assert cell.symbol == "IF"
-    assert row["symbol"] == "IF2612.CFE"
+    assert row["symbol"] == "CFFEX.IF2612"
     assert row["timestamp"].endswith("+00:00")
     assert (
         known_at
@@ -116,7 +116,7 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
         ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
     )
     assert cell.symbol == "IF"
-    assert row["symbol"] == "IF2612.CFE"
+    assert row["symbol"] == "CFFEX.IF2612"
     assert row["known_at"] == "2026-12-04T18:00:00+08:00"
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
     assert known_at == datetime.fromisoformat(row["known_at"])
