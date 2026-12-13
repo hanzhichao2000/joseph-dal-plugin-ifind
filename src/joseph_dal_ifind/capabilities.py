@@ -7,6 +7,9 @@ from joseph_dal import CapabilityDeclaration, Window, locate
 from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
 from joseph_dal.republication import publish_files, revision_identity
 
+from .calendar import CAPABILITY as CALENDAR_CAPABILITY
+from .calendar import SCHEMA as CALENDAR_SCHEMA
+from .calendar import SOURCE as CALENDAR_SOURCE
 from .catalog import CatalogEnumeration
 from .contract_day import (
     CONTRACT_DAY,
@@ -297,6 +300,54 @@ class ContractDayProvider(_FileProvider):
         yield cell, timestamp.astimezone(UTC), result
 
 
+class CalendarProvider(_FileProvider):
+    provider_id = "ifind_calendar"
+    capability = CALENDAR_CAPABILITY
+    schema = CALENDAR_SCHEMA
+    source = CALENDAR_SOURCE
+    supported = True
+    capabilities = (
+        CapabilityDeclaration(
+            capability_id=capability,
+            schema_version=schema,
+            source=source,
+            history_mode="by_date",
+        ),
+    )
+
+    @classmethod
+    def _rows(cls, revision):
+        if not cls.compatible(revision):
+            raise ValueError("incompatible calendar revision")
+        return json.loads(revision.read_bytes("calendar.json"))
+
+    @classmethod
+    def coverage(cls, revision):
+        rows = cls._rows(revision)
+        cells = frozenset(
+            CoverageCell(cls.capability, date.fromisoformat(row["day"]), None) for row in rows
+        )
+        if len(cells) != len(rows):
+            raise ValueError("duplicate calendar day")
+        return Coverage(cls.source, cls.schema, cells, True)
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability:
+            raise ValueError("unsupported capability")
+        publication = json.loads(revision.read_bytes("publication.json"))
+        for row in cls._rows(revision):
+            yield (
+                CoverageCell(cls.capability, date.fromisoformat(row["day"]), None),
+                datetime.fromisoformat(row["timestamp"]).astimezone(UTC),
+                {
+                    **row,
+                    "observed_at": publication["observed_at"],
+                    "availability_convention": publication["availability_convention"],
+                },
+            )
+
+
 class ExecutionCostProvider(_FileProvider):
     provider_id = "ifind_execution_costs"
     capability = "execution-costs"
@@ -523,6 +574,7 @@ class ContractObservationProvider(_FileProvider):
 
 
 DAL_PROVIDERS = {
+    CalendarProvider.provider_id: CalendarProvider,
     ContractBarProvider.provider_id: ContractBarProvider,
     IndexBarProvider.provider_id: IndexBarProvider,
     ContractDayProvider.provider_id: ContractDayProvider,

@@ -7,11 +7,12 @@ import json
 import math
 import re
 import zipfile
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .calendar import CalendarArchive, CalendarRow, CalendarSample
 from .catalog import (
     _ACQUISITION_KEY,
     CatalogEnumeration,
@@ -409,6 +410,82 @@ class IfindClient:
             raise IfindError(
                 "iFinD could not acquire a valid CFFEX historical enumeration"
             ) from None
+
+    def fetch_calendar(self, start: date, end: date) -> CalendarSample:
+        archives = []
+        try:
+            if start > end or end >= date.today().replace(day=1):
+                raise ValueError("select a bounded closed historical calendar window")
+            if not self._trusted_cffex_http:
+                raise ValueError("CFFEX plaintext transport requires explicit trust")
+            month = start.replace(day=1)
+            while month <= end:
+                url = f"http://www.cffex.com.cn/sj/historysj/{month:%Y%m}/zip/{month:%Y%m}.zip"
+                with build_opener(_NoRedirect()).open(url, timeout=30) as response:
+                    if response.status != 200:
+                        raise ValueError("invalid CFFEX calendar archive response")
+                    body = response.read(MAX_ARCHIVE_BYTES + 1)
+                    if len(body) > MAX_ARCHIVE_BYTES:
+                        raise ValueError("CFFEX calendar archive exceeded the size limit")
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    infos = [
+                        info
+                        for info in archive.infolist()
+                        if re.fullmatch(r"[0-9]{8}_1\.csv", info.filename)
+                    ]
+                    if not infos:
+                        raise ValueError("CFFEX calendar archive has no daily files")
+                    trading_days = tuple(
+                        sorted(
+                            date(
+                                int(info.filename[:4]),
+                                int(info.filename[4:6]),
+                                int(info.filename[6:8]),
+                            )
+                            for info in infos
+                        )
+                    )
+                    source_modified_at = max(
+                        datetime(*info.date_time, tzinfo=SHANGHAI) for info in infos
+                    )
+                archives.append(
+                    CalendarArchive(
+                        month=month,
+                        url=url,
+                        sha256=hashlib.sha256(body).hexdigest(),
+                        source_modified_at=source_modified_at,
+                        trading_days=trading_days,
+                    )
+                )
+                month = date(
+                    month.year + (month.month == 12), 1 if month.month == 12 else month.month + 1, 1
+                )
+            trading = {value for archive in archives for value in archive.trading_days}
+            rows = tuple(
+                CalendarRow(
+                    day=day,
+                    is_trading=day in trading,
+                    timestamp=datetime.combine(day, time.min, UTC),
+                    known_at=datetime.combine(day, time.min, UTC),
+                )
+                for day in (
+                    start + timedelta(days=offset) for offset in range((end - start).days + 1)
+                )
+            )
+            return CalendarSample(
+                rows=rows, archives=tuple(archives), observed_at=datetime.now(UTC)
+            )
+        except (
+            HTTPException,
+            OSError,
+            UnicodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+            zipfile.BadZipFile,
+        ):
+            raise IfindError("iFinD could not acquire a valid CFFEX calendar") from None
 
     def fetch_catalog(
         self, trade_date: date, product: str, *, historical_database: bool = False
