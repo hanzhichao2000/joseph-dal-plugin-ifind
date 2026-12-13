@@ -1,6 +1,8 @@
 import hashlib
 import hmac
-from datetime import date, datetime
+import io
+import zipfile
+from datetime import UTC, date, datetime
 from typing import ClassVar
 
 import pytest
@@ -13,6 +15,7 @@ from joseph_dal_ifind.catalog import (
 )
 
 DAY = date(2026, 12, 11)
+HISTORY_DAY = date(2022, 7, 20)
 CODES = ("IF2612.CFE", "IF2701.CFE")
 
 
@@ -70,6 +73,53 @@ def enumeration():
     return value.model_copy(update={"acquisition_proof": proof})
 
 
+def historical_document():
+    header = "合约代码,今开盘,最高价,最低价,成交量,成交金额,持仓量,持仓变化,今收盘,今结算,前结算,涨跌1,涨跌2,Delta"
+    return (
+        header
+        + "\nIF2208,1,2,3,4,5,6,7,8,9,10,11,12,--"
+        + "\nIF2209,1,2,3,4,5,6,7,8,9,10,11,12,--"
+        + "\n小计,1,2,3,4,5,6,7,8,9,10,11,12,--"
+    )
+
+
+def historical_enumeration():
+    document = historical_document()
+    value = CatalogEnumeration(
+        source="cffex-history-daily-csv",
+        day=HISTORY_DAY,
+        product="CFFEX.IF",
+        source_modified_at=datetime(2022, 7, 29, tzinfo=UTC),
+        observed_at=datetime.now(UTC),
+        document=document,
+        content_length=len(document.encode("gb18030")),
+        transport_security="explicit-trusted-plaintext-cffex-http",
+        document_format="historical-daily-csv",
+        document_encoding="gb18030",
+        archive_url="http://www.cffex.com.cn/sj/historysj/202207/zip/202207.zip",
+        archive_sha256="a" * 64,
+        csv_name="20220720_1.csv",
+    )
+    proof = hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
+    return value.model_copy(update={"acquisition_proof": proof})
+
+
+def historical_catalog_response():
+    return {
+        "errorcode": 0,
+        "tables": [
+            {
+                "thscode": code,
+                "table": {
+                    "ths_contract_listed_date_future": ["2021-08-20"],
+                    "ths_last_td_date_future": ["20220819"],
+                },
+            }
+            for code in ("IF2208.CFE", "IF2209.CFE")
+        ],
+    }
+
+
 def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypatch):
     def query(self, endpoint, payload):
         assert endpoint == client.BASIC_ENDPOINT
@@ -110,6 +160,25 @@ def test_null_fixed_fee_normalizes_to_zero_with_raw_provenance(monkeypatch):
         assert provenance.raw_close_today_fixed_per_lot is None
         assert provenance.fixed_fee_mapping == "null-to-zero"
         assert provenance.close_today_fixed_fee_mapping == "null-to-zero"
+
+
+def test_historical_cost_clock_is_distinct_from_observation(monkeypatch):
+    monkeypatch.setattr(
+        client.IfindClient,
+        "_query",
+        lambda *args: economic_response(fixed=None),
+    )
+
+    sample = client.IfindClient("unused").fetch_execution_costs(
+        DAY, CODES, historical_database=True
+    )
+
+    for row, provenance in zip(sample.rows, sample.provenance, strict=True):
+        assert row.known_at.isoformat() == "2026-12-11T09:00:00+08:00"
+        assert provenance.observed_at > row.known_at
+        assert provenance.availability_convention == (
+            "effective-day-pre-open-not-real-time-arrival"
+        )
 
 
 @pytest.mark.parametrize(
@@ -212,4 +281,59 @@ def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
 
     assert result.contracts == CODES
     assert result.content_length == len(body)
+
+
+def test_historical_catalog_uses_post_eod_and_archive_evidence(monkeypatch):
+    monkeypatch.setattr(
+        client.IfindClient,
+        "_fetch_history_enumeration",
+        lambda *args: historical_enumeration(),
+    )
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: historical_catalog_response())
+
+    sample = client.IfindClient("unused", trusted_cffex_http=True).fetch_catalog(
+        HISTORY_DAY, "CFFEX.IF", historical_database=True
+    )
+
+    assert [row.symbol for row in sample.rows] == ["IF2208.CFE", "IF2209.CFE"]
+    assert all(row.known_at.isoformat() == "2022-07-20T18:00:00+08:00" for row in sample.rows)
+    assert sample.completeness[0].known_at.isoformat() == "2022-07-20T18:00:00+08:00"
+    assert sample.enumerations[0].archive_sha256 == "a" * 64
+    assert sample.enumerations[0].observed_at > sample.completeness[0].known_at
+
+
+def test_historical_archive_transport_reads_daily_csv(monkeypatch):
+    document = historical_document().encode("gb18030")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        info = zipfile.ZipInfo("20220720_1.csv", date_time=(2022, 7, 29, 16, 19, 0))
+        archive.writestr(info, document)
+    body = buffer.getvalue()
+
+    class Response:
+        status = 200
+        headers: ClassVar[dict[str, str]] = {"Last-Modified": "Fri, 29 Jul 2022 08:19:00 GMT"}
+
+        def read(self, limit):
+            return body[:limit]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Opener:
+        def open(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(client, "build_opener", lambda *args: Opener())
+
+    result = client.IfindClient("unused", trusted_cffex_http=True)._fetch_history_enumeration(
+        HISTORY_DAY, "CFFEX.IF"
+    )
+
+    assert result.contracts == ("IF2208.CFE", "IF2209.CFE")
+    assert result.archive_sha256 == hashlib.sha256(body).hexdigest()
+    assert result.content_length == len(document)
     assert result.acquisition_proof is not None

@@ -60,6 +60,13 @@ def test_request_and_exchange_clock(monkeypatch):
     assert result.rows[0].volume == 400
 
 
+def test_historical_bar_convention(monkeypatch):
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: fake_response())
+    result = client.IfindClient(SECRET).fetch_bars(DAY, CODE, START, END, historical_database=True)
+    assert result.availability_convention == ("historical-viewpoint-bar-end-not-real-time-arrival")
+    assert result.observed_at is not None and result.observed_at >= result.rows[-1].timestamp
+
+
 @pytest.mark.parametrize("problem", ["identity", "clock", "length", "price", "duplicate", "empty"])
 def test_invalid_vendor_bars(monkeypatch, problem):
     result = fake_response()

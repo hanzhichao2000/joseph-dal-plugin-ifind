@@ -1,0 +1,130 @@
+from datetime import UTC, date, datetime
+
+import pytest
+from joseph_dal import discover_batch_providers, select_preflight
+from joseph_dal.coverage import CoverageCell
+from test_capabilities import sample as contract_day_sample
+from test_revision import DAY
+from test_revision import sample as bar_sample
+
+from joseph_dal_ifind import capabilities
+from joseph_dal_ifind.capabilities import ContractBarProvider, ContractDayProvider
+from joseph_dal_ifind.contract_day import DAY_FIELDS, FieldSource, post_eod_availability
+from joseph_dal_ifind.revision import publish_contract_day, publish_sample
+
+
+def select(tmp_path, capability, provider_id, root, symbol):
+    return select_preflight(
+        [CoverageCell(capability, DAY, symbol)],
+        [provider_id],
+        discover_batch_providers([capabilities]),
+        work_dir=tmp_path / "work",
+        revisions=(root,),
+    )
+
+
+def historical_bars():
+    value = bar_sample()
+    return value.model_copy(
+        update={
+            "bars": value.bars.model_copy(
+                update={
+                    "availability_convention": (
+                        "historical-viewpoint-bar-end-not-real-time-arrival"
+                    ),
+                    "observed_at": datetime(2026, 12, 13, tzinfo=UTC),
+                }
+            )
+        }
+    )
+
+
+def historical_day():
+    value = contract_day_sample()
+    row = value.rows[0]
+    row = row.model_copy(
+        update={
+            "open": 10.0,
+            "high": 10.0,
+            "low": 10.0,
+            "settle": 10.0,
+            "listing_date": date(2026, 1, 1),
+            "maturity_date": date(2026, 12, 18),
+            "multiplier": 300.0,
+            "availability": post_eod_availability(DAY),
+            "missing": {},
+            "provenance": {
+                name: FieldSource(endpoint="synthetic", source_field=name, unit="synthetic")
+                for name in DAY_FIELDS
+            },
+        }
+    )
+    return value.model_copy(
+        update={
+            "rows": (row,),
+            "availability_convention": "database-post-eod-not-real-time-arrival",
+            "observed_at": datetime(2026, 12, 13, tzinfo=UTC),
+        }
+    )
+
+
+def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
+    pins = publish_sample(historical_bars(), tmp_path)
+
+    provider_id, result = select(
+        tmp_path, "contract-bars-5m", "ifind_contract_bars", tmp_path / "bars", "CFFEX.IF"
+    )
+
+    assert provider_id == "ifind_contract_bars"
+    cell, known_at, row = next(
+        ContractBarProvider.iter_events(result.revisions[0].revision, "contract-bars-5m")
+    )
+    assert cell.symbol == "CFFEX.IF"
+    assert row["symbol"] == "CFFEX.IF2612"
+    assert (
+        known_at
+        == datetime.fromisoformat(row["timestamp"])
+        == datetime.fromisoformat("2026-12-04T10:00:00+08:00")
+    )
+    assert pins.bars.revision_id == result.revisions[0].revision.record.revision_id
+
+
+def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
+    publish_contract_day(historical_day(), tmp_path)
+
+    provider_id, result = select(
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "CFFEX.IF"
+    )
+
+    assert provider_id == "ifind_contract_day"
+    cell, known_at, row = next(
+        ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
+    )
+    assert cell.symbol == "CFFEX.IF"
+    assert row["symbol"] == "CFFEX.IF2612"
+    assert row["known_at"] == "2026-12-04T18:00:00+08:00"
+    assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
+    assert known_at == datetime.fromisoformat(row["known_at"])
+
+
+def test_unknown_contract_day_clock_is_not_served(tmp_path):
+    publish_contract_day(contract_day_sample(clock=None), tmp_path)
+    _, result = select(
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "CFFEX.IF"
+    )
+
+    with pytest.raises(ValueError, match="visibility is unavailable"):
+        next(ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day"))
+
+
+def test_bar_coverage_gap_fails_closed(tmp_path):
+    publish_sample(historical_bars(), tmp_path)
+
+    with pytest.raises(ValueError, match="uncovered cells"):
+        select(
+            tmp_path,
+            "contract-bars-5m",
+            "ifind_contract_bars",
+            tmp_path / "bars",
+            "CFFEX.IC",
+        )

@@ -30,6 +30,15 @@ Positive = Annotated[Number, Field(gt=0)]
 Nonempty = Annotated[str, Field(min_length=1)]
 
 
+def post_eod_availability(trade_date: date) -> dict[str, datetime]:
+    clock = datetime.combine(trade_date, time(18, 0), SHANGHAI)
+    return dict.fromkeys(DAY_FIELDS, clock)
+
+
+def preopen_availability(trade_date: date) -> datetime:
+    return datetime.combine(trade_date, time(9, 0), SHANGHAI)
+
+
 def validate_closed_trade_date(trade_date: date) -> None:
     now = datetime.now(SHANGHAI)
     # The latest regular CFFEX close is 15:15 Shanghai time.
@@ -100,10 +109,19 @@ class ContractDaySample(_Payload):
     trade_date: date
     contract: ContractCode
     rows: Annotated[tuple[ContractDayRow, ...], Field(min_length=1, max_length=1)]
+    availability_convention: Literal["database-post-eod-not-real-time-arrival"] | None = None
+    observed_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def validate_coordinates(self) -> Self:
         (row,) = self.rows
         if (row.day, row.symbol) != (self.trade_date, self.contract):
             raise ValueError("contract-day row does not match the selected contract and trade date")
+        if self.availability_convention is not None:
+            if self.observed_at is None or self.observed_at < max(
+                value for value in post_eod_availability(row.day).values()
+            ):
+                raise ValueError("historical contract-day sample requires actual observation")
+            if row.availability != post_eod_availability(row.day):
+                raise ValueError("contract-day availability differs from the declared convention")
         return self

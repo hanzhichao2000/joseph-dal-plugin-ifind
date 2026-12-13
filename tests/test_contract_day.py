@@ -106,6 +106,18 @@ def test_verified_field_mapping(sample, tmp_path):
     assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256().upper()) == sample
 
 
+def test_historical_database_convention(vendor, tmp_path):
+    from joseph_dal_ifind.contract_day import post_eod_availability
+
+    value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
+    row = value.rows[0]
+    assert row.availability == post_eod_availability(DAY)
+    assert value.availability_convention == "database-post-eod-not-real-time-arrival"
+    assert value.observed_at is not None and value.observed_at > max(row.availability.values())
+    pins = publish_contract_day(value, tmp_path)
+    assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256()) == value
+
+
 def test_missing_is_distinct_from_zero_and_close(vendor, tmp_path):
     table = vendor["basic_data_service"]["tables"][0]["table"]
     del table["ths_open_interest_future"]

@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -85,6 +86,10 @@ class Bars(_Payload):
     end: datetime
     timestamp_label: Literal["bar-end"] = "bar-end"
     volume_unit: Literal["ifind-native"] = "ifind-native"
+    availability_convention: (
+        Literal["historical-viewpoint-bar-end-not-real-time-arrival"] | None
+    ) = None
+    observed_at: AwareDatetime | None = None
     rows: Annotated[tuple[PriceBar, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
@@ -98,6 +103,14 @@ class Bars(_Payload):
             if previous is not None and row.timestamp <= previous:
                 raise ValueError("bar timestamps must be unique and increasing")
             previous = row.timestamp
+        return self
+
+    @model_validator(mode="after")
+    def validate_visibility(self) -> Self:
+        if self.availability_convention is not None and (
+            self.observed_at is None or self.observed_at < max(row.timestamp for row in self.rows)
+        ):
+            raise ValueError("historical bars require an actual observation after the final bar")
         return self
 
 

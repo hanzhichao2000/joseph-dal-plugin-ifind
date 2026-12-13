@@ -39,6 +39,7 @@ class IfindProvider:
         *,
         candidates: CandidateSet,
         contract: str | None = None,
+        historical_database: bool = False,
     ) -> Sample:
         self._sample = None
         validate_interval(trade_date, start, end)
@@ -49,12 +50,18 @@ class IfindProvider:
             contract = contracts.contracts[0]
         if contract not in contracts.contracts:
             raise ValueError("requested physical contract is absent from the iFinD trade list")
-        bars = self._client.fetch_bars(trade_date, contract, start, end)
+        bars = self._client.fetch_bars(
+            trade_date, contract, start, end, historical_database=historical_database
+        )
         self._sample = Sample(contracts=contracts, bars=bars)
         return self._sample
 
-    def acquire_contract_day(self, trade_date: date, contract: str) -> ContractDaySample:
-        return self._client.fetch_contract_day(trade_date, contract)
+    def acquire_contract_day(
+        self, trade_date: date, contract: str, *, historical_database: bool = False
+    ) -> ContractDaySample:
+        return self._client.fetch_contract_day(
+            trade_date, contract, historical_database=historical_database
+        )
 
     def export(self, capability: str, window: Window | None, out_dir: Path) -> RevisionRecord:
         if self._sample is None:

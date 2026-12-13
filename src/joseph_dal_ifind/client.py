@@ -2,9 +2,11 @@
 
 import hashlib
 import hmac
+import io
 import json
 import math
 import re
+import zipfile
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
@@ -25,6 +27,8 @@ from .contract_day import (
     ContractDaySample,
     FieldSource,
     contract_product,
+    post_eod_availability,
+    preopen_availability,
     validate_closed_trade_date,
 )
 from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
@@ -32,6 +36,7 @@ from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 FIELDS = ("open", "high", "low", "close", "volume")
 DAILY_ENDPOINT = "cmd_history_quotation"
 BASIC_ENDPOINT = "basic_data_service"
@@ -117,7 +122,9 @@ class IfindClient:
             contracts=traded,
         )
 
-    def fetch_contract_day(self, trade_date: date, contract: str) -> ContractDaySample:
+    def fetch_contract_day(
+        self, trade_date: date, contract: str, *, historical_database: bool = False
+    ) -> ContractDaySample:
         product = contract_product(contract)
         validate_closed_trade_date(trade_date)
         day = trade_date.isoformat()
@@ -140,11 +147,18 @@ class IfindClient:
             pass
         else:
             if any(value is not None for value in daily_values.values()):
-                return self._fetch_day_metadata(trade_date, contract, product, daily_values)
+                return self._fetch_day_metadata(
+                    trade_date, contract, product, daily_values, historical_database
+                )
         raise IfindError("iFinD returned empty, invalid or mismatched daily quotes")
 
     def _fetch_day_metadata(
-        self, trade_date: date, contract: str, product: str, daily_values: dict[str, object]
+        self,
+        trade_date: date,
+        contract: str,
+        product: str,
+        daily_values: dict[str, object],
+        historical_database: bool,
     ) -> ContractDaySample:
         day = trade_date.isoformat()
         basic = self._query(
@@ -182,25 +196,42 @@ class IfindClient:
                         endpoint=BASIC_ENDPOINT, source_field=field, unit=unit
                     )
                 values[name] = value
+            observed_at = datetime.now(UTC)
             row = ContractDayRow.model_validate(
                 {
                     "day": trade_date,
                     "product": product,
                     "symbol": contract,
-                    "availability": dict.fromkeys(DAY_FIELDS),
+                    "availability": (
+                        post_eod_availability(trade_date)
+                        if historical_database
+                        else dict.fromkeys(DAY_FIELDS)
+                    ),
                     "provenance": source,
                     "missing": {name: "missing" for name, value in values.items() if value is None},
                     **values,
                 },
                 strict=True,
             )
-            return ContractDaySample(trade_date=trade_date, contract=contract, rows=(row,))
+            return ContractDaySample(
+                trade_date=trade_date,
+                contract=contract,
+                rows=(row,),
+                availability_convention=(
+                    "database-post-eod-not-real-time-arrival" if historical_database else None
+                ),
+                observed_at=observed_at if historical_database else None,
+            )
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
         raise IfindError("iFinD returned invalid or mismatched contract-day values")
 
     def fetch_execution_costs(
-        self, trade_date: date, contracts: tuple[str, ...]
+        self,
+        trade_date: date,
+        contracts: tuple[str, ...],
+        *,
+        historical_database: bool = False,
     ) -> ExecutionCostSample:
         day = trade_date.isoformat()
         codes = tuple(sorted(contracts))
@@ -219,6 +250,7 @@ class IfindClient:
             },
         )
         observed_at = datetime.now(UTC)
+        known_at = preopen_availability(trade_date) if historical_database else observed_at
         try:
             tables = _basic_tables(response, codes)
             rows = []
@@ -238,7 +270,7 @@ class IfindClient:
                     ExecutionCostRow(
                         symbol=code,
                         trading_date=trade_date,
-                        known_at=observed_at,
+                        known_at=known_at,
                         rate=rate,
                         fixed_per_lot=fixed,
                         multiplier=raw_multiplier,
@@ -253,6 +285,11 @@ class IfindClient:
                         symbol=code,
                         trading_date=trade_date,
                         observed_at=observed_at,
+                        availability_convention=(
+                            "effective-day-pre-open-not-real-time-arrival"
+                            if historical_database
+                            else "observed-clock"
+                        ),
                         raw_rate=raw_rate,
                         raw_close_today_rate=raw_close_today_rate,
                         raw_multiplier=raw_multiplier,
@@ -315,8 +352,67 @@ class IfindClient:
         ):
             raise IfindError("iFinD could not acquire a valid CFFEX enumeration") from None
 
-    def fetch_catalog(self, trade_date: date, product: str) -> CatalogSample:
-        enumeration = self._fetch_exchange_enumeration(trade_date, product)
+    def _fetch_history_enumeration(self, trade_date: date, product: str) -> CatalogEnumeration:
+        code = product.removeprefix("CFFEX.")
+        if not re.fullmatch(r"[A-Z]{1,3}", code):
+            raise ValueError("invalid CFFEX product")
+        url = f"http://www.cffex.com.cn/sj/historysj/{trade_date:%Y%m}/zip/{trade_date:%Y%m}.zip"
+        csv_name = f"{trade_date:%Y%m%d}_1.csv"
+        try:
+            if not self._trusted_cffex_http:
+                raise ValueError("CFFEX plaintext transport requires explicit trust")
+            with build_opener(_NoRedirect()).open(url, timeout=30) as response:
+                if response.status != 200:
+                    raise ValueError("invalid CFFEX archive response")
+                body = response.read(MAX_ARCHIVE_BYTES + 1)
+                if len(body) > MAX_ARCHIVE_BYTES:
+                    raise ValueError("CFFEX archive exceeded the size limit")
+                archive_sha256 = hashlib.sha256(body).hexdigest()
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                csv_bytes = archive.read(csv_name)
+                source_modified_at = datetime(*archive.getinfo(csv_name).date_time, tzinfo=SHANGHAI)
+            document = csv_bytes.decode("gb18030")
+            value = CatalogEnumeration(
+                source="cffex-history-daily-csv",
+                day=trade_date,
+                product=product,
+                source_modified_at=source_modified_at,
+                observed_at=datetime.now(UTC),
+                document=document,
+                content_length=len(csv_bytes),
+                transport_security="explicit-trusted-plaintext-cffex-http",
+                document_format="historical-daily-csv",
+                document_encoding="gb18030",
+                archive_url=url,
+                archive_sha256=archive_sha256,
+                csv_name=csv_name,
+            )
+            proof = hmac.new(
+                _ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256
+            ).hexdigest()
+            return value.model_copy(update={"acquisition_proof": proof})
+        except (
+            HTTPException,
+            OSError,
+            UnicodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+            zipfile.BadZipFile,
+        ):
+            raise IfindError(
+                "iFinD could not acquire a valid CFFEX historical enumeration"
+            ) from None
+
+    def fetch_catalog(
+        self, trade_date: date, product: str, *, historical_database: bool = False
+    ) -> CatalogSample:
+        enumeration = (
+            self._fetch_history_enumeration(trade_date, product)
+            if historical_database
+            else self._fetch_exchange_enumeration(trade_date, product)
+        )
         if not isinstance(enumeration, CatalogEnumeration):
             raise TypeError("catalog completeness requires exchange enumeration evidence")
         if (enumeration.day, enumeration.product) != (trade_date, product):
@@ -338,6 +434,9 @@ class IfindClient:
             else {"tables": []}
         )
         observed_at = datetime.now(UTC)
+        declared = (
+            post_eod_availability(trade_date)["close"] if historical_database else observed_at
+        )
         try:
             tables = _basic_tables(response, codes) if codes else {}
             rows = []
@@ -354,17 +453,21 @@ class IfindClient:
                         product=product,
                         listing_date=date.fromisoformat(listing),
                         maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
-                        known_at=observed_at,
+                        known_at=declared,
                         field_known_at=dict.fromkeys(
                             ("symbol", "product", "listing_date", "maturity_date"),
-                            observed_at,
+                            declared,
                         ),
                     )
                 )
             completeness = CompletenessRow(
                 day=trade_date,
                 product=product,
-                known_at=max(observed_at, enumeration.observed_at, enumeration.source_modified_at),
+                known_at=(
+                    declared
+                    if historical_database
+                    else max(observed_at, enumeration.observed_at, enumeration.source_modified_at)
+                ),
             )
             return CatalogSample(
                 rows=tuple(rows), completeness=(completeness,), enumerations=(enumeration,)
@@ -372,7 +475,15 @@ class IfindClient:
         except (KeyError, TypeError, ValueError, OverflowError):
             raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
 
-    def fetch_bars(self, trade_date: date, contract: str, start: datetime, end: datetime) -> Bars:
+    def fetch_bars(
+        self,
+        trade_date: date,
+        contract: str,
+        start: datetime,
+        end: datetime,
+        *,
+        historical_database: bool = False,
+    ) -> Bars:
         validate_interval(trade_date, start, end)
         response = self._query(
             "high_frequency",
@@ -398,7 +509,19 @@ class IfindClient:
                 PriceBar(timestamp=_exchange_time(time), **dict(zip(FIELDS, values, strict=True)))
                 for time, *values in zip(times, *fields, strict=True)
             )
-            return Bars(trade_date=trade_date, contract=contract, start=start, end=end, rows=rows)
+            return Bars(
+                trade_date=trade_date,
+                contract=contract,
+                start=start,
+                end=end,
+                rows=rows,
+                availability_convention=(
+                    "historical-viewpoint-bar-end-not-real-time-arrival"
+                    if historical_database
+                    else None
+                ),
+                observed_at=datetime.now(UTC) if historical_database else None,
+            )
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched five-minute bars")

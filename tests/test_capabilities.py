@@ -102,6 +102,8 @@ def test_batch_discovery_registers_file_only_capabilities():
     providers = discover_batch_providers([capabilities_module])
 
     assert set(providers) == {
+        "ifind_contract_bars",
+        "ifind_contract_day",
         "ifind_execution_costs",
         "ifind_contract_catalog",
         "ifind_contract_observation",

@@ -40,6 +40,7 @@ def publish(tmp_path, rows=None, *, null_fixed=False):
             "symbol": value["symbol"],
             "trading_date": value["trading_date"],
             "observed_at": value["known_at"],
+            "availability_convention": "observed-clock",
             "raw_rate": value["rate"] * 1000 if value["rate"] is not None else None,
             "raw_close_today_rate": (
                 value["close_today_rate"] * 1000 if value["close_today_rate"] is not None else None

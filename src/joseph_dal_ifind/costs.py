@@ -10,6 +10,7 @@ from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
+from .contract_day import preopen_availability
 from .model import ContractCode, Number, _Payload
 
 CAPABILITY = "execution-costs"
@@ -36,6 +37,9 @@ class CostProvenance(_Payload):
     symbol: ContractCode
     trading_date: date
     observed_at: AwareDatetime
+    availability_convention: Literal[
+        "observed-clock", "effective-day-pre-open-not-real-time-arrival"
+    ]
     raw_rate: Number
     raw_close_today_rate: Number
     raw_multiplier: Number
@@ -55,13 +59,20 @@ class ExecutionCostSample(_Payload):
         keys = [(row.symbol, row.trading_date, row.known_at) for row in self.rows]
         if len(set(keys)) != len(keys):
             raise ValueError("duplicate execution-cost row")
-        provenance = {
-            (item.symbol, item.trading_date, item.observed_at): item for item in self.provenance
-        }
-        if len(provenance) != len(self.provenance) or provenance.keys() != set(keys):
+        provenance = {(item.symbol, item.trading_date): item for item in self.provenance}
+        if len(provenance) != len(self.provenance) or provenance.keys() != {
+            (row.symbol, row.trading_date) for row in self.rows
+        }:
             raise ValueError("execution-cost provenance must match every row")
         for row in self.rows:
-            item = provenance[(row.symbol, row.trading_date, row.known_at)]
+            item = provenance[(row.symbol, row.trading_date)]
+            expected_clock = (
+                item.observed_at
+                if item.availability_convention == "observed-clock"
+                else preopen_availability(row.trading_date)
+            )
+            if row.known_at != expected_clock:
+                raise ValueError("execution-cost clock differs from its declared convention")
             if row.close_rate != row.rate or (
                 row.rate,
                 row.close_today_rate,

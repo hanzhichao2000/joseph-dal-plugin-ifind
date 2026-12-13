@@ -8,8 +8,15 @@ from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
 from joseph_dal.republication import publish_files, revision_identity
 
 from .catalog import CatalogEnumeration
-from .contract_day import CONTRACT_DAY, CONTRACT_DAY_SCHEMA, ContractDaySample
-from .model import SOURCE
+from .contract_day import (
+    CONTRACT_DAY,
+    CONTRACT_DAY_SCHEMA,
+    DAY_FIELDS,
+    ContractDaySample,
+    contract_product,
+    post_eod_availability,
+)
+from .model import CONTRACT_BARS, SCHEMAS, SOURCE, Bars
 
 _FIELDS = ("open_interest", "volume", "close")
 
@@ -40,6 +47,166 @@ class _FileProvider:
         if metadata["closed_through"] != revision.record.window.end.isoformat():
             raise ValueError("invalid publication boundary")
         return revision.record.window.end + timedelta(days=1)
+
+
+def _normalized_symbol(contract: str) -> str:
+    return f"CFFEX.{contract.removesuffix('.CFE')}"
+
+
+class ContractBarProvider(_FileProvider):
+    provider_id = "ifind_contract_bars"
+    capability = CONTRACT_BARS
+    schema = SCHEMAS[CONTRACT_BARS]
+    source = SOURCE
+    supported = True
+    capabilities = (
+        CapabilityDeclaration(
+            capability_id=capability,
+            schema_version=schema,
+            source=source,
+            history_mode="by_date",
+        ),
+    )
+
+    @classmethod
+    def closed_week_before_for_revision(cls, revision):
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible bar revision")
+        return revision.record.window.end + timedelta(days=1)
+
+    @classmethod
+    def _sample(cls, revision):
+        if not cls.compatible(revision):
+            raise ValueError("incompatible bar revision")
+        return Bars.model_validate_json(revision.read_bytes("data.json"), strict=True)
+
+    @classmethod
+    def coverage(cls, revision):
+        sample = cls._sample(revision)
+        cell = CoverageCell(
+            cls.capability, sample.trade_date, f"CFFEX.{contract_product(sample.contract)}"
+        )
+        return Coverage(cls.source, cls.schema, frozenset({cell}), True)
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
+
+    @classmethod
+    def iter_events_scoped(cls, revision, capability, *, cells):
+        if capability != cls.capability:
+            raise ValueError("unsupported capability")
+        sample = cls._sample(revision)
+        if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
+            raise ValueError("bar availability convention is not declared")
+        covered = cls.coverage(revision).cells
+        cells = frozenset(cells)
+        if not cells <= covered:
+            raise ValueError("uncovered bar cells")
+        product = f"CFFEX.{contract_product(sample.contract)}"
+        cell = CoverageCell(cls.capability, sample.trade_date, product)
+        if cell not in cells:
+            return
+        for bar in sample.rows:
+            yield (
+                cell,
+                bar.timestamp.astimezone(UTC),
+                {
+                    "day": sample.trade_date.isoformat(),
+                    "subject": product,
+                    "symbol": _normalized_symbol(sample.contract),
+                    "timestamp": bar.timestamp.isoformat(),
+                    "known_at": bar.timestamp.isoformat(),
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                },
+            )
+
+
+class ContractDayProvider(_FileProvider):
+    provider_id = "ifind_contract_day"
+    capability = CONTRACT_DAY
+    schema = CONTRACT_DAY_SCHEMA
+    source = SOURCE
+    supported = True
+    capabilities = (
+        CapabilityDeclaration(
+            capability_id=capability,
+            schema_version=schema,
+            source=source,
+            history_mode="by_date",
+        ),
+    )
+
+    @classmethod
+    def closed_week_before_for_revision(cls, revision):
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible contract-day revision")
+        return revision.record.window.end + timedelta(days=1)
+
+    @classmethod
+    def _sample(cls, revision):
+        if not cls.compatible(revision):
+            raise ValueError("incompatible contract-day revision")
+        return ContractDaySample.model_validate_json(revision.read_bytes("data.json"), strict=True)
+
+    @classmethod
+    def coverage(cls, revision):
+        sample = cls._sample(revision)
+        row = sample.rows[0]
+        cell = CoverageCell(cls.capability, row.day, f"CFFEX.{row.product}")
+        return Coverage(cls.source, cls.schema, frozenset({cell}), True)
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
+
+    @classmethod
+    def iter_events_scoped(cls, revision, capability, *, cells):
+        if capability != cls.capability:
+            raise ValueError("unsupported capability")
+        sample = cls._sample(revision)
+        row = sample.rows[0]
+        product = f"CFFEX.{row.product}"
+        cell = CoverageCell(cls.capability, row.day, product)
+        cells = frozenset(cells)
+        if cell not in cells:
+            return
+        if sample.availability_convention is not None:
+            if sample.availability_convention != "database-post-eod-not-real-time-arrival":
+                raise ValueError("unsupported contract-day availability convention")
+            if row.availability != post_eod_availability(row.day):
+                raise ValueError("contract-day availability differs from its convention")
+        clocks = [value for value in row.availability.values() if value is not None]
+        if not clocks:
+            raise ValueError("contract-day visibility is unavailable")
+        timestamp = max(clocks)
+        result = {
+            "day": row.day.isoformat(),
+            "subject": product,
+            "product": product,
+            "symbol": _normalized_symbol(row.symbol),
+            "timestamp": timestamp.isoformat(),
+            "known_at": timestamp.isoformat(),
+            "observed_at": (
+                sample.observed_at.isoformat() if sample.observed_at is not None else None
+            ),
+            "availability": {
+                name: value.isoformat() if value is not None else None
+                for name, value in row.availability.items()
+            },
+            "provenance": {
+                name: value.model_dump(mode="json") for name, value in row.provenance.items()
+            },
+            "missing": dict(row.missing),
+        }
+        for name in DAY_FIELDS:
+            value = getattr(row, name)
+            result[name] = value.isoformat() if isinstance(value, date) else value
+        yield cell, timestamp.astimezone(UTC), result
 
 
 class ExecutionCostProvider(_FileProvider):
@@ -135,9 +302,14 @@ class ContractCatalogProvider(_FileProvider):
                 product=item["product"],
                 source_modified_at=item["source_modified_at"],
                 observed_at=item["observed_at"],
-                document=revision.read_bytes(item["path"]).decode(),
+                document=revision.read_bytes(item["path"]).decode(item["document_encoding"]),
                 content_length=item["content_length"],
                 transport_security=item["transport_security"],
+                document_format=item["document_format"],
+                document_encoding=item["document_encoding"],
+                archive_url=item["archive_url"],
+                archive_sha256=item["archive_sha256"],
+                csv_name=item["csv_name"],
             )
             if (
                 item["path"] not in paths
@@ -261,6 +433,8 @@ class ContractObservationProvider(_FileProvider):
 
 
 DAL_PROVIDERS = {
+    ContractBarProvider.provider_id: ContractBarProvider,
+    ContractDayProvider.provider_id: ContractDayProvider,
     ExecutionCostProvider.provider_id: ExecutionCostProvider,
     ContractCatalogProvider.provider_id: ContractCatalogProvider,
     ContractObservationProvider.provider_id: ContractObservationProvider,
