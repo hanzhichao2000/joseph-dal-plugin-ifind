@@ -228,7 +228,7 @@ class IfindClient:
         )
         try:
             daily_tables = _daily_tables(daily, codes, day)
-            basic_tables = _basic_tables(basic, codes)
+            basic_tables = _basic_tables(basic, codes, day)
             samples = []
             for code in codes:
                 daily_values = {name: _single_value(daily_tables[code], name) for name in FIELDS}
@@ -781,7 +781,9 @@ def _daily_tables(response: dict, contracts: tuple[str, ...], day: str) -> dict[
     return result
 
 
-def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]:
+def _basic_tables(
+    response: dict, contracts: tuple[str, ...], day: str | None = None
+) -> dict[str, dict]:
     if not contracts or len(set(contracts)) != len(contracts):
         raise ValueError("expected a nonempty unique candidate set")
     tables = response["tables"]
@@ -793,6 +795,8 @@ def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]
         table = series["table"]
         if code not in contracts or code in result or not isinstance(table, dict):
             raise ValueError("unexpected or duplicate basic-data contract")
+        if day is not None and series.get("time") not in (None, [day]):
+            raise ValueError("unexpected basic-data date")
         result[code] = table
     if result.keys() != set(contracts):
         raise ValueError("incomplete basic-data candidate coverage")

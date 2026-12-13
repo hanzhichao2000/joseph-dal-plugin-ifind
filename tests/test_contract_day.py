@@ -164,6 +164,12 @@ def test_batched_contract_day_uses_two_calls_for_all_candidates(vendor):
     )
 
 
+def test_batched_contract_day_rejects_basic_date_mismatch(vendor):
+    vendor["basic_data_service"]["tables"][0]["time"] = ["2026-12-03"]
+    with pytest.raises(client.IfindError, match="incomplete contract-day"):
+        client.IfindClient(SECRET).fetch_contract_days(DAY, (CODE,))
+
+
 def test_missing_is_distinct_from_zero_and_close(vendor, tmp_path):
     table = vendor["basic_data_service"]["tables"][0]["table"]
     del table["ths_open_interest_future"]
