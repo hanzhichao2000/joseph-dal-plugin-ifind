@@ -9,11 +9,11 @@ from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .catalog import (
-    _ACQUISITION_PROOF,
     CatalogEnumeration,
     CatalogRow,
     CatalogSample,
     CompletenessRow,
+    _issue_acquisition_proof,
 )
 from .contract_day import (
     DAY_FIELDS,
@@ -264,7 +264,7 @@ class IfindClient:
                 document = body.decode()
                 content_length = int(response.headers["Content-Length"])
                 source_modified_at = parsedate_to_datetime(response.headers["Last-Modified"])
-            return CatalogEnumeration(
+            value = CatalogEnumeration(
                 source="cffex-exchange-quote",
                 day=trade_date,
                 product=product,
@@ -272,8 +272,9 @@ class IfindClient:
                 observed_at=datetime.now(UTC),
                 document=document,
                 content_length=content_length,
-                acquisition_proof=_ACQUISITION_PROOF,
+                transport_security="explicit-trusted-plaintext-cffex-http",
             )
+            return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
         except (
             HTTPException,
             OSError,

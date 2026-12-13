@@ -4,7 +4,7 @@ from typing import ClassVar
 import pytest
 
 from joseph_dal_ifind import client
-from joseph_dal_ifind.catalog import _ACQUISITION_PROOF, CatalogEnumeration
+from joseph_dal_ifind.catalog import CatalogEnumeration, _issue_acquisition_proof
 
 DAY = date(2026, 12, 11)
 CODES = ("IF2612.CFE", "IF2701.CFE")
@@ -50,7 +50,7 @@ def quote_document():
 
 def enumeration():
     document = quote_document()
-    return CatalogEnumeration(
+    value = CatalogEnumeration(
         source="cffex-exchange-quote",
         day=DAY,
         product="CFFEX.IF",
@@ -58,8 +58,9 @@ def enumeration():
         observed_at=datetime.fromisoformat("2026-12-13T00:00:00+00:00"),
         document=document,
         content_length=len(document.encode()),
-        acquisition_proof=_ACQUISITION_PROOF,
+        transport_security="explicit-trusted-plaintext-cffex-http",
     )
+    return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
 
 
 def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypatch):
@@ -175,4 +176,4 @@ def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
 
     assert result.contracts == CODES
     assert result.content_length == len(body)
-    assert result.acquisition_proof is _ACQUISITION_PROOF
+    assert result.acquisition_proof is not None

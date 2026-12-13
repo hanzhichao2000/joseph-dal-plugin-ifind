@@ -1,9 +1,11 @@
 """Validated contract-catalog samples and DAL publication."""
 
 import hashlib
+import hmac
 import json
 import math
 import re
+import secrets
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -24,7 +26,7 @@ _QUOTE_HEADER = (
     "instrument,openprice,highest,lowest,lastprice,updown,"
     "bprice,bamount,sprice,samount,volume,position"
 )
-_ACQUISITION_PROOF = object()
+_ACQUISITION_KEY = secrets.token_bytes(32)
 
 
 class CatalogEnumeration(_Payload):
@@ -35,7 +37,8 @@ class CatalogEnumeration(_Payload):
     observed_at: AwareDatetime
     document: Annotated[str, Field(min_length=1)]
     content_length: Annotated[int, Field(gt=0)]
-    acquisition_proof: Annotated[object, Field(default=None, exclude=True, repr=False)]
+    transport_security: Literal["explicit-trusted-plaintext-cffex-http"]
+    acquisition_proof: Annotated[str | None, Field(default=None, exclude=True, repr=False)]
 
     @model_validator(mode="after")
     def validate_document(self) -> Self:
@@ -70,6 +73,24 @@ class CatalogEnumeration(_Payload):
     @property
     def content_digest(self) -> str:
         return hashlib.sha256(self.document.encode()).hexdigest()
+
+
+def _issue_acquisition_proof(value: CatalogEnumeration) -> str:
+    payload = json.dumps(
+        {
+            "source": value.source,
+            "day": value.day.isoformat(),
+            "product": value.product,
+            "source_modified_at": value.source_modified_at.isoformat(),
+            "observed_at": value.observed_at.isoformat(),
+            "document": value.document,
+            "content_length": value.content_length,
+            "transport_security": value.transport_security,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hmac.new(_ACQUISITION_KEY, payload, hashlib.sha256).hexdigest()
 
 
 class CatalogRow(_Payload):
@@ -115,8 +136,12 @@ class CatalogSample(_Payload):
             raise ValueError("duplicate catalog contract row")
         complete = {(item.day, item.product): item.known_at for item in self.completeness}
         enumerations = {(item.day, item.product): item for item in self.enumerations}
-        if any(item.acquisition_proof is not _ACQUISITION_PROOF for item in self.enumerations):
-            raise ValueError("catalog publication requires client-issued acquisition proof")
+        if any(
+            not item.acquisition_proof
+            or not hmac.compare_digest(item.acquisition_proof, _issue_acquisition_proof(item))
+            for item in self.enumerations
+        ):
+            raise ValueError("catalog publication requires content-bound client acquisition proof")
         if len(enumerations) != len(self.enumerations) or enumerations.keys() != complete.keys():
             raise ValueError("every catalog cell requires exactly one exchange enumeration")
         for key, item in enumerations.items():
@@ -164,6 +189,7 @@ class CatalogSample(_Payload):
                     "observed_at": item.observed_at.isoformat(),
                     "content_digest": item.content_digest,
                     "content_length": item.content_length,
+                    "transport_security": item.transport_security,
                     "contracts": item.contracts,
                     "path": path,
                 }

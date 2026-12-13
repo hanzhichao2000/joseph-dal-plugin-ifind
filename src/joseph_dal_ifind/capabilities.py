@@ -136,6 +136,7 @@ class ContractCatalogProvider(_FileProvider):
                 observed_at=item["observed_at"],
                 document=revision.read_bytes(item["path"]).decode(),
                 content_length=item["content_length"],
+                transport_security=item["transport_security"],
             )
             if (
                 item["path"] not in paths

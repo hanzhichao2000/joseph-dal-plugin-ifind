@@ -9,10 +9,10 @@ from joseph_dal.verify import admit_receipt_file
 from test_capabilities import batch_registrations
 
 from joseph_dal_ifind.catalog import (
-    _ACQUISITION_PROOF,
     CatalogEnumeration,
     CatalogSample,
     CompletenessRow,
+    _issue_acquisition_proof,
     publish_catalog,
 )
 
@@ -63,17 +63,19 @@ def publish(tmp_path, *, rows=None, completeness=None):
             for value in rows
             if value["day"] == item["day"] and value["product"] == item["product"]
         ]
+        document = quote_document(symbols)
+        value = CatalogEnumeration(
+            source="cffex-exchange-quote",
+            day=DAY,
+            product=item["product"],
+            source_modified_at=CLOCK - timedelta(seconds=2),
+            observed_at=CLOCK - timedelta(seconds=1),
+            document=document,
+            content_length=len(document.encode()),
+            transport_security="explicit-trusted-plaintext-cffex-http",
+        )
         enumerations.append(
-            {
-                "source": "cffex-exchange-quote",
-                "day": item["day"],
-                "product": item["product"],
-                "source_modified_at": (CLOCK - timedelta(seconds=2)).isoformat(),
-                "observed_at": (CLOCK - timedelta(seconds=1)).isoformat(),
-                "document": quote_document(symbols),
-                "content_length": len(quote_document(symbols).encode()),
-                "acquisition_proof": _ACQUISITION_PROOF,
-            }
+            value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
         )
     sample = CatalogSample.model_validate(
         {"rows": rows, "completeness": completeness, "enumerations": enumerations}
@@ -189,7 +191,7 @@ def test_catalog_revision_admits_empty_day_shard(tmp_path):
 
 
 def enumeration(document, *, content_length=None):
-    return CatalogEnumeration(
+    value = CatalogEnumeration(
         source="cffex-exchange-quote",
         day=DAY,
         product="CFFEX.IF",
@@ -197,8 +199,9 @@ def enumeration(document, *, content_length=None):
         observed_at=CLOCK - timedelta(seconds=1),
         document=document,
         content_length=len(document.encode()) if content_length is None else content_length,
-        acquisition_proof=_ACQUISITION_PROOF,
+        transport_security="explicit-trusted-plaintext-cffex-http",
     )
+    return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
 
 
 @pytest.mark.parametrize(
@@ -227,11 +230,26 @@ def test_enumeration_accepts_well_formed_empty_table():
     assert result.contracts == ()
 
 
+def test_publication_rejects_reused_proof_after_document_change():
+    original = enumeration(quote_document(["IF2612.CFE"]))
+    document = quote_document([])
+    altered = original.model_copy(
+        update={"document": document, "content_length": len(document.encode())}
+    )
+
+    with pytest.raises(ValueError, match="content-bound client acquisition proof"):
+        CatalogSample(
+            rows=(),
+            completeness=(CompletenessRow(day=DAY, product="CFFEX.IF", known_at=CLOCK),),
+            enumerations=(altered,),
+        )
+
+
 def test_publication_rejects_enumeration_without_client_proof():
     value = enumeration(quote_document(["IF2612.CFE"]))
     value = value.model_copy(update={"acquisition_proof": None})
 
-    with pytest.raises(ValueError, match="client-issued acquisition proof"):
+    with pytest.raises(ValueError, match="content-bound client acquisition proof"):
         CatalogSample(
             rows=(),
             completeness=(CompletenessRow(day=DAY, product="CFFEX.IF", known_at=CLOCK),),
