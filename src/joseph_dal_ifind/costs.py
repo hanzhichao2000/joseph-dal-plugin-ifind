@@ -100,6 +100,8 @@ class ExecutionCostSample(_Payload):
                         raise ValueError("invalid null fixed-fee normalization")
                 elif mapping != "native" or value != raw:
                     raise ValueError("fixed fee differs from raw provenance")
+            if row.close_fixed_per_lot != row.fixed_per_lot:
+                raise ValueError("close fixed fee differs from open fixed-fee provenance")
             if (row.fixed_per_lot == 0 and row.rate == 0) or (
                 row.close_today_fixed_per_lot == 0 and row.close_today_rate == 0
             ):

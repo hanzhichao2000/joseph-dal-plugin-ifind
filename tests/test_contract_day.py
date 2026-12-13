@@ -118,6 +118,18 @@ def test_historical_database_convention(vendor, tmp_path):
     assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256()) == value
 
 
+def test_historical_database_partial_fields_keep_missing_diagnostics(vendor):
+    table = vendor["basic_data_service"]["tables"][0]["table"]
+    del table["ths_open_interest_future"]
+    table["ths_settle_adj_future"] = [None]
+    value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
+    row = value.rows[0]
+    assert row.open_interest is None and row.settle is None
+    assert row.availability["open_interest"] is None
+    assert row.availability["settle"] is None
+    assert set(row.missing) == {"open_interest", "settle"}
+
+
 def test_missing_is_distinct_from_zero_and_close(vendor, tmp_path):
     table = vendor["basic_data_service"]["tables"][0]["table"]
     del table["ths_open_interest_future"]

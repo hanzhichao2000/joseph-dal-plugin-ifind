@@ -87,6 +87,8 @@ def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
         == datetime.fromisoformat("2026-12-04T10:00:00+08:00")
     )
     assert pins.bars.revision_id == result.revisions[0].revision.record.revision_id
+    assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
+    assert row["availability_convention"] == ("historical-viewpoint-bar-end-not-real-time-arrival")
 
 
 def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):

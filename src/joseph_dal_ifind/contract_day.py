@@ -122,6 +122,12 @@ class ContractDaySample(_Payload):
                 value for value in post_eod_availability(row.day).values()
             ):
                 raise ValueError("historical contract-day sample requires actual observation")
-            if row.availability != post_eod_availability(row.day):
+            expected = {
+                name: post_eod_availability(row.day)[name]
+                if getattr(row, name) is not None
+                else None
+                for name in DAY_FIELDS
+            }
+            if row.availability != expected:
                 raise ValueError("contract-day availability differs from the declared convention")
         return self

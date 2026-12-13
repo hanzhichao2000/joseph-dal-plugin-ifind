@@ -83,8 +83,8 @@ def historical_document():
     )
 
 
-def historical_enumeration():
-    document = historical_document()
+def historical_enumeration(document=None):
+    document = historical_document() if document is None else document
     value = CatalogEnumeration(
         source="cffex-history-daily-csv",
         day=HISTORY_DAY,
@@ -281,6 +281,13 @@ def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
 
     assert result.contracts == CODES
     assert result.content_length == len(body)
+
+
+def test_historical_malformed_target_product_row_is_rejected():
+    document = historical_document().replace("IF2209", "IF2207X")
+
+    with pytest.raises(ValueError, match="historical row"):
+        historical_enumeration(document)
 
 
 def test_historical_catalog_uses_post_eod_and_archive_evidence(monkeypatch):

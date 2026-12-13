@@ -117,6 +117,10 @@ class ContractBarProvider(_FileProvider):
                     "symbol": _normalized_symbol(sample.contract),
                     "timestamp": bar.timestamp.isoformat(),
                     "known_at": bar.timestamp.isoformat(),
+                    "observed_at": (
+                        sample.observed_at.isoformat() if sample.observed_at is not None else None
+                    ),
+                    "availability_convention": sample.availability_convention,
                     "open": bar.open,
                     "high": bar.high,
                     "low": bar.low,
@@ -178,7 +182,13 @@ class ContractDayProvider(_FileProvider):
         if sample.availability_convention is not None:
             if sample.availability_convention != "database-post-eod-not-real-time-arrival":
                 raise ValueError("unsupported contract-day availability convention")
-            if row.availability != post_eod_availability(row.day):
+            expected_availability = {
+                name: post_eod_availability(row.day)[name]
+                if getattr(row, name) is not None
+                else None
+                for name in DAY_FIELDS
+            }
+            if row.availability != expected_availability:
                 raise ValueError("contract-day availability differs from its convention")
         clocks = [value for value in row.availability.values() if value is not None]
         if not clocks:
@@ -302,14 +312,16 @@ class ContractCatalogProvider(_FileProvider):
                 product=item["product"],
                 source_modified_at=item["source_modified_at"],
                 observed_at=item["observed_at"],
-                document=revision.read_bytes(item["path"]).decode(item["document_encoding"]),
+                document=revision.read_bytes(item["path"]).decode(
+                    item.get("document_encoding", "utf-8")
+                ),
                 content_length=item["content_length"],
                 transport_security=item["transport_security"],
-                document_format=item["document_format"],
-                document_encoding=item["document_encoding"],
-                archive_url=item["archive_url"],
-                archive_sha256=item["archive_sha256"],
-                csv_name=item["csv_name"],
+                document_format=item.get("document_format", "current-quote"),
+                document_encoding=item.get("document_encoding", "utf-8"),
+                archive_url=item.get("archive_url"),
+                archive_sha256=item.get("archive_sha256"),
+                csv_name=item.get("csv_name"),
             )
             if (
                 item["path"] not in paths

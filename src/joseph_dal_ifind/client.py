@@ -203,7 +203,12 @@ class IfindClient:
                     "product": product,
                     "symbol": contract,
                     "availability": (
-                        post_eod_availability(trade_date)
+                        {
+                            name: post_eod_availability(trade_date)[name]
+                            if values.get(name) is not None
+                            else None
+                            for name in DAY_FIELDS
+                        }
                         if historical_database
                         else dict.fromkeys(DAY_FIELDS)
                     ),

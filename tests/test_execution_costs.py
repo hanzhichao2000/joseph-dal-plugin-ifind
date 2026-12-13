@@ -121,6 +121,11 @@ def test_null_fixed_fee_revision_preserves_raw_provenance(tmp_path):
     assert cost.close_today_fixed_per_lot == 0.0
 
 
+def test_close_fixed_fee_must_match_open_fixed_provenance(tmp_path):
+    with pytest.raises(ValueError, match="close fixed fee"):
+        publish(tmp_path, [row(close_fixed_per_lot=5.0)])
+
+
 @pytest.mark.parametrize(
     "field",
     [
