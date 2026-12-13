@@ -94,9 +94,14 @@ def test_null_fixed_fee_is_not_invented_as_zero(monkeypatch):
 
 
 def test_batched_catalog_requires_every_complete_candidate(monkeypatch):
+    monkeypatch.setattr(
+        client.IfindClient,
+        "_fetch_exchange_enumeration",
+        lambda *args: enumeration(),
+    )
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
 
-    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", enumeration())
+    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF")
 
     assert len(sample.rows) == 2
     assert len(sample.completeness) == 1
@@ -107,14 +112,19 @@ def test_batched_catalog_requires_every_complete_candidate(monkeypatch):
 def test_batched_catalog_rejects_missing_candidate(monkeypatch):
     response = catalog_response()
     response["tables"].pop()
+    monkeypatch.setattr(
+        client.IfindClient,
+        "_fetch_exchange_enumeration",
+        lambda *args: enumeration(),
+    )
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
 
     with pytest.raises(client.IfindError, match="invalid or incomplete"):
-        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", enumeration())
+        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF")
 
 
 def test_caller_supplied_subset_cannot_assert_catalog_completeness(monkeypatch):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
 
-    with pytest.raises(TypeError, match="enumeration"):
+    with pytest.raises(TypeError):
         client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES[:1])
