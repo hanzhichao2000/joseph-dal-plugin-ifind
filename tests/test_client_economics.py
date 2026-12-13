@@ -1,0 +1,91 @@
+from datetime import date
+
+import pytest
+
+from joseph_dal_ifind import client
+
+DAY = date(2026, 12, 11)
+CODES = ("IF2612.CFE", "IF2701.CFE")
+
+
+def economic_response(fixed=0.0):
+    fields = {
+        "ths_contract_multiplier": [300.0],
+        "ths_transaction_procedure_rate_future": [0.023],
+        "ths_transaction_procedure_fee_future": [fixed],
+        "ths_to_transaction_procedure_rate_future": [0.23],
+        "ths_to_transaction_procedure_fee_future": [fixed],
+    }
+    return {
+        "errorcode": 0,
+        "tables": [{"thscode": code, "table": dict(fields)} for code in reversed(CODES)],
+    }
+
+
+def catalog_response():
+    return {
+        "errorcode": 0,
+        "tables": [
+            {
+                "thscode": code,
+                "table": {
+                    "ths_contract_listed_date_future": ["2026-04-20"],
+                    "ths_last_td_date_future": ["20261218"],
+                },
+            }
+            for code in CODES
+        ],
+    }
+
+
+def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypatch):
+    def query(self, endpoint, payload):
+        assert endpoint == client.BASIC_ENDPOINT
+        assert payload["codes"] == ",".join(CODES)
+        assert len(payload["indipara"]) == 5
+        return economic_response()
+
+    monkeypatch.setattr(client.IfindClient, "_query", query)
+
+    sample = client.IfindClient("unused").fetch_execution_costs(DAY, CODES)
+
+    assert [row.symbol for row in sample.rows] == list(CODES)
+    for row in sample.rows:
+        assert row.known_at is not None
+        assert row.rate == 0.000023
+        assert row.close_rate == 0.000023
+        assert row.close_today_rate == 0.00023
+        assert row.fixed_per_lot == row.close_fixed_per_lot == 0.0
+        assert row.close_today_fixed_per_lot == 0.0
+        assert row.multiplier == 300.0
+
+
+def test_null_fixed_fee_is_not_invented_as_zero(monkeypatch):
+    monkeypatch.setattr(
+        client.IfindClient,
+        "_query",
+        lambda *args: economic_response(fixed=None),
+    )
+
+    with pytest.raises(client.IfindError, match="fixed fee|invalid or incomplete"):
+        client.IfindClient("unused").fetch_execution_costs(DAY, CODES)
+
+
+def test_batched_catalog_requires_every_complete_candidate(monkeypatch):
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
+
+    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES)
+
+    assert len(sample.rows) == 2
+    assert len(sample.completeness) == 1
+    assert sample.completeness[0].product == "CFFEX.IF"
+    assert all(row.known_at == sample.completeness[0].known_at for row in sample.rows)
+
+
+def test_batched_catalog_rejects_missing_candidate(monkeypatch):
+    response = catalog_response()
+    response["tables"].pop()
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
+
+    with pytest.raises(client.IfindError, match="invalid or incomplete"):
+        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES)

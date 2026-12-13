@@ -90,11 +90,6 @@ def test_unknown_clock_fails_closed(tmp_path):
         publish_observation(admitted(tmp_path, sample(clock=None)), tmp_path / "out")
 
 
-def test_unsupported_sources_do_not_claim_coverage():
-    assert not ExecutionCostProvider.supported
-    assert not ContractCatalogProvider.supported
-
-
 def test_tampered_revision_rejected(tmp_path):
     source = admitted(tmp_path, sample())
     record = publish_observation(source, tmp_path / "out")

@@ -2,10 +2,11 @@
 
 import json
 import math
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .catalog import CatalogRow, CatalogSample, CompletenessRow
 from .contract_day import (
     DAY_FIELDS,
     SHANGHAI,
@@ -15,6 +16,7 @@ from .contract_day import (
     contract_product,
     validate_closed_trade_date,
 )
+from .costs import ExecutionCostRow, ExecutionCostSample
 from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
@@ -185,6 +187,99 @@ class IfindClient:
             pass
         raise IfindError("iFinD returned invalid or mismatched contract-day values")
 
+    def fetch_execution_costs(
+        self, trade_date: date, contracts: tuple[str, ...]
+    ) -> ExecutionCostSample:
+        day = trade_date.isoformat()
+        codes = tuple(sorted(contracts))
+        fields = (
+            "ths_contract_multiplier",
+            "ths_transaction_procedure_rate_future",
+            "ths_transaction_procedure_fee_future",
+            "ths_to_transaction_procedure_rate_future",
+            "ths_to_transaction_procedure_fee_future",
+        )
+        response = self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indipara": [{"indicator": field, "indiparams": [day]} for field in fields],
+            },
+        )
+        observed_at = datetime.now(UTC)
+        try:
+            tables = _basic_tables(response, codes)
+            rows = []
+            for code in codes:
+                table = tables[code]
+                rate = _native_number(table, fields[1]) / 1000
+                fixed = _native_number(table, fields[2])
+                close_today_rate = _native_number(table, fields[3]) / 1000
+                close_today_fixed = _native_number(table, fields[4])
+                rows.append(
+                    ExecutionCostRow(
+                        symbol=code,
+                        trading_date=trade_date,
+                        known_at=observed_at,
+                        rate=rate,
+                        fixed_per_lot=fixed,
+                        multiplier=_native_number(table, fields[0]),
+                        close_rate=rate,
+                        close_today_rate=close_today_rate,
+                        close_fixed_per_lot=fixed,
+                        close_today_fixed_per_lot=close_today_fixed,
+                    )
+                )
+            return ExecutionCostSample(rows=tuple(rows))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError(
+                "iFinD returned invalid or incomplete execution-cost fields, including fixed fee"
+            ) from None
+
+    def fetch_catalog(
+        self, trade_date: date, product: str, contracts: tuple[str, ...]
+    ) -> CatalogSample:
+        day = trade_date.isoformat()
+        codes = tuple(sorted(contracts))
+        response = self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indipara": [
+                    {"indicator": "ths_contract_listed_date_future", "indiparams": []},
+                    {"indicator": "ths_last_td_date_future", "indiparams": [day]},
+                ],
+            },
+        )
+        observed_at = datetime.now(UTC)
+        try:
+            tables = _basic_tables(response, codes)
+            rows = []
+            for code in codes:
+                table = tables[code]
+                listing = _single_value(table, "ths_contract_listed_date_future")
+                maturity = _single_value(table, "ths_last_td_date_future")
+                if not isinstance(listing, str) or not isinstance(maturity, str):
+                    raise TypeError("missing catalog dates")
+                rows.append(
+                    CatalogRow(
+                        day=trade_date,
+                        symbol=code,
+                        product=product,
+                        listing_date=date.fromisoformat(listing),
+                        maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
+                        known_at=observed_at,
+                        field_known_at=dict.fromkeys(
+                            ("symbol", "product", "listing_date", "maturity_date"),
+                            observed_at,
+                        ),
+                    )
+                )
+            completeness = CompletenessRow(day=trade_date, product=product, known_at=observed_at)
+            return CatalogSample(rows=tuple(rows), completeness=(completeness,))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
+
     def fetch_bars(self, trade_date: date, contract: str, start: datetime, end: datetime) -> Bars:
         validate_interval(trade_date, start, end)
         response = self._query(
@@ -215,6 +310,31 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched five-minute bars")
+
+
+def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]:
+    if not contracts or len(set(contracts)) != len(contracts):
+        raise ValueError("expected a nonempty unique candidate set")
+    tables = response["tables"]
+    if not isinstance(tables, list):
+        raise TypeError("expected basic-data tables")
+    result = {}
+    for series in tables:
+        code = series["thscode"]
+        table = series["table"]
+        if code not in contracts or code in result or not isinstance(table, dict):
+            raise ValueError("unexpected or duplicate basic-data contract")
+        result[code] = table
+    if result.keys() != set(contracts):
+        raise ValueError("incomplete basic-data candidate coverage")
+    return result
+
+
+def _native_number(table: dict, field: str) -> float:
+    value = _single_value(table, field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("expected a finite native numeric field")
+    return float(value)
 
 
 def _contract_table(response: dict, contract: str) -> dict:

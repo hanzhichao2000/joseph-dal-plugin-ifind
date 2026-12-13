@@ -4,7 +4,7 @@ import json
 from datetime import UTC, date, datetime, timedelta
 
 from joseph_dal import CapabilityDeclaration, Window, locate
-from joseph_dal.coverage import Coverage, CoverageCell
+from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
 from joseph_dal.republication import publish_files, revision_identity
 
 from .contract_day import CONTRACT_DAY, CONTRACT_DAY_SCHEMA, ContractDaySample
@@ -46,7 +46,7 @@ class ExecutionCostProvider(_FileProvider):
     capability = "execution-costs"
     schema = "1"
     source = "ifind-execution-costs-window"
-    supported = False
+    supported = True
     capabilities = (
         CapabilityDeclaration(
             capability_id=capability, schema_version=schema, source=source, history_mode="by_date"
@@ -55,15 +55,45 @@ class ExecutionCostProvider(_FileProvider):
 
     @classmethod
     def coverage(cls, revision):
-        return Coverage(cls.source, cls.schema, frozenset(), False)
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible cost revision")
+        data = json.loads(revision.read_bytes("coverage.json"))
+        cells = frozenset(
+            CoverageCell(cls.capability, date.fromisoformat(day), None) for day in data["days"]
+        )
+        window = revision.record.window
+        paths = {item.path for item in revision.record.files}
+        if (
+            len(cells) != len(data["days"])
+            or "execution-costs.json" not in paths
+            or any(
+                not window.start <= cell.day <= window.end
+                or f"days/{cell.day.isoformat()}.json" not in paths
+                for cell in cells
+            )
+        ):
+            raise ValueError("invalid cost coverage")
+        return Coverage(cls.source, cls.schema, cells, True)
 
     @classmethod
     def iter_events(cls, revision, capability):
-        raise ValueError("iFinD execution costs unsupported: fee mapping and clocks unavailable")
+        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
 
     @classmethod
     def iter_events_scoped(cls, revision, capability, *, cells):
-        return cls.iter_events(revision, capability)
+        if capability != cls.capability or not cls.compatible(revision):
+            raise ValueError("unsupported capability")
+        covered = cls.coverage(revision).cells
+        cells = frozenset(cells)
+        if not cells <= covered:
+            raise ValueError("uncovered cost cells")
+        for day in sorted({cell.day for cell in cells}):
+            cell = CoverageCell(cls.capability, day, None)
+            for row in json.loads(revision.read_bytes(f"days/{day.isoformat()}.json")):
+                clock = datetime.fromisoformat(row["known_at"])
+                if clock.utcoffset() is None:
+                    raise ValueError("invalid cost visibility")
+                yield cell, clock.astimezone(UTC), row
 
 
 class ContractCatalogProvider(_FileProvider):
@@ -71,7 +101,7 @@ class ContractCatalogProvider(_FileProvider):
     capability = "contract-catalog"
     schema = "ifind-contract-catalog-1"
     source = "ifind-contract-catalog-window"
-    supported = False
+    supported = True
     capabilities = (
         CapabilityDeclaration(
             capability_id=capability, schema_version=schema, source=source, history_mode="by_date"
@@ -80,15 +110,66 @@ class ContractCatalogProvider(_FileProvider):
 
     @classmethod
     def coverage(cls, revision):
-        return Coverage(cls.source, cls.schema, frozenset(), False)
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible catalog revision")
+        data = json.loads(revision.read_bytes("coverage.json"))
+        evidence = tuple(
+            CatalogCompleteness(
+                CoverageCell(cls.capability, date.fromisoformat(item["day"]), item["product"]),
+                revision.record.revision_id,
+                revision.record.content_digest,
+                datetime.fromisoformat(item["known_at"]),
+            )
+            for item in data["completeness"]
+        )
+        window = revision.record.window
+        paths = {item.path for item in revision.record.files}
+        if len({item.cell for item in evidence}) != len(evidence) or any(
+            item.cell.day is None
+            or item.known_at.utcoffset() is None
+            or not window.start <= item.cell.day <= window.end
+            or f"days/{item.cell.day.isoformat()}.json" not in paths
+            for item in evidence
+        ):
+            raise ValueError("invalid catalog coverage")
+        return Coverage(
+            cls.source,
+            cls.schema,
+            frozenset(item.cell for item in evidence),
+            True,
+            complete=True,
+            catalog_completeness=evidence,
+        )
 
     @classmethod
     def iter_events(cls, revision, capability):
-        raise ValueError("iFinD catalog unsupported: complete universe and clocks unavailable")
+        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
 
     @classmethod
     def iter_events_scoped(cls, revision, capability, *, cells):
-        return cls.iter_events(revision, capability)
+        if capability != cls.capability or not cls.compatible(revision):
+            raise ValueError("unsupported capability")
+        covered = cls.coverage(revision).cells
+        cells = frozenset(cells)
+        if not cells <= covered:
+            raise ValueError("uncovered catalog cells")
+        for day in sorted({cell.day for cell in cells}):
+            for row in json.loads(revision.read_bytes(f"days/{day.isoformat()}.json")):
+                cell = CoverageCell(cls.capability, day, row["product"])
+                if cell not in cells:
+                    continue
+                row["listing_date"] = date.fromisoformat(row["listing_date"])
+                row["maturity_date"] = date.fromisoformat(row["maturity_date"])
+                row["known_at"] = datetime.fromisoformat(row["known_at"])
+                row["field_known_at"] = {
+                    key: datetime.fromisoformat(value)
+                    for key, value in row["field_known_at"].items()
+                }
+                if row["known_at"].utcoffset() is None or any(
+                    value.utcoffset() is None for value in row["field_known_at"].values()
+                ):
+                    raise ValueError("invalid catalog visibility")
+                yield cell, row["known_at"].astimezone(UTC), row
 
 
 class ContractObservationProvider(_FileProvider):
