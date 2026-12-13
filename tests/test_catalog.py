@@ -8,7 +8,13 @@ from joseph_dal.universe_filter import admitted_catalog
 from joseph_dal.verify import admit_receipt_file
 from test_capabilities import batch_registrations
 
-from joseph_dal_ifind.catalog import CatalogEnumeration, CatalogSample, publish_catalog
+from joseph_dal_ifind.catalog import (
+    _ACQUISITION_PROOF,
+    CatalogEnumeration,
+    CatalogSample,
+    CompletenessRow,
+    publish_catalog,
+)
 
 DAY = date(2026, 12, 11)
 CLOCK = datetime(2026, 12, 11, 10, tzinfo=UTC)
@@ -66,11 +72,11 @@ def publish(tmp_path, *, rows=None, completeness=None):
                 "observed_at": (CLOCK - timedelta(seconds=1)).isoformat(),
                 "document": quote_document(symbols),
                 "content_length": len(quote_document(symbols).encode()),
+                "acquisition_proof": _ACQUISITION_PROOF,
             }
         )
-    sample = CatalogSample.model_validate_json(
-        json.dumps({"rows": rows, "completeness": completeness, "enumerations": enumerations}),
-        strict=True,
+    sample = CatalogSample.model_validate(
+        {"rows": rows, "completeness": completeness, "enumerations": enumerations}
     )
     record = publish_catalog(sample, tmp_path / "catalog")
     return tmp_path / "catalog", record
@@ -191,6 +197,7 @@ def enumeration(document, *, content_length=None):
         observed_at=CLOCK - timedelta(seconds=1),
         document=document,
         content_length=len(document.encode()) if content_length is None else content_length,
+        acquisition_proof=_ACQUISITION_PROOF,
     )
 
 
@@ -218,3 +225,15 @@ def test_enumeration_accepts_well_formed_empty_table():
     result = enumeration(quote_document([]))
 
     assert result.contracts == ()
+
+
+def test_publication_rejects_enumeration_without_client_proof():
+    value = enumeration(quote_document(["IF2612.CFE"]))
+    value = value.model_copy(update={"acquisition_proof": None})
+
+    with pytest.raises(ValueError, match="client-issued acquisition proof"):
+        CatalogSample(
+            rows=(),
+            completeness=(CompletenessRow(day=DAY, product="CFFEX.IF", known_at=CLOCK),),
+            enumerations=(value,),
+        )

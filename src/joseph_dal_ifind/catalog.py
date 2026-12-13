@@ -24,6 +24,7 @@ _QUOTE_HEADER = (
     "instrument,openprice,highest,lowest,lastprice,updown,"
     "bprice,bamount,sprice,samount,volume,position"
 )
+_ACQUISITION_PROOF = object()
 
 
 class CatalogEnumeration(_Payload):
@@ -34,6 +35,7 @@ class CatalogEnumeration(_Payload):
     observed_at: AwareDatetime
     document: Annotated[str, Field(min_length=1)]
     content_length: Annotated[int, Field(gt=0)]
+    acquisition_proof: Annotated[object, Field(default=None, exclude=True, repr=False)]
 
     @model_validator(mode="after")
     def validate_document(self) -> Self:
@@ -113,6 +115,8 @@ class CatalogSample(_Payload):
             raise ValueError("duplicate catalog contract row")
         complete = {(item.day, item.product): item.known_at for item in self.completeness}
         enumerations = {(item.day, item.product): item for item in self.enumerations}
+        if any(item.acquisition_proof is not _ACQUISITION_PROOF for item in self.enumerations):
+            raise ValueError("catalog publication requires client-issued acquisition proof")
         if len(enumerations) != len(self.enumerations) or enumerations.keys() != complete.keys():
             raise ValueError("every catalog cell requires exactly one exchange enumeration")
         for key, item in enumerations.items():
@@ -190,7 +194,6 @@ class CatalogSample(_Payload):
 
 
 def publish_catalog(sample: CatalogSample, destination: Path) -> RevisionRecord:
-    sample = CatalogSample.model_validate_json(sample.model_dump_json(), strict=True)
     days = {item.day for item in sample.completeness}
     return publish_revision(
         sample,

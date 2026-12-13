@@ -8,7 +8,13 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .catalog import CatalogEnumeration, CatalogRow, CatalogSample, CompletenessRow
+from .catalog import (
+    _ACQUISITION_PROOF,
+    CatalogEnumeration,
+    CatalogRow,
+    CatalogSample,
+    CompletenessRow,
+)
 from .contract_day import (
     DAY_FIELDS,
     SHANGHAI,
@@ -71,8 +77,9 @@ def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -
 
 
 class IfindClient:
-    def __init__(self, refresh_token: str) -> None:
+    def __init__(self, refresh_token: str, *, trusted_cffex_http: bool = False) -> None:
         self._refresh_token = refresh_token
+        self._trusted_cffex_http = trusted_cffex_http
         self._access_token: str | None = None
 
     def _query(self, endpoint: str, payload: dict) -> dict:
@@ -238,13 +245,14 @@ class IfindClient:
                 "iFinD returned invalid or incomplete execution-cost fields, including fixed fee"
             ) from None
 
-    @staticmethod
-    def _fetch_exchange_enumeration(trade_date: date, product: str) -> CatalogEnumeration:
+    def _fetch_exchange_enumeration(self, trade_date: date, product: str) -> CatalogEnumeration:
         code = product.removeprefix("CFFEX.")
         if not re.fullmatch(r"[A-Z]{1,3}", code):
             raise ValueError("invalid CFFEX product")
         url = f"http://www.cffex.com.cn/quote_{code}.txt"
         try:
+            if not self._trusted_cffex_http:
+                raise ValueError("CFFEX plaintext transport requires explicit trust")
             with build_opener(_NoRedirect()).open(url, timeout=20) as response:
                 if response.status != 200 or not response.headers.get(
                     "Content-Type", ""
@@ -264,6 +272,7 @@ class IfindClient:
                 observed_at=datetime.now(UTC),
                 document=document,
                 content_length=content_length,
+                acquisition_proof=_ACQUISITION_PROOF,
             )
         except (
             HTTPException,

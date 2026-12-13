@@ -1,9 +1,10 @@
 from datetime import date, datetime
+from typing import ClassVar
 
 import pytest
 
 from joseph_dal_ifind import client
-from joseph_dal_ifind.catalog import CatalogEnumeration
+from joseph_dal_ifind.catalog import _ACQUISITION_PROOF, CatalogEnumeration
 
 DAY = date(2026, 12, 11)
 CODES = ("IF2612.CFE", "IF2701.CFE")
@@ -57,6 +58,7 @@ def enumeration():
         observed_at=datetime.fromisoformat("2026-12-13T00:00:00+00:00"),
         document=document,
         content_length=len(document.encode()),
+        acquisition_proof=_ACQUISITION_PROOF,
     )
 
 
@@ -101,7 +103,7 @@ def test_batched_catalog_requires_every_complete_candidate(monkeypatch):
     )
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
 
-    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF")
+    sample = client.IfindClient("unused", trusted_cffex_http=True).fetch_catalog(DAY, "CFFEX.IF")
 
     assert len(sample.rows) == 2
     assert len(sample.completeness) == 1
@@ -120,11 +122,57 @@ def test_batched_catalog_rejects_missing_candidate(monkeypatch):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
 
     with pytest.raises(client.IfindError, match="invalid or incomplete"):
-        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF")
+        client.IfindClient("unused", trusted_cffex_http=True).fetch_catalog(DAY, "CFFEX.IF")
 
 
 def test_caller_supplied_subset_cannot_assert_catalog_completeness(monkeypatch):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
 
     with pytest.raises(TypeError):
-        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES[:1])
+        client.IfindClient("unused", trusted_cffex_http=True).fetch_catalog(
+            DAY, "CFFEX.IF", CODES[:1]
+        )
+
+
+def test_cffex_plaintext_transport_requires_explicit_trust(monkeypatch):
+    monkeypatch.setattr(
+        client, "build_opener", lambda *args: pytest.fail("unexpected network access")
+    )
+
+    with pytest.raises(client.IfindError):
+        client.IfindClient("unused")._fetch_exchange_enumeration(DAY, "CFFEX.IF")
+
+
+def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
+    body = quote_document().encode()
+
+    class Response:
+        status = 200
+        headers: ClassVar[dict[str, str]] = {
+            "Content-Type": "text/plain",
+            "Content-Length": str(len(body)),
+            "Last-Modified": "Fri, 11 Dec 2026 08:52:56 GMT",
+        }
+
+        def read(self, limit):
+            return body[:limit]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Opener:
+        def open(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(client, "build_opener", lambda *args: Opener())
+
+    result = client.IfindClient("unused", trusted_cffex_http=True)._fetch_exchange_enumeration(
+        DAY, "CFFEX.IF"
+    )
+
+    assert result.contracts == CODES
+    assert result.content_length == len(body)
+    assert result.acquisition_proof is _ACQUISITION_PROOF
