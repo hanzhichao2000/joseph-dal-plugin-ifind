@@ -10,6 +10,8 @@ from joseph_dal.universe_filter import DataError, Resolved
 from joseph_dal_universe_futures import FuturesUniverseFilter
 from test_capabilities import CLOCK, DAY, publish_observation_revision, sample, select_observation
 
+from joseph_dal_ifind.universe import IfindFuturesUniverseFilter
+
 NEXT_DAY = DAY + timedelta(days=1)
 CUTOFF = CLOCK
 CATALOG_CELL = CoverageCell("contract-catalog", DAY, "CFFEX.IF")
@@ -88,10 +90,10 @@ def admitted_catalog(tmp_path):
     return preflight({CATALOG_CELL}, SourceSpec(Catalog(), revisions=(root,)))
 
 
-def resolve_observation(tmp_path, value):
+def resolve_observation(tmp_path, value, plugin_type=FuturesUniverseFilter):
     root, _ = publish_observation_revision(tmp_path / "observation", value)
     _, observations = select_observation(tmp_path / "selection", root, OBSERVATION_CELL)
-    return FuturesUniverseFilter().resolve(
+    return plugin_type().resolve(
         NEXT_DAY,
         DAY,
         {
@@ -107,6 +109,17 @@ def resolve_observation(tmp_path, value):
 
 def test_real_universe_consumer_accepts_genuine_zero(tmp_path):
     result = resolve_observation(tmp_path, sample(clock=CUTOFF, volume=0))
+
+    assert isinstance(result, Resolved)
+    assert result.contract == "IF2612.CFE"
+
+
+def test_ifind_adapter_normalizes_resolved_symbol(tmp_path):
+    result = resolve_observation(
+        tmp_path,
+        sample(clock=CUTOFF, volume=0),
+        plugin_type=IfindFuturesUniverseFilter,
+    )
 
     assert isinstance(result, Resolved)
     assert result.contract == "CFFEX.IF2612"
