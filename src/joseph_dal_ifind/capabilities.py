@@ -83,6 +83,8 @@ class ContractBarProvider(_FileProvider):
     @classmethod
     def coverage(cls, revision):
         sample = cls._sample(revision)
+        if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
+            raise ValueError("bar availability convention is not declared")
         cell = CoverageCell(
             cls.capability, sample.trade_date, f"CFFEX.{contract_product(sample.contract)}"
         )
@@ -160,6 +162,8 @@ class IndexBarProvider(_FileProvider):
     @classmethod
     def coverage(cls, revision):
         sample = cls._sample(revision)
+        if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
+            raise ValueError("index-bar availability convention is not declared")
         cell = CoverageCell(cls.capability, sample.trade_date, sample.product)
         return Coverage(cls.source, cls.schema, frozenset({cell}), True)
 

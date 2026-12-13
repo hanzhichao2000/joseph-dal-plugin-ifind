@@ -149,6 +149,9 @@ class IndexBars(_Payload):
 
     @model_validator(mode="after")
     def validate_visibility(self) -> Self:
+        expected = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}
+        if self.index != expected[self.product]:
+            raise ValueError("index identity does not match its futures product")
         if self.availability_convention is not None and (
             self.observed_at is None or self.observed_at < max(row.timestamp for row in self.rows)
         ):

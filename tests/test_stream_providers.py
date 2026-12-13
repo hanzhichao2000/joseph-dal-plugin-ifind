@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime
 import pytest
 from joseph_dal import discover_batch_providers, select_preflight
 from joseph_dal.coverage import CoverageCell
+from joseph_dal.exceptions import DalHostError
 from test_capabilities import sample as contract_day_sample
 from test_revision import DAY
 from test_revision import sample as bar_sample
@@ -162,6 +163,22 @@ def test_historical_index_bars_use_product_coverage_and_index_symbol(tmp_path):
     assert row["symbol"] == "000300.SH"
     assert known_at == datetime.fromisoformat(row["known_at"])
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
+
+
+def test_index_identity_must_match_product():
+    value = historical_index_bars().model_copy(update={"index": "000905.SH", "product": "IF"})
+    with pytest.raises(ValueError, match="index identity"):
+        IndexBars.model_validate(value.model_dump())
+
+
+def test_nonhistorical_index_revision_fails_during_preflight(tmp_path):
+    value = historical_index_bars().model_copy(
+        update={"availability_convention": None, "observed_at": None}
+    )
+    publish_index_bars(value, tmp_path / "index")
+
+    with pytest.raises(DalHostError, match="failed coverage check"):
+        select(tmp_path, "index-bars-5m", "ifind_index_bars", tmp_path / "index", "IF")
 
 
 def test_bar_coverage_gap_fails_closed(tmp_path):
