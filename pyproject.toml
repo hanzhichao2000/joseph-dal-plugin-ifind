@@ -8,19 +8,26 @@ version = "0.1.0"
 description = "Private iFinD provider for bounded CFFEX samples."
 requires-python = ">=3.11"
 dependencies = [
-    "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@f3fd16c7fb1bc301a37f276d7909de0dda58644a",
-    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@58a5290ed22e46168a28745be85b1378098a89fe",
+    "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@d8d62b59fdae88456ca34804e0791f5ee248802b",
+    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@05a7a71940923864207ec80ee9089aaca68184e4",
     "pydantic>=2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.17.6"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.17.6",
+    "joseph-dal-universe-futures @ git+https://github.com/hanzhichao2000/joseph-dal.git@05a7a71940923864207ec80ee9089aaca68184e4#subdirectory=providers/universe-futures",
+]
 
 [project.scripts]
 joseph-ifind = "joseph_dal_ifind.cli:main"
 
 [project.entry-points."joseph_dal.providers"]
 ifind = "joseph_dal_ifind.provider:IfindProvider"
+ifind_execution_costs = "joseph_dal_ifind.capabilities:ExecutionCostProvider"
+ifind_contract_catalog = "joseph_dal_ifind.capabilities:ContractCatalogProvider"
+ifind_contract_observation = "joseph_dal_ifind.capabilities:ContractObservationProvider"
 
 [tool.setuptools.packages.find]
 where = ["src"]

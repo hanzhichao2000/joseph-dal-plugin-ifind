@@ -1,0 +1,114 @@
+import json
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+from joseph_dal import select_preflight
+from joseph_dal.coverage import CoverageCell
+from joseph_dal.exceptions import RevisionVerificationError
+from joseph_dal.execution_costs import ExecutionCostInputs
+from joseph_dal.verify import admit_receipt_file
+from test_capabilities import batch_registrations
+
+from joseph_dal_ifind.costs import ExecutionCostSample, publish_execution_costs
+
+DAY = date(2026, 12, 11)
+CLOCK = datetime(2026, 12, 11, 10, tzinfo=UTC)
+CELL = CoverageCell("execution-costs", DAY, None)
+
+
+def row(**changes):
+    value = {
+        "symbol": "IF2612.CFE",
+        "trading_date": DAY.isoformat(),
+        "known_at": CLOCK.isoformat(),
+        "rate": 0.000023,
+        "fixed_per_lot": 0.0,
+        "multiplier": 300.0,
+        "close_rate": 0.000023,
+        "close_today_rate": 0.00023,
+        "close_fixed_per_lot": 0.0,
+        "close_today_fixed_per_lot": 0.0,
+    }
+    value.update(changes)
+    return value
+
+
+def publish(tmp_path, rows=None):
+    sample = ExecutionCostSample.model_validate_json(
+        json.dumps({"rows": [row()] if rows is None else rows}), strict=True
+    )
+    record = publish_execution_costs(sample, tmp_path / "costs")
+    return tmp_path / "costs", record
+
+
+def select(tmp_path, root):
+    return select_preflight(
+        [CELL],
+        ["ifind_execution_costs"],
+        batch_registrations(),
+        work_dir=tmp_path / "work",
+        revisions=(root,),
+    )
+
+
+def test_real_cost_consumer_reads_all_components_and_explicit_zero(tmp_path):
+    root, record = publish(tmp_path)
+
+    provider_id, result = select(tmp_path, root)
+
+    assert provider_id == "ifind_execution_costs"
+    assert result.revisions[0].revision.record.revision_id == record.revision_id
+    cost = ExecutionCostInputs(result.revisions[0].revision).fee("IF2612.CFE", DAY, CLOCK)
+    assert (
+        cost.rate,
+        cost.fixed_per_lot,
+        cost.multiplier,
+        cost.close_rate,
+        cost.close_today_rate,
+        cost.close_fixed_per_lot,
+        cost.close_today_fixed_per_lot,
+    ) == (0.000023, 0.0, 300.0, 0.000023, 0.00023, 0.0, 0.0)
+    with pytest.raises(ValueError, match="missing or unavailable"):
+        ExecutionCostInputs(result.revisions[0].revision).fee(
+            "IF2612.CFE", DAY, CLOCK - timedelta(microseconds=1)
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "known_at",
+        "rate",
+        "fixed_per_lot",
+        "multiplier",
+        "close_rate",
+        "close_today_rate",
+        "close_fixed_per_lot",
+        "close_today_fixed_per_lot",
+    ],
+)
+def test_missing_required_cost_value_or_clock_fails_closed(tmp_path, field):
+    with pytest.raises(ValueError):
+        publish(tmp_path, [row(**{field: None})])
+
+
+def test_coverage_gap_does_not_fallback(tmp_path):
+    root, _ = publish(tmp_path)
+
+    with pytest.raises(ValueError, match="uncovered cells"):
+        select_preflight(
+            [CoverageCell("execution-costs", DAY + timedelta(days=1), None)],
+            ["ifind_execution_costs"],
+            batch_registrations(),
+            work_dir=tmp_path / "work",
+            revisions=(root,),
+        )
+
+
+def test_replaced_payload_is_rejected(tmp_path):
+    root, record = publish(tmp_path)
+    path = root / "days" / f"{DAY.isoformat()}.json"
+    path.write_text(json.dumps([row(rate=0.000024)]))
+
+    with pytest.raises(RevisionVerificationError, match="size|digest"):
+        admit_receipt_file(root, "receipt.json", record)

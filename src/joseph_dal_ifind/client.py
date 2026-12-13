@@ -1,11 +1,23 @@
 """Minimal transport and response mapping for the official iFinD HTTPS API."""
 
+import hashlib
+import hmac
 import json
 import math
-from datetime import date, datetime
+import re
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .catalog import (
+    _ACQUISITION_KEY,
+    CatalogEnumeration,
+    CatalogRow,
+    CatalogSample,
+    CompletenessRow,
+    _acquisition_payload,
+)
 from .contract_day import (
     DAY_FIELDS,
     SHANGHAI,
@@ -15,6 +27,7 @@ from .contract_day import (
     contract_product,
     validate_closed_trade_date,
 )
+from .costs import ExecutionCostRow, ExecutionCostSample
 from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
@@ -67,8 +80,9 @@ def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -
 
 
 class IfindClient:
-    def __init__(self, refresh_token: str) -> None:
+    def __init__(self, refresh_token: str, *, trusted_cffex_http: bool = False) -> None:
         self._refresh_token = refresh_token
+        self._trusted_cffex_http = trusted_cffex_http
         self._access_token: str | None = None
 
     def _query(self, endpoint: str, payload: dict) -> dict:
@@ -185,6 +199,156 @@ class IfindClient:
             pass
         raise IfindError("iFinD returned invalid or mismatched contract-day values")
 
+    def fetch_execution_costs(
+        self, trade_date: date, contracts: tuple[str, ...]
+    ) -> ExecutionCostSample:
+        day = trade_date.isoformat()
+        codes = tuple(sorted(contracts))
+        fields = (
+            "ths_contract_multiplier",
+            "ths_transaction_procedure_rate_future",
+            "ths_transaction_procedure_fee_future",
+            "ths_to_transaction_procedure_rate_future",
+            "ths_to_transaction_procedure_fee_future",
+        )
+        response = self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indipara": [{"indicator": field, "indiparams": [day]} for field in fields],
+            },
+        )
+        observed_at = datetime.now(UTC)
+        try:
+            tables = _basic_tables(response, codes)
+            rows = []
+            for code in codes:
+                table = tables[code]
+                rate = _native_number(table, fields[1]) / 1000
+                fixed = _native_number(table, fields[2])
+                close_today_rate = _native_number(table, fields[3]) / 1000
+                close_today_fixed = _native_number(table, fields[4])
+                rows.append(
+                    ExecutionCostRow(
+                        symbol=code,
+                        trading_date=trade_date,
+                        known_at=observed_at,
+                        rate=rate,
+                        fixed_per_lot=fixed,
+                        multiplier=_native_number(table, fields[0]),
+                        close_rate=rate,
+                        close_today_rate=close_today_rate,
+                        close_fixed_per_lot=fixed,
+                        close_today_fixed_per_lot=close_today_fixed,
+                    )
+                )
+            return ExecutionCostSample(rows=tuple(rows))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError(
+                "iFinD returned invalid or incomplete execution-cost fields, including fixed fee"
+            ) from None
+
+    def _fetch_exchange_enumeration(self, trade_date: date, product: str) -> CatalogEnumeration:
+        code = product.removeprefix("CFFEX.")
+        if not re.fullmatch(r"[A-Z]{1,3}", code):
+            raise ValueError("invalid CFFEX product")
+        url = f"http://www.cffex.com.cn/quote_{code}.txt"
+        try:
+            if not self._trusted_cffex_http:
+                raise ValueError("CFFEX plaintext transport requires explicit trust")
+            with build_opener(_NoRedirect()).open(url, timeout=20) as response:
+                if response.status != 200 or not response.headers.get(
+                    "Content-Type", ""
+                ).startswith("text/plain"):
+                    raise ValueError("invalid CFFEX quote response")
+                body = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("CFFEX quote response exceeded the size limit")
+                document = body.decode()
+                content_length = int(response.headers["Content-Length"])
+                source_modified_at = parsedate_to_datetime(response.headers["Last-Modified"])
+            value = CatalogEnumeration(
+                source="cffex-exchange-quote",
+                day=trade_date,
+                product=product,
+                source_modified_at=source_modified_at,
+                observed_at=datetime.now(UTC),
+                document=document,
+                content_length=content_length,
+                transport_security="explicit-trusted-plaintext-cffex-http",
+            )
+            proof = hmac.new(
+                _ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256
+            ).hexdigest()
+            return value.model_copy(update={"acquisition_proof": proof})
+        except (
+            HTTPException,
+            OSError,
+            UnicodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+        ):
+            raise IfindError("iFinD could not acquire a valid CFFEX enumeration") from None
+
+    def fetch_catalog(self, trade_date: date, product: str) -> CatalogSample:
+        enumeration = self._fetch_exchange_enumeration(trade_date, product)
+        if not isinstance(enumeration, CatalogEnumeration):
+            raise TypeError("catalog completeness requires exchange enumeration evidence")
+        if (enumeration.day, enumeration.product) != (trade_date, product):
+            raise ValueError("exchange enumeration coordinates differ from the catalog request")
+        day = trade_date.isoformat()
+        codes = enumeration.contracts
+        response = (
+            self._query(
+                BASIC_ENDPOINT,
+                {
+                    "codes": ",".join(codes),
+                    "indipara": [
+                        {"indicator": "ths_contract_listed_date_future", "indiparams": []},
+                        {"indicator": "ths_last_td_date_future", "indiparams": [day]},
+                    ],
+                },
+            )
+            if codes
+            else {"tables": []}
+        )
+        observed_at = datetime.now(UTC)
+        try:
+            tables = _basic_tables(response, codes) if codes else {}
+            rows = []
+            for code in codes:
+                table = tables[code]
+                listing = _single_value(table, "ths_contract_listed_date_future")
+                maturity = _single_value(table, "ths_last_td_date_future")
+                if not isinstance(listing, str) or not isinstance(maturity, str):
+                    raise TypeError("missing catalog dates")
+                rows.append(
+                    CatalogRow(
+                        day=trade_date,
+                        symbol=code,
+                        product=product,
+                        listing_date=date.fromisoformat(listing),
+                        maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
+                        known_at=observed_at,
+                        field_known_at=dict.fromkeys(
+                            ("symbol", "product", "listing_date", "maturity_date"),
+                            observed_at,
+                        ),
+                    )
+                )
+            completeness = CompletenessRow(
+                day=trade_date,
+                product=product,
+                known_at=max(observed_at, enumeration.observed_at, enumeration.source_modified_at),
+            )
+            return CatalogSample(
+                rows=tuple(rows), completeness=(completeness,), enumerations=(enumeration,)
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
+
     def fetch_bars(self, trade_date: date, contract: str, start: datetime, end: datetime) -> Bars:
         validate_interval(trade_date, start, end)
         response = self._query(
@@ -215,6 +379,31 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched five-minute bars")
+
+
+def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]:
+    if not contracts or len(set(contracts)) != len(contracts):
+        raise ValueError("expected a nonempty unique candidate set")
+    tables = response["tables"]
+    if not isinstance(tables, list):
+        raise TypeError("expected basic-data tables")
+    result = {}
+    for series in tables:
+        code = series["thscode"]
+        table = series["table"]
+        if code not in contracts or code in result or not isinstance(table, dict):
+            raise ValueError("unexpected or duplicate basic-data contract")
+        result[code] = table
+    if result.keys() != set(contracts):
+        raise ValueError("incomplete basic-data candidate coverage")
+    return result
+
+
+def _native_number(table: dict, field: str) -> float:
+    value = _single_value(table, field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("expected a finite native numeric field")
+    return float(value)
 
 
 def _contract_table(response: dict, contract: str) -> dict:
