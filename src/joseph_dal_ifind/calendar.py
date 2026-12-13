@@ -141,6 +141,18 @@ class CalendarSample(_Payload):
             raise ValueError("duplicate calendar archive month")
         if not {day.replace(day=1) for day in days} <= set(months):
             raise ValueError("calendar archives must cover every month in the row window")
+        first_month, last_month = min(months), max(months)
+        expected_months = []
+        cursor = first_month
+        while cursor <= last_month:
+            expected_months.append(cursor)
+            cursor = date(
+                cursor.year + (cursor.month == 12),
+                1 if cursor.month == 12 else cursor.month + 1,
+                1,
+            )
+        if months != expected_months:
+            raise ValueError("calendar archive months must be continuous")
         trading = {value for archive in self.archives for value in archive.trading_days}
         for archive in self.archives:
             actual = {

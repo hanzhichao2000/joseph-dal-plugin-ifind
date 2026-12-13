@@ -168,6 +168,19 @@ def test_previous_session_can_cross_month_boundary():
     assert value.rows[0].timestamp == clock
 
 
+def test_calendar_missing_intervening_month_fails_closed():
+    july = archive()
+    september = archive(date(2022, 9, 1), (date(2022, 9, 1),))
+    day = date(2022, 9, 1)
+    clock = datetime(2022, 7, 26, 18, 0, tzinfo=SHANGHAI)
+    with pytest.raises(ValueError, match="continuous"):
+        CalendarSample(
+            rows=(CalendarRow(day=day, is_trading=True, timestamp=clock, known_at=clock),),
+            archives=(july, september),
+            observed_at=datetime(2026, 12, 13, tzinfo=UTC),
+        )
+
+
 def test_calendar_archive_directory_tamper_fails_closed():
     value = archive()
     entries = value.entries[:-1]
