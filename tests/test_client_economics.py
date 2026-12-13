@@ -83,12 +83,12 @@ def historical_document():
     )
 
 
-def historical_enumeration(document=None):
+def historical_enumeration(document=None, product="CFFEX.IF"):
     document = historical_document() if document is None else document
     value = CatalogEnumeration(
         source="cffex-history-daily-csv",
         day=HISTORY_DAY,
-        product="CFFEX.IF",
+        product=product,
         source_modified_at=datetime(2022, 7, 29, tzinfo=UTC),
         observed_at=datetime.now(UTC),
         document=document,
@@ -281,6 +281,17 @@ def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
 
     assert result.contracts == CODES
     assert result.content_length == len(body)
+
+
+def test_historical_t_product_allows_other_t_prefixes():
+    document = (
+        historical_document()
+        .replace("IF2208", "TF2208")
+        .replace("IF2209", "T2209")
+        .replace("小计", "TS2212")
+    )
+    value = historical_enumeration(document, product="CFFEX.T")
+    assert value.contracts == ("T2209.CFE",)
 
 
 def test_historical_malformed_target_product_row_is_rejected():

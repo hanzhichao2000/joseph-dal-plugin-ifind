@@ -96,6 +96,12 @@ class CatalogEnumeration(_Payload):
             if self.document_format == "historical-daily-csv":
                 values[0] = values[0].strip()
                 if not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
+                    if any(
+                        values[0].startswith(prefix)
+                        for prefix in ("IF", "IC", "IM", "IH", "IO", "MO", "HO", "TS", "TF", "TL")
+                        if prefix != product
+                    ):
+                        continue
                     if values[0].startswith(product):
                         raise ValueError("malformed target product in CFFEX historical row")
                     if values[0].startswith("小计") or values[0].startswith("合计"):
