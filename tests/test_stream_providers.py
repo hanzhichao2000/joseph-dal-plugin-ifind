@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime
 
 import pytest
@@ -120,6 +121,94 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
     assert row["known_at"] == "2026-12-04T18:00:00+08:00"
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
     assert known_at == datetime.fromisoformat(row["known_at"])
+
+
+@pytest.mark.parametrize("margin", ["legacy", "present", "missing"])
+def test_contract_day_optional_margin_revision_replays(tmp_path, margin):
+    value = historical_day().model_dump(mode="json")
+    row = value["rows"][0]
+    row.pop("margin_rate", None)
+    if margin != "legacy":
+        row["margin_rate"] = 0.12 if margin == "present" else None
+        row["availability"]["margin_rate"] = (
+            "2026-12-04T18:00:00+08:00" if margin == "present" else None
+        )
+        if margin == "present":
+            row["provenance"]["margin_rate"] = {
+                "endpoint": "synthetic",
+                "source_field": "margin_rate",
+                "unit": "ratio",
+            }
+        else:
+            row["missing"]["margin_rate"] = "unsupported"
+    from joseph_dal_ifind.contract_day import ContractDaySample
+    from joseph_dal_ifind.revision import replay_contract_day
+
+    sample = ContractDaySample.model_validate_json(json.dumps(value))
+    pins = publish_contract_day(sample, tmp_path)
+    assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256()) == sample
+    _, result = select(
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+    )
+    revision = result.revisions[0].revision
+    cell = next(iter(ContractDayProvider.coverage(revision).cells))
+    _, _, event = next(
+        ContractDayProvider.iter_events_scoped(revision, "contract-day", cells={cell})
+    )
+    if margin == "legacy":
+        assert "margin_rate" not in event and "margin_rate" not in event["availability"]
+    else:
+        assert event["margin_rate"] == row["margin_rate"]
+        assert event["availability"]["margin_rate"] == row["availability"]["margin_rate"]
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "availability",
+        "provenance",
+        "null_clock",
+        "wrong_clock",
+        "extra_availability",
+        "extra_provenance",
+        "extra_missing",
+        "null_missing",
+    ],
+)
+def test_contract_day_rejects_inconsistent_optional_margin(problem):
+    from joseph_dal_ifind.contract_day import ContractDaySample
+
+    value = historical_day().model_dump(mode="json")
+    row = value["rows"][0]
+    row["margin_rate"] = 0.12
+    row["availability"]["margin_rate"] = "2026-12-04T18:00:00+08:00"
+    row["provenance"]["margin_rate"] = {
+        "endpoint": "synthetic",
+        "source_field": "margin_rate",
+        "unit": "ratio",
+    }
+    if problem == "availability":
+        del row["availability"]["margin_rate"]
+    elif problem == "provenance":
+        del row["provenance"]["margin_rate"]
+    elif problem in {"null_clock", "null_missing"}:
+        row["margin_rate"] = None
+        del row["provenance"]["margin_rate"]
+        if problem == "null_clock":
+            row["missing"]["margin_rate"] = "unsupported"
+        else:
+            row["availability"]["margin_rate"] = None
+    elif problem == "wrong_clock":
+        row["availability"]["margin_rate"] = "2026-12-04T19:00:00+08:00"
+    else:
+        target = problem.removeprefix("extra_")
+        row[target]["unknown"] = {
+            "availability": None,
+            "provenance": row["provenance"]["margin_rate"],
+            "missing": "missing",
+        }[target]
+    with pytest.raises(ValueError):
+        ContractDaySample.model_validate_json(json.dumps(value))
 
 
 def test_complete_empty_contract_day_has_coverage_and_no_events(tmp_path):

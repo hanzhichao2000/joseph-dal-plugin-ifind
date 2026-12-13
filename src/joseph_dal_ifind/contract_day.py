@@ -24,15 +24,19 @@ DAY_FIELDS = (
     "maturity_date",
     "multiplier",
 )
+OPTIONAL_DAY_FIELDS = ("margin_rate",)
 
 Nonnegative = Annotated[Number, Field(ge=0)]
 Positive = Annotated[Number, Field(gt=0)]
 Nonempty = Annotated[str, Field(min_length=1)]
 
 
+def post_eod_clock(trade_date: date) -> datetime:
+    return datetime.combine(trade_date, time(18, 0), SHANGHAI)
+
+
 def post_eod_availability(trade_date: date) -> dict[str, datetime]:
-    clock = datetime.combine(trade_date, time(18, 0), SHANGHAI)
-    return dict.fromkeys(DAY_FIELDS, clock)
+    return dict.fromkeys(DAY_FIELDS, post_eod_clock(trade_date))
 
 
 def preopen_availability(trade_date: date) -> datetime:
@@ -73,18 +77,30 @@ class ContractDayRow(_Payload):
     listing_date: date | None
     maturity_date: date | None
     multiplier: Positive | None
+    margin_rate: Positive | None = None
     availability: dict[str, AwareDatetime | None]
     provenance: dict[str, FieldSource]
     missing: dict[str, Literal["missing", "unsupported"]]
+
+    def active_fields(self) -> tuple[str, ...]:
+        return DAY_FIELDS + tuple(
+            name
+            for name in OPTIONAL_DAY_FIELDS
+            if getattr(self, name) is not None
+            or name in self.availability
+            or name in self.provenance
+            or name in self.missing
+        )
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
         if self.product != contract_product(self.symbol):
             raise ValueError("product differs from the physical contract")
-        if self.availability.keys() != set(DAY_FIELDS):
+        active = self.active_fields()
+        if self.availability.keys() != set(active):
             raise ValueError("expected an availability entry for every contract-day field")
-        present = {name for name in DAY_FIELDS if getattr(self, name) is not None}
-        absent = set(DAY_FIELDS) - present
+        present = {name for name in active if getattr(self, name) is not None}
+        absent = set(active) - present
         if self.provenance.keys() != present or self.missing.keys() != absent:
             raise ValueError(
                 "value provenance and missing diagnostics must match the sample fields"
@@ -118,15 +134,12 @@ class ContractDaySample(_Payload):
         if (row.day, row.symbol) != (self.trade_date, self.contract):
             raise ValueError("contract-day row does not match the selected contract and trade date")
         if self.availability_convention is not None:
-            if self.observed_at is None or self.observed_at < max(
-                value for value in post_eod_availability(row.day).values()
-            ):
+            clock = post_eod_clock(row.day)
+            if self.observed_at is None or self.observed_at < clock:
                 raise ValueError("historical contract-day sample requires actual observation")
             expected = {
-                name: post_eod_availability(row.day)[name]
-                if getattr(row, name) is not None
-                else None
-                for name in DAY_FIELDS
+                name: clock if getattr(row, name) is not None else None
+                for name in row.active_fields()
             }
             if row.availability != expected:
                 raise ValueError("contract-day availability differs from the declared convention")

@@ -19,10 +19,9 @@ from .catalog import CatalogEnumeration
 from .contract_day import (
     CONTRACT_DAY,
     CONTRACT_DAY_SCHEMA,
-    DAY_FIELDS,
     ContractDaySample,
     contract_product,
-    post_eod_availability,
+    post_eod_clock,
 )
 from .model import CONTRACT_BARS, INDEX_BARS, SCHEMAS, SOURCE, Bars, IndexBars
 
@@ -307,11 +306,10 @@ class ContractDayProvider(_FileProvider):
         if sample.availability_convention is not None:
             if sample.availability_convention != "database-post-eod-not-real-time-arrival":
                 raise ValueError("unsupported contract-day availability convention")
+            clock = post_eod_clock(row.day)
             expected_availability = {
-                name: post_eod_availability(row.day)[name]
-                if getattr(row, name) is not None
-                else None
-                for name in DAY_FIELDS
+                name: clock if getattr(row, name) is not None else None
+                for name in row.active_fields()
             }
             if row.availability != expected_availability:
                 raise ValueError("contract-day availability differs from its convention")
@@ -338,7 +336,7 @@ class ContractDayProvider(_FileProvider):
             },
             "missing": dict(row.missing),
         }
-        for name in DAY_FIELDS:
+        for name in row.active_fields():
             value = getattr(row, name)
             result[name] = value.isoformat() if isinstance(value, date) else value
         yield cell, timestamp.astimezone(UTC), result
