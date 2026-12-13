@@ -487,10 +487,10 @@ class IfindClient:
             trading = {value for archive in archives for value in archive.trading_days}
 
             def calendar_row(day: date) -> CalendarRow:
-                previous_session = max(
-                    (value for value in trading if value < day),
-                    default=day - timedelta(days=1),
-                )
+                previous_sessions = [value for value in trading if value < day]
+                if not previous_sessions:
+                    raise ValueError("calendar lacks previous-session evidence")
+                previous_session = max(previous_sessions)
                 clock = datetime.combine(previous_session, time(18, 0), SHANGHAI)
                 return CalendarRow(
                     day=day, is_trading=day in trading, timestamp=clock, known_at=clock

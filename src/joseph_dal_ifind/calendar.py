@@ -5,7 +5,7 @@ import io
 import json
 import re
 import zipfile
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -155,10 +155,10 @@ class CalendarSample(_Payload):
         for row in self.rows:
             if row.is_trading != (row.day in trading):
                 raise ValueError("calendar trading flag differs from archive evidence")
-            previous_session = max(
-                (value for value in trading if value < row.day),
-                default=row.day - timedelta(days=1),
-            )
+            previous_sessions = [value for value in trading if value < row.day]
+            if not previous_sessions:
+                raise ValueError("calendar lacks previous-session evidence")
+            previous_session = max(previous_sessions)
             if row.timestamp != datetime.combine(previous_session, time(18, 0), SHANGHAI):
                 raise ValueError("calendar clock is not the previous-session post-EOD convention")
         if self.observed_at < max(value.source_modified_at for value in self.archives):

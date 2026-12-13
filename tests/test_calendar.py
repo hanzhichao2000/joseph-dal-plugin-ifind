@@ -24,7 +24,14 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 def archive(month=date(2022, 7, 1), days=None):
     if days is None:
-        days = (date(2022, 7, 20), date(2022, 7, 21), date(2022, 7, 22), date(2022, 7, 25), END)
+        days = (
+            date(2022, 7, 19),
+            date(2022, 7, 20),
+            date(2022, 7, 21),
+            date(2022, 7, 22),
+            date(2022, 7, 25),
+            END,
+        )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for day in days:
@@ -63,26 +70,19 @@ def archive(month=date(2022, 7, 1), days=None):
 
 def sample():
     value = archive()
+
+    def previous_session(day):
+        sessions = [session for session in value.trading_days if session < day]
+        if not sessions:
+            raise ValueError("calendar lacks previous-session evidence")
+        return max(sessions)
+
     rows = tuple(
         CalendarRow(
             day=day,
             is_trading=day in value.trading_days,
-            timestamp=datetime.combine(
-                max(
-                    (session for session in value.trading_days if session < day),
-                    default=day - timedelta(days=1),
-                ),
-                time(18, 0),
-                SHANGHAI,
-            ),
-            known_at=datetime.combine(
-                max(
-                    (session for session in value.trading_days if session < day),
-                    default=day - timedelta(days=1),
-                ),
-                time(18, 0),
-                SHANGHAI,
-            ),
+            timestamp=datetime.combine(previous_session(day), time(18, 0), SHANGHAI),
+            known_at=datetime.combine(previous_session(day), time(18, 0), SHANGHAI),
         )
         for day in (DAY + timedelta(days=offset) for offset in range(7))
     )
@@ -136,7 +136,7 @@ def test_calendar_trading_day_mismatch_fails_closed():
             )
         }
     )
-    with pytest.raises(ValueError, match="archive trading days"):
+    with pytest.raises(ValueError, match="previous-session evidence"):
         changed.validate_sample()
 
 
@@ -185,7 +185,7 @@ def test_calendar_archive_directory_tamper_fails_closed():
 def test_client_calendar_uses_archive_filenames(monkeypatch):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        for name in ("20220720_1.csv", "20220721_1.csv"):
+        for name in ("20220719_1.csv", "20220720_1.csv", "20220721_1.csv"):
             info = zipfile.ZipInfo(name, date_time=(2022, 7, 29, 16, 19, 0))
             archive.writestr(info, "header\n")
 
