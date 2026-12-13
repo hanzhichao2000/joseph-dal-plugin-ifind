@@ -22,8 +22,9 @@ END = date(2022, 7, 26)
 SHANGHAI = timezone(timedelta(hours=8))
 
 
-def archive():
-    days = (date(2022, 7, 20), date(2022, 7, 21), date(2022, 7, 22), date(2022, 7, 25), END)
+def archive(month=date(2022, 7, 1), days=None):
+    if days is None:
+        days = (date(2022, 7, 20), date(2022, 7, 21), date(2022, 7, 22), date(2022, 7, 25), END)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for day in days:
@@ -49,8 +50,8 @@ def archive():
             )
         )
     return CalendarArchive(
-        month=date(2022, 7, 1),
-        url="http://www.cffex.com.cn/sj/historysj/202207/zip/202207.zip",
+        month=month,
+        url=f"http://www.cffex.com.cn/sj/historysj/{month:%Y%m}/zip/{month:%Y%m}.zip",
         sha256=hashlib.sha256(body).hexdigest(),
         source_modified_at=max(entry.source_modified_at for entry in entries),
         trading_days=days,
@@ -152,6 +153,19 @@ def test_calendar_missing_month_archive_fails_closed():
     )
     with pytest.raises(ValueError, match="every month"):
         value.model_copy(update={"rows": value.rows + extra}).validate_sample()
+
+
+def test_previous_session_can_cross_month_boundary():
+    july = archive()
+    august = archive(date(2022, 8, 1), (date(2022, 8, 1),))
+    day = date(2022, 8, 1)
+    clock = datetime(2022, 7, 26, 18, 0, tzinfo=SHANGHAI)
+    value = CalendarSample(
+        rows=(CalendarRow(day=day, is_trading=True, timestamp=clock, known_at=clock),),
+        archives=(july, august),
+        observed_at=datetime(2026, 12, 13, tzinfo=UTC),
+    )
+    assert value.rows[0].timestamp == clock
 
 
 def test_calendar_archive_directory_tamper_fails_closed():

@@ -139,7 +139,7 @@ class CalendarSample(_Payload):
         months = [value.month for value in self.archives]
         if len(set(months)) != len(months):
             raise ValueError("duplicate calendar archive month")
-        if set(months) != {day.replace(day=1) for day in days}:
+        if not {day.replace(day=1) for day in days} <= set(months):
             raise ValueError("calendar archives must cover every month in the row window")
         trading = {value for archive in self.archives for value in archive.trading_days}
         for archive in self.archives:

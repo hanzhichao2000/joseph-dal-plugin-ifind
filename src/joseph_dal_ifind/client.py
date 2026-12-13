@@ -424,7 +424,7 @@ class IfindClient:
                 raise ValueError("select a bounded closed historical calendar window")
             if not self._trusted_cffex_http:
                 raise ValueError("CFFEX plaintext transport requires explicit trust")
-            month = start.replace(day=1)
+            month = (start - timedelta(days=1)).replace(day=1)
             while month <= end:
                 url = f"http://www.cffex.com.cn/sj/historysj/{month:%Y%m}/zip/{month:%Y%m}.zip"
                 with build_opener(_NoRedirect()).open(url, timeout=30) as response:
