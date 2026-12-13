@@ -39,14 +39,24 @@ def catalog_response():
     }
 
 
+def quote_document():
+    return (
+        "instrument,openprice,highest,lowest,lastprice,updown,bprice,bamount,sprice,samount,volume,position\n"
+        "IF2612,100,110,90,100,0,99,1,101,1,10,20\n"
+        "IF2701,100,110,90,100,0,99,1,101,1,10,20\n"
+    )
+
+
 def enumeration():
+    document = quote_document()
     return CatalogEnumeration(
         source="cffex-exchange-quote",
         day=DAY,
         product="CFFEX.IF",
         source_modified_at=datetime.fromisoformat("2026-12-11T08:52:56+00:00"),
         observed_at=datetime.fromisoformat("2026-12-13T00:00:00+00:00"),
-        document="2026年12月11日 IF2612 IF2701",
+        document=document,
+        content_length=len(document.encode()),
     )
 
 

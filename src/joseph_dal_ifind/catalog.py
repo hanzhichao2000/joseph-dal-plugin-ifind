@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,10 @@ SCHEMA = "ifind-contract-catalog-1"
 SOURCE = "ifind-contract-catalog-window"
 Product = Annotated[str, Field(pattern=r"^CFFEX\.[A-Z]{1,3}$")]
 _FIELDS = ("symbol", "product", "listing_date", "maturity_date")
+_QUOTE_HEADER = (
+    "instrument,openprice,highest,lowest,lastprice,updown,"
+    "bprice,bamount,sprice,samount,volume,position"
+)
 
 
 class CatalogEnumeration(_Payload):
@@ -28,6 +33,7 @@ class CatalogEnumeration(_Payload):
     source_modified_at: AwareDatetime
     observed_at: AwareDatetime
     document: Annotated[str, Field(min_length=1)]
+    content_length: Annotated[int, Field(gt=0)]
 
     @model_validator(mode="after")
     def validate_document(self) -> Self:
@@ -35,15 +41,29 @@ class CatalogEnumeration(_Payload):
             raise ValueError("exchange enumeration does not carry the requested date")
         if self.observed_at < self.source_modified_at:
             raise ValueError("exchange enumeration observation precedes its source clock")
+        if len(self.document.encode()) != self.content_length:
+            raise ValueError("exchange enumeration response length mismatch")
+        lines = self.document.splitlines()
+        if not lines or lines[0] != _QUOTE_HEADER:
+            raise ValueError("invalid CFFEX quote document")
+        product = self.product.removeprefix("CFFEX.")
+        for line in lines[1:]:
+            values = line.split(",")
+            if len(values) != 12 or not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
+                raise ValueError("invalid or foreign CFFEX quote row")
+            try:
+                numbers = [float(value) for value in values[1:]]
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("invalid CFFEX quote numeric field") from None
+            if not all(math.isfinite(value) for value in numbers):
+                raise ValueError("non-finite CFFEX quote numeric field")
         return self
 
     @property
     def contracts(self) -> tuple[str, ...]:
-        product = self.product.removeprefix("CFFEX.")
-        matches = re.findall(
-            rf"(?<![A-Z0-9]){re.escape(product)}([0-9]{{4}})(?![0-9])", self.document
+        return tuple(
+            sorted({f"{line.split(',', 1)[0]}.CFE" for line in self.document.splitlines()[1:]})
         )
-        return tuple(sorted({f"{product}{match}.CFE" for match in matches}))
 
     @property
     def content_digest(self) -> str:
@@ -139,6 +159,7 @@ class CatalogSample(_Payload):
                     "source_modified_at": item.source_modified_at.isoformat(),
                     "observed_at": item.observed_at.isoformat(),
                     "content_digest": item.content_digest,
+                    "content_length": item.content_length,
                     "contracts": item.contracts,
                     "path": path,
                 }

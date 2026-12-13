@@ -8,7 +8,7 @@ from joseph_dal.universe_filter import admitted_catalog
 from joseph_dal.verify import admit_receipt_file
 from test_capabilities import batch_registrations
 
-from joseph_dal_ifind.catalog import CatalogSample, publish_catalog
+from joseph_dal_ifind.catalog import CatalogEnumeration, CatalogSample, publish_catalog
 
 DAY = date(2026, 12, 11)
 CLOCK = datetime(2026, 12, 11, 10, tzinfo=UTC)
@@ -33,6 +33,16 @@ def row(**changes):
     return value
 
 
+def quote_document(symbols):
+    rows = [
+        "instrument,openprice,highest,lowest,lastprice,updown,bprice,bamount,sprice,samount,volume,position"
+    ]
+    rows.extend(
+        f"{symbol.removesuffix('.CFE')},100,110,90,100,0,99,1,101,1,10,20" for symbol in symbols
+    )
+    return "\n".join(rows) + "\n"
+
+
 def publish(tmp_path, *, rows=None, completeness=None):
     rows = [row()] if rows is None else rows
     completeness = (
@@ -54,7 +64,8 @@ def publish(tmp_path, *, rows=None, completeness=None):
                 "product": item["product"],
                 "source_modified_at": (CLOCK - timedelta(seconds=2)).isoformat(),
                 "observed_at": (CLOCK - timedelta(seconds=1)).isoformat(),
-                "document": "2026年12月11日 " + " ".join(symbols),
+                "document": quote_document(symbols),
+                "content_length": len(quote_document(symbols).encode()),
             }
         )
     sample = CatalogSample.model_validate_json(
@@ -169,3 +180,41 @@ def test_catalog_revision_admits_empty_day_shard(tmp_path):
     revision = admit_receipt_file(root, "receipt.json", record)
 
     assert json.loads(revision.read_bytes(f"days/{DAY.isoformat()}.json")) == []
+
+
+def enumeration(document, *, content_length=None):
+    return CatalogEnumeration(
+        source="cffex-exchange-quote",
+        day=DAY,
+        product="CFFEX.IF",
+        source_modified_at=CLOCK - timedelta(seconds=2),
+        observed_at=CLOCK - timedelta(seconds=1),
+        document=document,
+        content_length=len(document.encode()) if content_length is None else content_length,
+    )
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "error response",
+        quote_document(["IF2612.CFE"]) + "IF2701,1,2\n",
+        quote_document(["IC2612.CFE"]),
+    ],
+)
+def test_enumeration_rejects_unrelated_malformed_or_foreign_documents(document):
+    with pytest.raises(ValueError):
+        enumeration(document)
+
+
+def test_enumeration_rejects_response_length_mismatch():
+    document = quote_document(["IF2612.CFE"])
+
+    with pytest.raises(ValueError, match="length"):
+        enumeration(document, content_length=len(document.encode()) + 1)
+
+
+def test_enumeration_accepts_well_formed_empty_table():
+    result = enumeration(quote_document([]))
+
+    assert result.contracts == ()
