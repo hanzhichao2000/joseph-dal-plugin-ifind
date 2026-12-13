@@ -78,14 +78,14 @@ def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
     pins = publish_sample(historical_bars(), tmp_path)
 
     provider_id, result = select(
-        tmp_path, "contract-bars-5m", "ifind_contract_bars", tmp_path / "bars", "CFFEX.IF"
+        tmp_path, "contract-bars-5m", "ifind_contract_bars", tmp_path / "bars", "IF"
     )
 
     assert provider_id == "ifind_contract_bars"
     cell, known_at, row = next(
         ContractBarProvider.iter_events(result.revisions[0].revision, "contract-bars-5m")
     )
-    assert cell.symbol == "CFFEX.IF"
+    assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
     assert (
         known_at
@@ -101,14 +101,14 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
     publish_contract_day(historical_day(), tmp_path)
 
     provider_id, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "CFFEX.IF"
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
 
     assert provider_id == "ifind_contract_day"
     cell, known_at, row = next(
         ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
     )
-    assert cell.symbol == "CFFEX.IF"
+    assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
     assert row["known_at"] == "2026-12-04T18:00:00+08:00"
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
@@ -118,7 +118,7 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
 def test_unknown_contract_day_clock_is_not_served(tmp_path):
     publish_contract_day(contract_day_sample(clock=None), tmp_path)
     _, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "CFFEX.IF"
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
 
     with pytest.raises(ValueError, match="visibility is unavailable"):

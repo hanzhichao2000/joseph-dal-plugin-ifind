@@ -93,9 +93,7 @@ class ContractBarProvider(_FileProvider):
         sample = cls._sample(revision)
         if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
             raise ValueError("bar availability convention is not declared")
-        cell = CoverageCell(
-            cls.capability, sample.trade_date, f"CFFEX.{contract_product(sample.contract)}"
-        )
+        cell = CoverageCell(cls.capability, sample.trade_date, contract_product(sample.contract))
         return Coverage(cls.source, cls.schema, frozenset({cell}), True)
 
     @classmethod
@@ -113,7 +111,7 @@ class ContractBarProvider(_FileProvider):
         cells = frozenset(cells)
         if not cells <= covered:
             raise ValueError("uncovered bar cells")
-        product = f"CFFEX.{contract_product(sample.contract)}"
+        product = contract_product(sample.contract)
         cell = CoverageCell(cls.capability, sample.trade_date, product)
         if cell not in cells:
             return
@@ -247,7 +245,7 @@ class ContractDayProvider(_FileProvider):
     def coverage(cls, revision):
         sample = cls._sample(revision)
         row = sample.rows[0]
-        cell = CoverageCell(cls.capability, row.day, f"CFFEX.{row.product}")
+        cell = CoverageCell(cls.capability, row.day, row.product)
         return Coverage(cls.source, cls.schema, frozenset({cell}), True)
 
     @classmethod
@@ -260,7 +258,7 @@ class ContractDayProvider(_FileProvider):
             raise ValueError("unsupported capability")
         sample = cls._sample(revision)
         row = sample.rows[0]
-        product = f"CFFEX.{row.product}"
+        product = row.product
         cell = CoverageCell(cls.capability, row.day, product)
         cells = frozenset(cells)
         if cell not in cells:
