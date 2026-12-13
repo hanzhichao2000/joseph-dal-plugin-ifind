@@ -92,8 +92,11 @@ def _acquisition_payload(value: CatalogEnumeration) -> bytes:
     ).encode()
 
 
-def _expected_acquisition_proof(value: CatalogEnumeration) -> str:
-    return hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
+def _valid_acquisition_proof(value: CatalogEnumeration) -> bool:
+    if not value.acquisition_proof:
+        return False
+    expected = hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(value.acquisition_proof, expected)
 
 
 class CatalogRow(_Payload):
@@ -139,11 +142,7 @@ class CatalogSample(_Payload):
             raise ValueError("duplicate catalog contract row")
         complete = {(item.day, item.product): item.known_at for item in self.completeness}
         enumerations = {(item.day, item.product): item for item in self.enumerations}
-        if any(
-            not item.acquisition_proof
-            or not hmac.compare_digest(item.acquisition_proof, _expected_acquisition_proof(item))
-            for item in self.enumerations
-        ):
+        if any(not _valid_acquisition_proof(item) for item in self.enumerations):
             raise ValueError("catalog publication requires content-bound client acquisition proof")
         if len(enumerations) != len(self.enumerations) or enumerations.keys() != complete.keys():
             raise ValueError("every catalog cell requires exactly one exchange enumeration")
