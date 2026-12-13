@@ -1,0 +1,29 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -c "import sys; assert sys.version_info >= (3, 11), sys.version"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+      - name: Install the built wheel from the lock
+        run: |
+          uv lock --check
+          uv sync --locked --no-editable --extra dev --reinstall-package joseph-dal-ifind
+          uv pip check
+      - run: .venv/bin/ruff check src tests
+      - run: .venv/bin/ruff format --check src tests
+      - name: pytest (installed-wheel integration)
+        working-directory: ${{ runner.temp }}
+        run: "$GITHUB_WORKSPACE/.venv/bin/pytest" -q "$GITHUB_WORKSPACE/tests"
