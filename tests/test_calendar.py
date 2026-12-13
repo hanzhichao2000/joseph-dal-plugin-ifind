@@ -24,26 +24,39 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 def archive():
     days = (date(2022, 7, 20), date(2022, 7, 21), date(2022, 7, 22), date(2022, 7, 25), END)
-    entries = tuple(
-        CalendarArchiveEntry(
-            path=f"{day:%Y%m%d}_1.csv",
-            sha256=hashlib.sha256(day.isoformat().encode()).hexdigest(),
-            size=10,
-            crc32="00000001",
-            compressed_size=5,
-            header_offset=index,
-            source_modified_at=datetime(2022, 7, 29, 16, 19, tzinfo=SHANGHAI),
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for day in days:
+            info = zipfile.ZipInfo(f"{day:%Y%m%d}_1.csv", date_time=(2022, 7, 29, 16, 19, 0))
+            archive.writestr(info, "header\n")
+    body = buffer.getvalue()
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        entries = tuple(
+            sorted(
+                (
+                    CalendarArchiveEntry(
+                        path=info.filename,
+                        sha256=hashlib.sha256(archive.read(info)).hexdigest(),
+                        size=info.file_size,
+                        crc32=f"{info.CRC:08x}",
+                        compressed_size=info.compress_size,
+                        header_offset=info.header_offset,
+                        source_modified_at=datetime(*info.date_time, tzinfo=SHANGHAI),
+                    )
+                    for info in archive.infolist()
+                ),
+                key=lambda entry: entry.path,
+            )
         )
-        for index, day in enumerate(days)
-    )
     return CalendarArchive(
         month=date(2022, 7, 1),
         url="http://www.cffex.com.cn/sj/historysj/202207/zip/202207.zip",
-        sha256="a" * 64,
-        source_modified_at=datetime(2022, 7, 29, 16, 19, tzinfo=SHANGHAI),
+        sha256=hashlib.sha256(body).hexdigest(),
+        source_modified_at=max(entry.source_modified_at for entry in entries),
         trading_days=days,
         entries=entries,
         directory_sha256=_directory_digest(entries),
+        zip_bytes=body,
     )
 
 
@@ -53,8 +66,22 @@ def sample():
         CalendarRow(
             day=day,
             is_trading=day in value.trading_days,
-            timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
-            known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+            timestamp=datetime.combine(
+                max(
+                    (session for session in value.trading_days if session < day),
+                    default=day - timedelta(days=1),
+                ),
+                time(18, 0),
+                SHANGHAI,
+            ),
+            known_at=datetime.combine(
+                max(
+                    (session for session in value.trading_days if session < day),
+                    default=day - timedelta(days=1),
+                ),
+                time(18, 0),
+                SHANGHAI,
+            ),
         )
         for day in (DAY + timedelta(days=offset) for offset in range(7))
     )
@@ -108,8 +135,8 @@ def test_calendar_trading_day_mismatch_fails_closed():
             )
         }
     )
-    with pytest.raises(ValueError, match="archive entries"):
-        CalendarSample.model_validate(changed.model_dump())
+    with pytest.raises(ValueError, match="archive trading days"):
+        changed.validate_sample()
 
 
 def test_calendar_missing_month_archive_fails_closed():
@@ -124,16 +151,21 @@ def test_calendar_missing_month_archive_fails_closed():
         for day in (END + timedelta(days=offset) for offset in range(1, 8))
     )
     with pytest.raises(ValueError, match="every month"):
-        CalendarSample.model_validate(
-            value.model_copy(update={"rows": value.rows + extra}).model_dump()
-        )
+        value.model_copy(update={"rows": value.rows + extra}).validate_sample()
 
 
 def test_calendar_archive_directory_tamper_fails_closed():
     value = archive()
-    changed = value.model_copy(update={"entries": value.entries[:-1]})
-    with pytest.raises(ValueError):
-        CalendarArchive.model_validate(changed.model_dump())
+    entries = value.entries[:-1]
+    changed = value.model_copy(
+        update={
+            "entries": entries,
+            "trading_days": value.trading_days[:-1],
+            "directory_sha256": _directory_digest(entries),
+        }
+    )
+    with pytest.raises(ValueError, match="retained ZIP"):
+        changed.validate_archive()
 
 
 def test_client_calendar_uses_archive_filenames(monkeypatch):

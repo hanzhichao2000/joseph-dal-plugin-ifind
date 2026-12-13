@@ -478,19 +478,26 @@ class IfindClient:
                         trading_days=trading_days,
                         entries=entries,
                         directory_sha256=_directory_digest(entries),
+                        zip_bytes=body,
                     )
                 )
                 month = date(
                     month.year + (month.month == 12), 1 if month.month == 12 else month.month + 1, 1
                 )
             trading = {value for archive in archives for value in archive.trading_days}
-            rows = tuple(
-                CalendarRow(
-                    day=day,
-                    is_trading=day in trading,
-                    timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
-                    known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+
+            def calendar_row(day: date) -> CalendarRow:
+                previous_session = max(
+                    (value for value in trading if value < day),
+                    default=day - timedelta(days=1),
                 )
+                clock = datetime.combine(previous_session, time(18, 0), SHANGHAI)
+                return CalendarRow(
+                    day=day, is_trading=day in trading, timestamp=clock, known_at=clock
+                )
+
+            rows = tuple(
+                calendar_row(day)
                 for day in (
                     start + timedelta(days=offset) for offset in range((end - start).days + 1)
                 )

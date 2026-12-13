@@ -1,7 +1,10 @@
 """CFFEX calendar samples derived from official historical monthly archives."""
 
 import hashlib
+import io
 import json
+import re
+import zipfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -27,9 +30,8 @@ class CalendarRow(_Payload):
 
     @model_validator(mode="after")
     def validate_clock(self) -> Self:
-        expected = datetime.combine(self.day - timedelta(days=1), time(18, 0), SHANGHAI)
-        if self.timestamp != expected or self.known_at != expected:
-            raise ValueError("calendar clocks must be the prior-day post-EOD convention")
+        if self.timestamp != self.known_at or self.timestamp.utcoffset() is None:
+            raise ValueError("calendar event and availability clocks must be identical and aware")
         return self
 
 
@@ -51,6 +53,7 @@ class CalendarArchive(_Payload):
     trading_days: tuple[date, ...]
     entries: tuple[CalendarArchiveEntry, ...]
     directory_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    zip_bytes: Annotated[bytes, Field(exclude=True, repr=False)]
 
     @model_validator(mode="after")
     def validate_archive(self) -> Self:
@@ -81,6 +84,33 @@ class CalendarArchive(_Payload):
             raise ValueError("calendar archive timestamp differs from its entries")
         if self.directory_sha256 != _directory_digest(self.entries):
             raise ValueError("calendar archive directory digest mismatch")
+        if hashlib.sha256(self.zip_bytes).hexdigest() != self.sha256:
+            raise ValueError("calendar archive ZIP digest mismatch")
+        with zipfile.ZipFile(io.BytesIO(self.zip_bytes)) as archive:
+            infos = [
+                info
+                for info in archive.infolist()
+                if re.fullmatch(r"[0-9]{8}_1\.csv", info.filename)
+            ]
+            actual_entries = tuple(
+                sorted(
+                    (
+                        CalendarArchiveEntry(
+                            path=info.filename,
+                            sha256=hashlib.sha256(archive.read(info)).hexdigest(),
+                            size=info.file_size,
+                            crc32=f"{info.CRC:08x}",
+                            compressed_size=info.compress_size,
+                            header_offset=info.header_offset,
+                            source_modified_at=datetime(*info.date_time, tzinfo=SHANGHAI),
+                        )
+                        for info in infos
+                    ),
+                    key=lambda entry: entry.path,
+                )
+            )
+        if actual_entries != self.entries:
+            raise ValueError("calendar archive entries differ from the retained ZIP")
         return self
 
 
@@ -125,6 +155,12 @@ class CalendarSample(_Payload):
         for row in self.rows:
             if row.is_trading != (row.day in trading):
                 raise ValueError("calendar trading flag differs from archive evidence")
+            previous_session = max(
+                (value for value in trading if value < row.day),
+                default=row.day - timedelta(days=1),
+            )
+            if row.timestamp != datetime.combine(previous_session, time(18, 0), SHANGHAI):
+                raise ValueError("calendar clock is not the previous-session post-EOD convention")
         if self.observed_at < max(value.source_modified_at for value in self.archives):
             raise ValueError("calendar observation precedes archive evidence")
         return self
@@ -148,9 +184,12 @@ class CalendarSample(_Payload):
                 }
             ),
         }
+        for archive in self.archives:
+            payloads[f"archives/{archive.month:%Y%m}.zip"] = archive.zip_bytes
         files = []
         for path, data in sorted(payloads.items()):
             destination = out_dir / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
             files.append(
                 RevisionFile(path=path, size=len(data), digest=hashlib.sha256(data).hexdigest())
@@ -168,7 +207,6 @@ class CalendarSample(_Payload):
 
 
 def publish_calendar(sample: CalendarSample, destination: Path) -> RevisionRecord:
-    sample = CalendarSample.model_validate_json(sample.model_dump_json(), strict=True)
     days = [row.day for row in sample.rows]
     return publish_revision(
         sample,

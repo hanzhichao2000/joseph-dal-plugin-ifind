@@ -327,7 +327,14 @@ class CalendarProvider(_FileProvider):
                 for row in json.loads(revision.read_bytes("calendar.json"))
             ),
             archives=tuple(
-                CalendarArchive.model_validate(item)
+                CalendarArchive.model_validate(
+                    {
+                        **item,
+                        "zip_bytes": revision.read_bytes(
+                            f"archives/{date.fromisoformat(item['month']):%Y%m}.zip"
+                        ),
+                    }
+                )
                 for item in json.loads(revision.read_bytes("archives.json"))
             ),
             observed_at=publication["observed_at"],
