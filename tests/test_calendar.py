@@ -8,7 +8,14 @@ from joseph_dal import discover_batch_providers, select_preflight
 from joseph_dal.coverage import CoverageCell
 
 from joseph_dal_ifind import capabilities, client
-from joseph_dal_ifind.calendar import CalendarArchive, CalendarRow, CalendarSample, publish_calendar
+from joseph_dal_ifind.calendar import (
+    CalendarArchive,
+    CalendarArchiveEntry,
+    CalendarRow,
+    CalendarSample,
+    _directory_digest,
+    publish_calendar,
+)
 
 DAY = date(2022, 7, 20)
 END = date(2022, 7, 26)
@@ -16,18 +23,27 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 
 def archive():
+    days = (date(2022, 7, 20), date(2022, 7, 21), date(2022, 7, 22), date(2022, 7, 25), END)
+    entries = tuple(
+        CalendarArchiveEntry(
+            path=f"{day:%Y%m%d}_1.csv",
+            sha256=hashlib.sha256(day.isoformat().encode()).hexdigest(),
+            size=10,
+            crc32="00000001",
+            compressed_size=5,
+            header_offset=index,
+            source_modified_at=datetime(2022, 7, 29, 16, 19, tzinfo=SHANGHAI),
+        )
+        for index, day in enumerate(days)
+    )
     return CalendarArchive(
         month=date(2022, 7, 1),
         url="http://www.cffex.com.cn/sj/historysj/202207/zip/202207.zip",
         sha256="a" * 64,
         source_modified_at=datetime(2022, 7, 29, 16, 19, tzinfo=SHANGHAI),
-        trading_days=(
-            date(2022, 7, 20),
-            date(2022, 7, 21),
-            date(2022, 7, 22),
-            date(2022, 7, 25),
-            END,
-        ),
+        trading_days=days,
+        entries=entries,
+        directory_sha256=_directory_digest(entries),
     )
 
 
@@ -37,8 +53,8 @@ def sample():
         CalendarRow(
             day=day,
             is_trading=day in value.trading_days,
-            timestamp=datetime.combine(day, time.min, UTC),
-            known_at=datetime.combine(day, time.min, UTC),
+            timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+            known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
         )
         for day in (DAY + timedelta(days=offset) for offset in range(7))
     )
@@ -92,8 +108,32 @@ def test_calendar_trading_day_mismatch_fails_closed():
             )
         }
     )
-    with pytest.raises(ValueError, match="archive trading days"):
+    with pytest.raises(ValueError, match="archive entries"):
         CalendarSample.model_validate(changed.model_dump())
+
+
+def test_calendar_missing_month_archive_fails_closed():
+    value = sample()
+    extra = tuple(
+        CalendarRow(
+            day=day,
+            is_trading=False,
+            timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+            known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+        )
+        for day in (END + timedelta(days=offset) for offset in range(1, 8))
+    )
+    with pytest.raises(ValueError, match="every month"):
+        CalendarSample.model_validate(
+            value.model_copy(update={"rows": value.rows + extra}).model_dump()
+        )
+
+
+def test_calendar_archive_directory_tamper_fails_closed():
+    value = archive()
+    changed = value.model_copy(update={"entries": value.entries[:-1]})
+    with pytest.raises(ValueError):
+        CalendarArchive.model_validate(changed.model_dump())
 
 
 def test_client_calendar_uses_archive_filenames(monkeypatch):

@@ -10,6 +10,7 @@ from joseph_dal.republication import publish_files, revision_identity
 from .calendar import CAPABILITY as CALENDAR_CAPABILITY
 from .calendar import SCHEMA as CALENDAR_SCHEMA
 from .calendar import SOURCE as CALENDAR_SOURCE
+from .calendar import CalendarArchive, CalendarRow, CalendarSample
 from .catalog import CatalogEnumeration
 from .contract_day import (
     CONTRACT_DAY,
@@ -316,17 +317,27 @@ class CalendarProvider(_FileProvider):
     )
 
     @classmethod
-    def _rows(cls, revision):
+    def _sample(cls, revision):
         if not cls.compatible(revision):
             raise ValueError("incompatible calendar revision")
-        return json.loads(revision.read_bytes("calendar.json"))
+        publication = json.loads(revision.read_bytes("publication.json"))
+        return CalendarSample(
+            rows=tuple(
+                CalendarRow.model_validate(row)
+                for row in json.loads(revision.read_bytes("calendar.json"))
+            ),
+            archives=tuple(
+                CalendarArchive.model_validate(item)
+                for item in json.loads(revision.read_bytes("archives.json"))
+            ),
+            observed_at=publication["observed_at"],
+            availability_convention=publication["availability_convention"],
+        )
 
     @classmethod
     def coverage(cls, revision):
-        rows = cls._rows(revision)
-        cells = frozenset(
-            CoverageCell(cls.capability, date.fromisoformat(row["day"]), None) for row in rows
-        )
+        rows = cls._sample(revision).rows
+        cells = frozenset(CoverageCell(cls.capability, row.day, None) for row in rows)
         if len(cells) != len(rows):
             raise ValueError("duplicate calendar day")
         return Coverage(cls.source, cls.schema, cells, True)
@@ -335,15 +346,15 @@ class CalendarProvider(_FileProvider):
     def iter_events(cls, revision, capability):
         if capability != cls.capability:
             raise ValueError("unsupported capability")
-        publication = json.loads(revision.read_bytes("publication.json"))
-        for row in cls._rows(revision):
+        sample = cls._sample(revision)
+        for row in sample.rows:
             yield (
-                CoverageCell(cls.capability, date.fromisoformat(row["day"]), None),
-                datetime.fromisoformat(row["timestamp"]).astimezone(UTC),
+                CoverageCell(cls.capability, row.day, None),
+                row.timestamp.astimezone(UTC),
                 {
-                    **row,
-                    "observed_at": publication["observed_at"],
-                    "availability_convention": publication["availability_convention"],
+                    **row.model_dump(mode="json"),
+                    "observed_at": sample.observed_at.isoformat(),
+                    "availability_convention": sample.availability_convention,
                 },
             )
 

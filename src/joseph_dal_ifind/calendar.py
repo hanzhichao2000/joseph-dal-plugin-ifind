@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -10,6 +10,7 @@ from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
+from .contract_day import SHANGHAI
 from .model import _Payload
 
 CAPABILITY = "trading_calendar"
@@ -26,10 +27,20 @@ class CalendarRow(_Payload):
 
     @model_validator(mode="after")
     def validate_clock(self) -> Self:
-        expected = datetime.combine(self.day, time.min, UTC)
+        expected = datetime.combine(self.day - timedelta(days=1), time(18, 0), SHANGHAI)
         if self.timestamp != expected or self.known_at != expected:
-            raise ValueError("calendar clocks must be the UTC start of their civil date")
+            raise ValueError("calendar clocks must be the prior-day post-EOD convention")
         return self
+
+
+class CalendarArchiveEntry(_Payload):
+    path: Annotated[str, Field(pattern=r"^[0-9]{8}_1\.csv$")]
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    size: Annotated[int, Field(ge=0)]
+    crc32: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]
+    compressed_size: Annotated[int, Field(ge=0)]
+    header_offset: Annotated[int, Field(ge=0)]
+    source_modified_at: AwareDatetime
 
 
 class CalendarArchive(_Payload):
@@ -38,6 +49,8 @@ class CalendarArchive(_Payload):
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     source_modified_at: AwareDatetime
     trading_days: tuple[date, ...]
+    entries: tuple[CalendarArchiveEntry, ...]
+    directory_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
     @model_validator(mode="after")
     def validate_archive(self) -> Self:
@@ -53,7 +66,31 @@ class CalendarArchive(_Payload):
             for value in self.trading_days
         ):
             raise ValueError("calendar trading days must be sorted and inside the archive month")
+        paths = [entry.path for entry in self.entries]
+        if paths != sorted(set(paths)):
+            raise ValueError("calendar archive entries must be sorted and unique")
+        derived = tuple(
+            sorted(date(int(path[:4]), int(path[4:6]), int(path[6:8])) for path in paths)
+        )
+        if derived != self.trading_days:
+            raise ValueError("calendar trading days differ from archive entries")
+        source_modified_at_max = max(
+            (entry.source_modified_at for entry in self.entries), default=None
+        )
+        if source_modified_at_max is not None and self.source_modified_at != source_modified_at_max:
+            raise ValueError("calendar archive timestamp differs from its entries")
+        if self.directory_sha256 != _directory_digest(self.entries):
+            raise ValueError("calendar archive directory digest mismatch")
         return self
+
+
+def _directory_digest(entries: tuple[CalendarArchiveEntry, ...]) -> str:
+    payload = json.dumps(
+        [entry.model_dump(mode="json") for entry in entries],
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(payload).hexdigest()
 
 
 class CalendarSample(_Payload):
@@ -72,6 +109,8 @@ class CalendarSample(_Payload):
         months = [value.month for value in self.archives]
         if len(set(months)) != len(months):
             raise ValueError("duplicate calendar archive month")
+        if set(months) != {day.replace(day=1) for day in days}:
+            raise ValueError("calendar archives must cover every month in the row window")
         trading = {value for archive in self.archives for value in archive.trading_days}
         for archive in self.archives:
             actual = {

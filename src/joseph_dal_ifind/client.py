@@ -12,7 +12,13 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .calendar import CalendarArchive, CalendarRow, CalendarSample
+from .calendar import (
+    CalendarArchive,
+    CalendarArchiveEntry,
+    CalendarRow,
+    CalendarSample,
+    _directory_digest,
+)
 from .catalog import (
     _ACQUISITION_KEY,
     CatalogEnumeration,
@@ -435,19 +441,34 @@ class IfindClient:
                     ]
                     if not infos:
                         raise ValueError("CFFEX calendar archive has no daily files")
+                    entries = tuple(
+                        sorted(
+                            (
+                                CalendarArchiveEntry(
+                                    path=info.filename,
+                                    sha256=hashlib.sha256(archive.read(info)).hexdigest(),
+                                    size=info.file_size,
+                                    crc32=f"{info.CRC:08x}",
+                                    compressed_size=info.compress_size,
+                                    header_offset=info.header_offset,
+                                    source_modified_at=datetime(*info.date_time, tzinfo=SHANGHAI),
+                                )
+                                for info in infos
+                            ),
+                            key=lambda entry: entry.path,
+                        )
+                    )
                     trading_days = tuple(
                         sorted(
                             date(
-                                int(info.filename[:4]),
-                                int(info.filename[4:6]),
-                                int(info.filename[6:8]),
+                                int(entry.path[:4]),
+                                int(entry.path[4:6]),
+                                int(entry.path[6:8]),
                             )
-                            for info in infos
+                            for entry in entries
                         )
                     )
-                    source_modified_at = max(
-                        datetime(*info.date_time, tzinfo=SHANGHAI) for info in infos
-                    )
+                    source_modified_at = max(entry.source_modified_at for entry in entries)
                 archives.append(
                     CalendarArchive(
                         month=month,
@@ -455,6 +476,8 @@ class IfindClient:
                         sha256=hashlib.sha256(body).hexdigest(),
                         source_modified_at=source_modified_at,
                         trading_days=trading_days,
+                        entries=entries,
+                        directory_sha256=_directory_digest(entries),
                     )
                 )
                 month = date(
@@ -465,8 +488,8 @@ class IfindClient:
                 CalendarRow(
                     day=day,
                     is_trading=day in trading,
-                    timestamp=datetime.combine(day, time.min, UTC),
-                    known_at=datetime.combine(day, time.min, UTC),
+                    timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
+                    known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
                 )
                 for day in (
                     start + timedelta(days=offset) for offset in range((end - start).days + 1)
