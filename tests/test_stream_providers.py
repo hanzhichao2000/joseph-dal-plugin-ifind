@@ -93,6 +93,7 @@ def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
     )
     assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
+    assert row["timestamp"].endswith("+00:00")
     assert (
         known_at
         == datetime.fromisoformat(row["timestamp"])

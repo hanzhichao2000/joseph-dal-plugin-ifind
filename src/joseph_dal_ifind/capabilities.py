@@ -123,8 +123,8 @@ class ContractBarProvider(_FileProvider):
                     "day": sample.trade_date.isoformat(),
                     "subject": product,
                     "symbol": _normalized_symbol(sample.contract),
-                    "timestamp": bar.timestamp.isoformat(),
-                    "known_at": bar.timestamp.isoformat(),
+                    "timestamp": bar.timestamp.astimezone(UTC).isoformat(),
+                    "known_at": bar.timestamp.astimezone(UTC).isoformat(),
                     "observed_at": (
                         sample.observed_at.isoformat() if sample.observed_at is not None else None
                     ),
@@ -199,8 +199,8 @@ class IndexBarProvider(_FileProvider):
                     "day": sample.trade_date.isoformat(),
                     "subject": sample.product,
                     "symbol": sample.index,
-                    "timestamp": bar.timestamp.isoformat(),
-                    "known_at": bar.timestamp.isoformat(),
+                    "timestamp": bar.timestamp.astimezone(UTC).isoformat(),
+                    "known_at": bar.timestamp.astimezone(UTC).isoformat(),
                     "observed_at": (
                         sample.observed_at.isoformat() if sample.observed_at is not None else None
                     ),
