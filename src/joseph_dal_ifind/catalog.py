@@ -1,4 +1,9 @@
-"""Validated contract-catalog samples and DAL publication."""
+"""Validated contract-catalog samples and DAL publication.
+
+Acquisition proof is an in-process guard against accidental publication outside
+``IfindClient`` acquisition. Private constants and helpers are not a security
+boundary against other code deliberately using internal APIs in the same process.
+"""
 
 import hashlib
 import hmac
