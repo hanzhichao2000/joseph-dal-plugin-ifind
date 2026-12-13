@@ -58,7 +58,7 @@ class _FileProvider:
 
 
 def _normalized_symbol(contract: str) -> str:
-    return f"CFFEX.{contract.removesuffix('.CFE')}"
+    return contract
 
 
 class ContractBarProvider(_FileProvider):
