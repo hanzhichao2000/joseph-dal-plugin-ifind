@@ -10,6 +10,7 @@ from joseph_dal.republication import publish_files, revision_identity
 from .authority import CAPABILITY as AUTHORITY_CAPABILITY
 from .authority import SCHEMA as AUTHORITY_SCHEMA
 from .authority import SOURCE as AUTHORITY_SOURCE
+from .authority import validate_lineage_payload
 from .calendar import CAPABILITY as CALENDAR_CAPABILITY
 from .calendar import SCHEMA as CALENDAR_SCHEMA
 from .calendar import SOURCE as CALENDAR_SOURCE
@@ -328,6 +329,7 @@ class ContractAuthorityProvider(_FileProvider):
     def coverage(cls, revision):
         if not cls.compatible(revision) or revision.record.window is None:
             raise ValueError("incompatible contract-authority revision")
+        validate_lineage_payload(revision.read_bytes("lineage.json"))
         metadata = json.loads(revision.read_bytes("authority-window.json"))
         start, end = (date.fromisoformat(metadata[key]) for key in ("start", "end"))
         window = revision.record.window
@@ -336,6 +338,8 @@ class ContractAuthorityProvider(_FileProvider):
         days = [date.fromisoformat(day) for day in metadata["days"]]
         if not days or len(set(days)) != len(days) or any(not start <= day <= end for day in days):
             raise ValueError("invalid authority coverage")
+        if min(days) != start or max(days) != end:
+            raise ValueError("authority window endpoints differ from its days")
         return Coverage(
             cls.source,
             cls.schema,

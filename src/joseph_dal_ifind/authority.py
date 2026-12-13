@@ -13,6 +13,34 @@ SCHEMA = "ifind-contract-authority-1"
 SOURCE = "ifind-contract-authority"
 
 
+def validate_lineage_payload(raw: bytes) -> None:
+    payload = json.loads(raw)
+    if not isinstance(payload, dict) or set(payload) != {"derived_from"}:
+        raise ValueError("invalid authority lineage")
+    entries = payload["derived_from"]
+    keys = {
+        "capability_id",
+        "schema_version",
+        "source",
+        "revision_id",
+        "content_digest",
+        "record_digest",
+    }
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or any(
+            not isinstance(entry, dict)
+            or set(entry) != keys
+            or any(not isinstance(value, str) or not value for value in entry.values())
+            for entry in entries
+        )
+    ):
+        raise ValueError("invalid authority lineage")
+    if len({tuple(entry[key] for key in sorted(keys)) for entry in entries}) != len(entries):
+        raise ValueError("duplicate authority lineage")
+
+
 class _AuthorityExport:
     def __init__(self, records, days):
         self.records = tuple(records)
