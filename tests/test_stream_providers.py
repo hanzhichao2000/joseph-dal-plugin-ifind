@@ -5,6 +5,7 @@ from joseph_dal import discover_batch_providers, select_preflight
 from joseph_dal.coverage import CoverageCell
 from joseph_dal.exceptions import DalHostError
 from test_capabilities import sample as contract_day_sample
+from test_catalog import publish as publish_catalog_fixture
 from test_revision import DAY
 from test_revision import sample as bar_sample
 
@@ -16,12 +17,17 @@ from joseph_dal_ifind.capabilities import (
 )
 from joseph_dal_ifind.contract_day import DAY_FIELDS, FieldSource, post_eod_availability
 from joseph_dal_ifind.model import IndexBars, PriceBar
-from joseph_dal_ifind.revision import publish_contract_day, publish_index_bars, publish_sample
+from joseph_dal_ifind.revision import (
+    publish_contract_day,
+    publish_empty_contract_day,
+    publish_index_bars,
+    publish_sample,
+)
 
 
-def select(tmp_path, capability, provider_id, root, symbol):
+def select(tmp_path, capability, provider_id, root, symbol, day=DAY):
     return select_preflight(
-        [CoverageCell(capability, DAY, symbol)],
+        [CoverageCell(capability, day, symbol)],
         [provider_id],
         discover_batch_providers([capabilities]),
         work_dir=tmp_path / "work",
@@ -113,6 +119,34 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
     assert row["known_at"] == "2026-12-04T18:00:00+08:00"
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
     assert known_at == datetime.fromisoformat(row["known_at"])
+
+
+def test_complete_empty_contract_day_has_coverage_and_no_events(tmp_path):
+    (tmp_path / "source").mkdir()
+    source, _ = publish_catalog_fixture(
+        tmp_path / "source",
+        rows=[],
+        completeness=[
+            {
+                "day": date(2026, 12, 11).isoformat(),
+                "product": "CFFEX.IM",
+                "known_at": datetime(2026, 12, 11, 10, tzinfo=UTC).isoformat(),
+            }
+        ],
+    )
+    publish_empty_contract_day(source, tmp_path / "empty-day")
+
+    provider_id, result = select(
+        tmp_path,
+        "contract-day",
+        "ifind_contract_day",
+        tmp_path / "empty-day",
+        "IM",
+        date(2026, 12, 11),
+    )
+
+    assert provider_id == "ifind_contract_day"
+    assert list(ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")) == []
 
 
 def test_unknown_contract_day_clock_is_not_served(tmp_path):

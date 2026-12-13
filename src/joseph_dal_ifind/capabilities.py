@@ -242,7 +242,46 @@ class ContractDayProvider(_FileProvider):
         return ContractDaySample.model_validate_json(revision.read_bytes("data.json"), strict=True)
 
     @classmethod
+    def _empty_metadata(cls, revision):
+        paths = {item.path for item in revision.record.files}
+        if "empty.json" not in paths:
+            return None
+        if "data.json" in paths:
+            raise ValueError("empty contract-day cannot also carry rows")
+        metadata = json.loads(revision.read_bytes("empty.json"))
+        identity = metadata["source"]
+        identity_keys = {
+            "capability_id",
+            "schema_version",
+            "source",
+            "revision_id",
+            "content_digest",
+            "record_digest",
+        }
+        if (
+            not isinstance(identity, dict)
+            or set(identity) != identity_keys
+            or any(not isinstance(value, str) or not value for value in identity.values())
+            or identity["capability_id"] != "contract-catalog"
+            or identity["source"] != "ifind-contract-catalog-window"
+            or metadata["day"] != revision.record.window.start.isoformat()
+            or metadata["day"] != revision.record.window.end.isoformat()
+            or metadata["reason"] != "no-listed-contract-in-official-enumeration"
+            or datetime.fromisoformat(metadata["known_at"]).utcoffset() is None
+        ):
+            raise ValueError("invalid empty contract-day evidence")
+        return metadata
+
+    @classmethod
     def coverage(cls, revision):
+        empty = cls._empty_metadata(revision)
+        if empty is not None:
+            cell = CoverageCell(
+                cls.capability,
+                date.fromisoformat(empty["day"]),
+                empty["product"].removeprefix("CFFEX."),
+            )
+            return Coverage(cls.source, cls.schema, frozenset({cell}), True)
         sample = cls._sample(revision)
         row = sample.rows[0]
         cell = CoverageCell(cls.capability, row.day, row.product)
@@ -256,6 +295,8 @@ class ContractDayProvider(_FileProvider):
     def iter_events_scoped(cls, revision, capability, *, cells):
         if capability != cls.capability:
             raise ValueError("unsupported capability")
+        if cls._empty_metadata(revision) is not None:
+            return iter(())
         sample = cls._sample(revision)
         row = sample.rows[0]
         product = row.product

@@ -1,6 +1,7 @@
 """Stage, publish and replay independently pinned iFinD DAL revisions."""
 
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -11,6 +12,7 @@ from typing import Self
 from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from joseph_dal.exceptions import RevisionVerificationError
+from joseph_dal.republication import publish_files, revision_identity
 from joseph_dal.verify import admit_receipt_file
 from pydantic import model_validator
 
@@ -216,6 +218,46 @@ def publish_contract_day(sample: ContractDaySample, root: Path) -> ContractDayPi
     pins = ContractDayPins(trade_date=day, contract=sample.contract, contract_day=pin)
     _save_pins(root, pins.to_bytes(), name=DAY_PINS)
     return pins
+
+
+def publish_empty_contract_day(source_catalog_root: Path, destination: Path) -> RevisionRecord:
+    source = admit_receipt_file(source_catalog_root, RECEIPT)
+    if source.record.capability_id != "contract-catalog" or source.record.source != (
+        "ifind-contract-catalog-window"
+    ):
+        raise ValueError("empty contract-day requires an iFinD catalog source")
+    coverage = json.loads(source.read_bytes("coverage.json"))
+    completeness = coverage["completeness"]
+    if len(completeness) != 1:
+        raise ValueError("empty contract-day requires one complete catalog cell")
+    item = completeness[0]
+    day = item["day"]
+    product = item["product"]
+    if json.loads(source.read_bytes(f"days/{day}.json")) != []:
+        raise ValueError("catalog source is not complete empty")
+    metadata = {
+        "day": day,
+        "product": product,
+        "reason": "no-listed-contract-in-official-enumeration",
+        "known_at": item["known_at"],
+        "source": revision_identity(source.record),
+    }
+    return publish_files(
+        source,
+        CONTRACT_DAY,
+        Window(start=date.fromisoformat(day), end=date.fromisoformat(day)),
+        destination,
+        payload={},
+        metadata={
+            "empty.json": json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode(),
+            "publication.json": json.dumps(
+                {"closed_through": day, "empty": True}, sort_keys=True, separators=(",", ":")
+            ).encode(),
+        },
+        source_name=SOURCE,
+        schema_version=CONTRACT_DAY_SCHEMA,
+        receipt_name=RECEIPT,
+    )
 
 
 def replay_contract_day(root: Path, *, expected_pins_sha256: str) -> ContractDaySample:
