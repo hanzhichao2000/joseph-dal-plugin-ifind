@@ -1,10 +1,16 @@
+import hashlib
+import hmac
 from datetime import date, datetime
 from typing import ClassVar
 
 import pytest
 
 from joseph_dal_ifind import client
-from joseph_dal_ifind.catalog import CatalogEnumeration, _issue_acquisition_proof
+from joseph_dal_ifind.catalog import (
+    _ACQUISITION_KEY,
+    CatalogEnumeration,
+    _acquisition_payload,
+)
 
 DAY = date(2026, 12, 11)
 CODES = ("IF2612.CFE", "IF2701.CFE")
@@ -60,7 +66,8 @@ def enumeration():
         content_length=len(document.encode()),
         transport_security="explicit-trusted-plaintext-cffex-http",
     )
-    return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
+    proof = hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
+    return value.model_copy(update={"acquisition_proof": proof})
 
 
 def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypatch):

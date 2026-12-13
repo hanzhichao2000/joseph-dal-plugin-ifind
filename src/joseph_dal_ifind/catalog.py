@@ -75,8 +75,8 @@ class CatalogEnumeration(_Payload):
         return hashlib.sha256(self.document.encode()).hexdigest()
 
 
-def _issue_acquisition_proof(value: CatalogEnumeration) -> str:
-    payload = json.dumps(
+def _acquisition_payload(value: CatalogEnumeration) -> bytes:
+    return json.dumps(
         {
             "source": value.source,
             "day": value.day.isoformat(),
@@ -90,7 +90,10 @@ def _issue_acquisition_proof(value: CatalogEnumeration) -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode()
-    return hmac.new(_ACQUISITION_KEY, payload, hashlib.sha256).hexdigest()
+
+
+def _expected_acquisition_proof(value: CatalogEnumeration) -> str:
+    return hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
 
 
 class CatalogRow(_Payload):
@@ -138,7 +141,7 @@ class CatalogSample(_Payload):
         enumerations = {(item.day, item.product): item for item in self.enumerations}
         if any(
             not item.acquisition_proof
-            or not hmac.compare_digest(item.acquisition_proof, _issue_acquisition_proof(item))
+            or not hmac.compare_digest(item.acquisition_proof, _expected_acquisition_proof(item))
             for item in self.enumerations
         ):
             raise ValueError("catalog publication requires content-bound client acquisition proof")
@@ -158,6 +161,7 @@ class CatalogSample(_Payload):
         return self
 
     def export(self, capability, window, out_dir):
+        self.validate_sample()
         days = {item.day for item in self.completeness}
         if capability != CAPABILITY or window != Window(start=min(days), end=max(days)):
             raise ValueError("export capability or window does not match the catalog sample")

@@ -1,5 +1,7 @@
 """Minimal transport and response mapping for the official iFinD HTTPS API."""
 
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -9,11 +11,12 @@ from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .catalog import (
+    _ACQUISITION_KEY,
     CatalogEnumeration,
     CatalogRow,
     CatalogSample,
     CompletenessRow,
-    _issue_acquisition_proof,
+    _acquisition_payload,
 )
 from .contract_day import (
     DAY_FIELDS,
@@ -274,7 +277,10 @@ class IfindClient:
                 content_length=content_length,
                 transport_security="explicit-trusted-plaintext-cffex-http",
             )
-            return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
+            proof = hmac.new(
+                _ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256
+            ).hexdigest()
+            return value.model_copy(update={"acquisition_proof": proof})
         except (
             HTTPException,
             OSError,

@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 from datetime import UTC, date, datetime, timedelta
 
@@ -9,10 +11,11 @@ from joseph_dal.verify import admit_receipt_file
 from test_capabilities import batch_registrations
 
 from joseph_dal_ifind.catalog import (
+    _ACQUISITION_KEY,
     CatalogEnumeration,
     CatalogSample,
     CompletenessRow,
-    _issue_acquisition_proof,
+    _acquisition_payload,
     publish_catalog,
 )
 
@@ -49,6 +52,10 @@ def quote_document(symbols):
     return "\n".join(rows) + "\n"
 
 
+def acquisition_proof(value):
+    return hmac.new(_ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256).hexdigest()
+
+
 def publish(tmp_path, *, rows=None, completeness=None):
     rows = [row()] if rows is None else rows
     completeness = (
@@ -75,7 +82,7 @@ def publish(tmp_path, *, rows=None, completeness=None):
             transport_security="explicit-trusted-plaintext-cffex-http",
         )
         enumerations.append(
-            value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
+            value.model_copy(update={"acquisition_proof": acquisition_proof(value)})
         )
     sample = CatalogSample.model_validate(
         {"rows": rows, "completeness": completeness, "enumerations": enumerations}
@@ -201,7 +208,7 @@ def enumeration(document, *, content_length=None):
         content_length=len(document.encode()) if content_length is None else content_length,
         transport_security="explicit-trusted-plaintext-cffex-http",
     )
-    return value.model_copy(update={"acquisition_proof": _issue_acquisition_proof(value)})
+    return value.model_copy(update={"acquisition_proof": acquisition_proof(value)})
 
 
 @pytest.mark.parametrize(
@@ -243,6 +250,23 @@ def test_publication_rejects_reused_proof_after_document_change():
             completeness=(CompletenessRow(day=DAY, product="CFFEX.IF", known_at=CLOCK),),
             enumerations=(altered,),
         )
+
+
+def test_publish_revalidates_a_copied_sample(tmp_path):
+    original = enumeration(quote_document([]))
+    valid = CatalogSample(
+        rows=(),
+        completeness=(CompletenessRow(day=DAY, product="CFFEX.IF", known_at=CLOCK),),
+        enumerations=(original,),
+    )
+    document = quote_document(["IF2612.CFE"])
+    altered = original.model_copy(
+        update={"document": document, "content_length": len(document.encode())}
+    )
+    copied = valid.model_copy(update={"enumerations": (altered,)})
+
+    with pytest.raises(ValueError, match="content-bound client acquisition proof"):
+        publish_catalog(copied, tmp_path / "catalog")
 
 
 def test_publication_rejects_enumeration_without_client_proof():
