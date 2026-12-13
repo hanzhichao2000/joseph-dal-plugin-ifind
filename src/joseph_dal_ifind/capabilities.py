@@ -7,6 +7,9 @@ from joseph_dal import CapabilityDeclaration, Window, locate
 from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
 from joseph_dal.republication import publish_files, revision_identity
 
+from .authority import CAPABILITY as AUTHORITY_CAPABILITY
+from .authority import SCHEMA as AUTHORITY_SCHEMA
+from .authority import SOURCE as AUTHORITY_SOURCE
 from .calendar import CAPABILITY as CALENDAR_CAPABILITY
 from .calendar import SCHEMA as CALENDAR_SCHEMA
 from .calendar import SOURCE as CALENDAR_SOURCE
@@ -301,6 +304,52 @@ class ContractDayProvider(_FileProvider):
         yield cell, timestamp.astimezone(UTC), result
 
 
+class ContractAuthorityProvider(_FileProvider):
+    provider_id = "ifind_contract_authority"
+    capability = AUTHORITY_CAPABILITY
+    schema = AUTHORITY_SCHEMA
+    source = AUTHORITY_SOURCE
+    supported = True
+    capabilities = (
+        CapabilityDeclaration(
+            capability_id=capability,
+            schema_version=schema,
+            source=source,
+            history_mode="by_date",
+        ),
+    )
+
+    @classmethod
+    def closed_week_before_for_revision(cls, revision):
+        cls.coverage(revision)
+        return revision.record.window.end + timedelta(days=1)
+
+    @classmethod
+    def coverage(cls, revision):
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible contract-authority revision")
+        metadata = json.loads(revision.read_bytes("authority-window.json"))
+        start, end = (date.fromisoformat(metadata[key]) for key in ("start", "end"))
+        window = revision.record.window
+        if (start, end) != (window.start, window.end):
+            raise ValueError("authority coverage disagrees with revision window")
+        days = [date.fromisoformat(day) for day in metadata["days"]]
+        if not days or len(set(days)) != len(days) or any(not start <= day <= end for day in days):
+            raise ValueError("invalid authority coverage")
+        return Coverage(
+            cls.source,
+            cls.schema,
+            frozenset(CoverageCell(cls.capability, day, None) for day in days),
+            True,
+        )
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability or not cls.compatible(revision):
+            raise ValueError("unsupported authority capability")
+        return iter(())
+
+
 class CalendarProvider(_FileProvider):
     provider_id = "ifind_calendar"
     capability = CALENDAR_CAPABILITY
@@ -592,6 +641,7 @@ class ContractObservationProvider(_FileProvider):
 
 
 DAL_PROVIDERS = {
+    ContractAuthorityProvider.provider_id: ContractAuthorityProvider,
     CalendarProvider.provider_id: CalendarProvider,
     ContractBarProvider.provider_id: ContractBarProvider,
     IndexBarProvider.provider_id: IndexBarProvider,
