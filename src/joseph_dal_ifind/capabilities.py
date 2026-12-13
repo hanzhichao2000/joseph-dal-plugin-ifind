@@ -67,6 +67,7 @@ class ExecutionCostProvider(_FileProvider):
         if (
             len(cells) != len(data["days"])
             or "execution-costs.json" not in paths
+            or "acquisition-provenance.json" not in paths
             or any(
                 not window.start <= cell.day <= window.end
                 or f"days/{cell.day.isoformat()}.json" not in paths

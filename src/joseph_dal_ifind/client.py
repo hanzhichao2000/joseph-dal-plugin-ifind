@@ -27,7 +27,7 @@ from .contract_day import (
     contract_product,
     validate_closed_trade_date,
 )
-from .costs import ExecutionCostRow, ExecutionCostSample
+from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
 from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
@@ -222,12 +222,18 @@ class IfindClient:
         try:
             tables = _basic_tables(response, codes)
             rows = []
+            provenance = []
             for code in codes:
                 table = tables[code]
-                rate = _native_number(table, fields[1]) / 1000
-                fixed = _native_number(table, fields[2])
-                close_today_rate = _native_number(table, fields[3]) / 1000
-                close_today_fixed = _native_number(table, fields[4])
+                raw_rate = _native_number(table, fields[1])
+                raw_fixed = _optional_native_number(table, fields[2])
+                raw_close_today_rate = _native_number(table, fields[3])
+                raw_close_today_fixed = _optional_native_number(table, fields[4])
+                raw_multiplier = _native_number(table, fields[0])
+                rate = raw_rate / 1000
+                close_today_rate = raw_close_today_rate / 1000
+                fixed = 0.0 if raw_fixed is None else raw_fixed
+                close_today_fixed = 0.0 if raw_close_today_fixed is None else raw_close_today_fixed
                 rows.append(
                     ExecutionCostRow(
                         symbol=code,
@@ -235,14 +241,31 @@ class IfindClient:
                         known_at=observed_at,
                         rate=rate,
                         fixed_per_lot=fixed,
-                        multiplier=_native_number(table, fields[0]),
+                        multiplier=raw_multiplier,
                         close_rate=rate,
                         close_today_rate=close_today_rate,
                         close_fixed_per_lot=fixed,
                         close_today_fixed_per_lot=close_today_fixed,
                     )
                 )
-            return ExecutionCostSample(rows=tuple(rows))
+                provenance.append(
+                    CostProvenance(
+                        symbol=code,
+                        trading_date=trade_date,
+                        observed_at=observed_at,
+                        raw_rate=raw_rate,
+                        raw_close_today_rate=raw_close_today_rate,
+                        raw_multiplier=raw_multiplier,
+                        raw_fixed_per_lot=raw_fixed,
+                        raw_close_today_fixed_per_lot=raw_close_today_fixed,
+                        rate_mapping="native/1000",
+                        fixed_fee_mapping="null-to-zero" if raw_fixed is None else "native",
+                        close_today_fixed_fee_mapping=(
+                            "null-to-zero" if raw_close_today_fixed is None else "native"
+                        ),
+                    )
+                )
+            return ExecutionCostSample(rows=tuple(rows), provenance=tuple(provenance))
         except (KeyError, TypeError, ValueError, OverflowError):
             raise IfindError(
                 "iFinD returned invalid or incomplete execution-cost fields, including fixed fee"
@@ -397,6 +420,12 @@ def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]
     if result.keys() != set(contracts):
         raise ValueError("incomplete basic-data candidate coverage")
     return result
+
+
+def _optional_native_number(table: dict, field: str) -> float | None:
+    if _single_value(table, field) is None:
+        return None
+    return _native_number(table, field)
 
 
 def _native_number(table: dict, field: str) -> float:

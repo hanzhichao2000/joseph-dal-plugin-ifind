@@ -16,12 +16,12 @@ DAY = date(2026, 12, 11)
 CODES = ("IF2612.CFE", "IF2701.CFE")
 
 
-def economic_response(fixed=0.0):
+def economic_response(fixed=0.0, rate=0.023, multiplier=300.0):
     fields = {
-        "ths_contract_multiplier": [300.0],
-        "ths_transaction_procedure_rate_future": [0.023],
+        "ths_contract_multiplier": [multiplier],
+        "ths_transaction_procedure_rate_future": [rate],
         "ths_transaction_procedure_fee_future": [fixed],
-        "ths_to_transaction_procedure_rate_future": [0.23],
+        "ths_to_transaction_procedure_rate_future": [rate * 10 if rate is not None else None],
         "ths_to_transaction_procedure_fee_future": [fixed],
     }
     return {
@@ -86,20 +86,49 @@ def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypat
         assert row.known_at is not None
         assert row.rate == 0.000023
         assert row.close_rate == 0.000023
-        assert row.close_today_rate == 0.00023
+        assert row.close_today_rate == pytest.approx(0.00023)
         assert row.fixed_per_lot == row.close_fixed_per_lot == 0.0
         assert row.close_today_fixed_per_lot == 0.0
         assert row.multiplier == 300.0
 
 
-def test_null_fixed_fee_is_not_invented_as_zero(monkeypatch):
+def test_null_fixed_fee_normalizes_to_zero_with_raw_provenance(monkeypatch):
     monkeypatch.setattr(
         client.IfindClient,
         "_query",
         lambda *args: economic_response(fixed=None),
     )
 
-    with pytest.raises(client.IfindError, match="fixed fee|invalid or incomplete"):
+    sample = client.IfindClient("unused").fetch_execution_costs(DAY, CODES)
+
+    for row, provenance in zip(sample.rows, sample.provenance, strict=True):
+        assert row.fixed_per_lot == row.close_fixed_per_lot == 0.0
+        assert row.close_today_fixed_per_lot == 0.0
+        assert row.rate == 0.000023
+        assert row.close_today_rate == pytest.approx(0.00023)
+        assert provenance.raw_fixed_per_lot is None
+        assert provenance.raw_close_today_fixed_per_lot is None
+        assert provenance.fixed_fee_mapping == "null-to-zero"
+        assert provenance.close_today_fixed_fee_mapping == "null-to-zero"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        economic_response(fixed=0.0, rate=0.0),
+        economic_response(fixed=None, rate=None),
+        economic_response(fixed=0.0, rate=None),
+        economic_response(fixed=None, rate=0.0),
+        economic_response(fixed=-1.0),
+        economic_response(rate=-0.023),
+        economic_response(rate=float("nan")),
+        economic_response(multiplier=0.0),
+    ],
+)
+def test_invalid_economic_pairs_fail_closed(monkeypatch, response):
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
+
+    with pytest.raises(client.IfindError, match="invalid or incomplete"):
         client.IfindClient("unused").fetch_execution_costs(DAY, CODES)
 
 
