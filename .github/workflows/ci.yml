@@ -26,4 +26,5 @@ jobs:
       - run: .venv/bin/ruff format --check src tests
       - name: pytest (installed-wheel integration)
         working-directory: ${{ runner.temp }}
-        run: "$GITHUB_WORKSPACE/.venv/bin/pytest" -q "$GITHUB_WORKSPACE/tests"
+        run: |
+          "$GITHUB_WORKSPACE/.venv/bin/pytest" -q "$GITHUB_WORKSPACE/tests"
