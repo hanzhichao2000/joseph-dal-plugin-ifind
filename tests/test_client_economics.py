@@ -1,8 +1,9 @@
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
 from joseph_dal_ifind import client
+from joseph_dal_ifind.catalog import CatalogEnumeration
 
 DAY = date(2026, 12, 11)
 CODES = ("IF2612.CFE", "IF2701.CFE")
@@ -36,6 +37,17 @@ def catalog_response():
             for code in CODES
         ],
     }
+
+
+def enumeration():
+    return CatalogEnumeration(
+        source="cffex-exchange-quote",
+        day=DAY,
+        product="CFFEX.IF",
+        source_modified_at=datetime.fromisoformat("2026-12-11T08:52:56+00:00"),
+        observed_at=datetime.fromisoformat("2026-12-13T00:00:00+00:00"),
+        document="2026年12月11日 IF2612 IF2701",
+    )
 
 
 def test_batched_cost_mapping_normalizes_units_and_keeps_explicit_zero(monkeypatch):
@@ -74,7 +86,7 @@ def test_null_fixed_fee_is_not_invented_as_zero(monkeypatch):
 def test_batched_catalog_requires_every_complete_candidate(monkeypatch):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
 
-    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES)
+    sample = client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", enumeration())
 
     assert len(sample.rows) == 2
     assert len(sample.completeness) == 1
@@ -88,4 +100,11 @@ def test_batched_catalog_rejects_missing_candidate(monkeypatch):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
 
     with pytest.raises(client.IfindError, match="invalid or incomplete"):
-        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES)
+        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", enumeration())
+
+
+def test_caller_supplied_subset_cannot_assert_catalog_completeness(monkeypatch):
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: catalog_response())
+
+    with pytest.raises(TypeError, match="enumeration"):
+        client.IfindClient("unused").fetch_catalog(DAY, "CFFEX.IF", CODES[:1])

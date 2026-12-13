@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from http.client import HTTPException
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .catalog import CatalogRow, CatalogSample, CompletenessRow
+from .catalog import CatalogEnumeration, CatalogRow, CatalogSample, CompletenessRow
 from .contract_day import (
     DAY_FIELDS,
     SHANGHAI,
@@ -237,23 +237,31 @@ class IfindClient:
             ) from None
 
     def fetch_catalog(
-        self, trade_date: date, product: str, contracts: tuple[str, ...]
+        self, trade_date: date, product: str, enumeration: CatalogEnumeration
     ) -> CatalogSample:
+        if not isinstance(enumeration, CatalogEnumeration):
+            raise TypeError("catalog completeness requires exchange enumeration evidence")
+        if (enumeration.day, enumeration.product) != (trade_date, product):
+            raise ValueError("exchange enumeration coordinates differ from the catalog request")
         day = trade_date.isoformat()
-        codes = tuple(sorted(contracts))
-        response = self._query(
-            BASIC_ENDPOINT,
-            {
-                "codes": ",".join(codes),
-                "indipara": [
-                    {"indicator": "ths_contract_listed_date_future", "indiparams": []},
-                    {"indicator": "ths_last_td_date_future", "indiparams": [day]},
-                ],
-            },
+        codes = enumeration.contracts
+        response = (
+            self._query(
+                BASIC_ENDPOINT,
+                {
+                    "codes": ",".join(codes),
+                    "indipara": [
+                        {"indicator": "ths_contract_listed_date_future", "indiparams": []},
+                        {"indicator": "ths_last_td_date_future", "indiparams": [day]},
+                    ],
+                },
+            )
+            if codes
+            else {"tables": []}
         )
         observed_at = datetime.now(UTC)
         try:
-            tables = _basic_tables(response, codes)
+            tables = _basic_tables(response, codes) if codes else {}
             rows = []
             for code in codes:
                 table = tables[code]
@@ -275,8 +283,14 @@ class IfindClient:
                         ),
                     )
                 )
-            completeness = CompletenessRow(day=trade_date, product=product, known_at=observed_at)
-            return CatalogSample(rows=tuple(rows), completeness=(completeness,))
+            completeness = CompletenessRow(
+                day=trade_date,
+                product=product,
+                known_at=max(observed_at, enumeration.observed_at, enumeration.source_modified_at),
+            )
+            return CatalogSample(
+                rows=tuple(rows), completeness=(completeness,), enumerations=(enumeration,)
+            )
         except (KeyError, TypeError, ValueError, OverflowError):
             raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
 

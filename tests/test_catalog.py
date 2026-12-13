@@ -34,17 +34,31 @@ def row(**changes):
 
 
 def publish(tmp_path, *, rows=None, completeness=None):
-    sample = CatalogSample.model_validate_json(
-        json.dumps(
+    rows = [row()] if rows is None else rows
+    completeness = (
+        [{"day": DAY.isoformat(), "product": "CFFEX.IF", "known_at": CLOCK.isoformat()}]
+        if completeness is None
+        else completeness
+    )
+    enumerations = []
+    for item in completeness:
+        symbols = [
+            value["symbol"]
+            for value in rows
+            if value["day"] == item["day"] and value["product"] == item["product"]
+        ]
+        enumerations.append(
             {
-                "rows": [row()] if rows is None else rows,
-                "completeness": [
-                    {"day": DAY.isoformat(), "product": "CFFEX.IF", "known_at": CLOCK.isoformat()}
-                ]
-                if completeness is None
-                else completeness,
+                "source": "cffex-exchange-quote",
+                "day": item["day"],
+                "product": item["product"],
+                "source_modified_at": (CLOCK - timedelta(seconds=2)).isoformat(),
+                "observed_at": (CLOCK - timedelta(seconds=1)).isoformat(),
+                "document": "2026年12月11日 " + " ".join(symbols),
             }
-        ),
+        )
+    sample = CatalogSample.model_validate_json(
+        json.dumps({"rows": rows, "completeness": completeness, "enumerations": enumerations}),
         strict=True,
     )
     record = publish_catalog(sample, tmp_path / "catalog")
@@ -123,6 +137,24 @@ def test_incomplete_candidate_evidence_has_no_coverage(tmp_path):
 
     with pytest.raises(ValueError, match="uncovered cells"):
         select(tmp_path, root, EMPTY)
+
+
+def test_catalog_events_are_ordered_by_visibility_not_symbol(tmp_path):
+    earlier = CLOCK - timedelta(hours=1)
+    second = row(
+        symbol="IF2701.CFE",
+        known_at=earlier.isoformat(),
+        field_known_at={
+            field: earlier.isoformat()
+            for field in ("symbol", "product", "listing_date", "maturity_date")
+        },
+    )
+    root, _ = publish(tmp_path, rows=[row(), second])
+    _, result = select(tmp_path, root)
+
+    rows, _ = admitted_catalog(result, CELL, CLOCK)
+
+    assert [item["symbol"] for item in rows] == ["IF2701.CFE", "IF2612.CFE"]
 
 
 def test_catalog_revision_admits_empty_day_shard(tmp_path):

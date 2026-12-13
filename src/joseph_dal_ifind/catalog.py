@@ -2,15 +2,16 @@
 
 import hashlib
 import json
+import re
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
-from .contract_day import contract_product
+from .contract_day import SHANGHAI, contract_product
 from .model import ContractCode, _Payload
 
 CAPABILITY = "contract-catalog"
@@ -18,6 +19,35 @@ SCHEMA = "ifind-contract-catalog-1"
 SOURCE = "ifind-contract-catalog-window"
 Product = Annotated[str, Field(pattern=r"^CFFEX\.[A-Z]{1,3}$")]
 _FIELDS = ("symbol", "product", "listing_date", "maturity_date")
+
+
+class CatalogEnumeration(_Payload):
+    source: Literal["cffex-exchange-quote"]
+    day: date
+    product: Product
+    source_modified_at: AwareDatetime
+    observed_at: AwareDatetime
+    document: Annotated[str, Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_document(self) -> Self:
+        if self.source_modified_at.astimezone(SHANGHAI).date() != self.day:
+            raise ValueError("exchange enumeration does not carry the requested date")
+        if self.observed_at < self.source_modified_at:
+            raise ValueError("exchange enumeration observation precedes its source clock")
+        return self
+
+    @property
+    def contracts(self) -> tuple[str, ...]:
+        product = self.product.removeprefix("CFFEX.")
+        matches = re.findall(
+            rf"(?<![A-Z0-9]){re.escape(product)}([0-9]{{4}})(?![0-9])", self.document
+        )
+        return tuple(sorted({f"{product}{match}.CFE" for match in matches}))
+
+    @property
+    def content_digest(self) -> str:
+        return hashlib.sha256(self.document.encode()).hexdigest()
 
 
 class CatalogRow(_Payload):
@@ -51,6 +81,7 @@ class CompletenessRow(_Payload):
 class CatalogSample(_Payload):
     rows: tuple[CatalogRow, ...] = ()
     completeness: Annotated[tuple[CompletenessRow, ...], Field(min_length=1)]
+    enumerations: Annotated[tuple[CatalogEnumeration, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def validate_sample(self) -> Self:
@@ -61,10 +92,18 @@ class CatalogSample(_Payload):
         if len(set(row_keys)) != len(row_keys):
             raise ValueError("duplicate catalog contract row")
         complete = {(item.day, item.product): item.known_at for item in self.completeness}
+        enumerations = {(item.day, item.product): item for item in self.enumerations}
+        if len(enumerations) != len(self.enumerations) or enumerations.keys() != complete.keys():
+            raise ValueError("every catalog cell requires exactly one exchange enumeration")
+        for key, item in enumerations.items():
+            expected = set(item.contracts)
+            actual = {row.symbol for row in self.rows if (row.day, row.product) == key}
+            if actual != expected:
+                raise ValueError("catalog rows differ from the exchange enumeration")
+            if max(item.observed_at, item.source_modified_at) > complete[key]:
+                raise ValueError("catalog enumeration is later than its completeness evidence")
         for row in self.rows:
             key = (row.day, row.product)
-            if key not in complete:
-                raise ValueError("catalog row lacks completeness evidence")
             if row.known_at > complete[key]:
                 raise ValueError("catalog row is later than its completeness evidence")
         return self
@@ -78,7 +117,7 @@ class CatalogSample(_Payload):
         ).encode()
         rows = sorted(
             (row.model_dump(mode="json") for row in self.rows),
-            key=lambda row: (row["day"], row["symbol"]),
+            key=lambda row: (row["known_at"], row["day"], row["symbol"]),
         )
         completeness = sorted(
             (item.model_dump(mode="json") for item in self.completeness),
@@ -88,6 +127,23 @@ class CatalogSample(_Payload):
             "coverage.json": encode({"completeness": completeness}),
             "publication.json": encode({"closed_through": max(days).isoformat()}),
         }
+        enumeration_records = []
+        for item in sorted(self.enumerations, key=lambda value: (value.day, value.product)):
+            path = f"enumerations/{item.day.isoformat()}-{item.product}.txt"
+            payloads[path] = item.document.encode()
+            enumeration_records.append(
+                {
+                    "source": item.source,
+                    "day": item.day.isoformat(),
+                    "product": item.product,
+                    "source_modified_at": item.source_modified_at.isoformat(),
+                    "observed_at": item.observed_at.isoformat(),
+                    "content_digest": item.content_digest,
+                    "contracts": item.contracts,
+                    "path": path,
+                }
+            )
+        payloads["enumeration.json"] = encode(enumeration_records)
         for day in days:
             payloads[f"days/{day.isoformat()}.json"] = encode(
                 [row for row in rows if row["day"] == day.isoformat()]

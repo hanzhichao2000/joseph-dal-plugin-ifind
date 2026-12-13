@@ -7,6 +7,7 @@ from joseph_dal import CapabilityDeclaration, Window, locate
 from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
 from joseph_dal.republication import publish_files, revision_identity
 
+from .catalog import CatalogEnumeration
 from .contract_day import CONTRACT_DAY, CONTRACT_DAY_SCHEMA, ContractDaySample
 from .model import SOURCE
 
@@ -124,12 +125,34 @@ class ContractCatalogProvider(_FileProvider):
         )
         window = revision.record.window
         paths = {item.path for item in revision.record.files}
-        if len({item.cell for item in evidence}) != len(evidence) or any(
-            item.cell.day is None
-            or item.known_at.utcoffset() is None
-            or not window.start <= item.cell.day <= window.end
-            or f"days/{item.cell.day.isoformat()}.json" not in paths
-            for item in evidence
+        enumerations = json.loads(revision.read_bytes("enumeration.json"))
+        enumerated_cells = set()
+        for item in enumerations:
+            enumeration = CatalogEnumeration(
+                source=item["source"],
+                day=item["day"],
+                product=item["product"],
+                source_modified_at=item["source_modified_at"],
+                observed_at=item["observed_at"],
+                document=revision.read_bytes(item["path"]).decode(),
+            )
+            if (
+                item["path"] not in paths
+                or enumeration.content_digest != item["content_digest"]
+                or enumeration.contracts != tuple(item["contracts"])
+            ):
+                raise ValueError("invalid catalog enumeration evidence")
+            enumerated_cells.add((enumeration.day, enumeration.product))
+        if (
+            enumerated_cells != {(item.cell.day, item.cell.symbol) for item in evidence}
+            or len({item.cell for item in evidence}) != len(evidence)
+            or any(
+                item.cell.day is None
+                or item.known_at.utcoffset() is None
+                or not window.start <= item.cell.day <= window.end
+                or f"days/{item.cell.day.isoformat()}.json" not in paths
+                for item in evidence
+            )
         ):
             raise ValueError("invalid catalog coverage")
         return Coverage(
@@ -153,6 +176,7 @@ class ContractCatalogProvider(_FileProvider):
         cells = frozenset(cells)
         if not cells <= covered:
             raise ValueError("uncovered catalog cells")
+        events = []
         for day in sorted({cell.day for cell in cells}):
             for row in json.loads(revision.read_bytes(f"days/{day.isoformat()}.json")):
                 cell = CoverageCell(cls.capability, day, row["product"])
@@ -169,7 +193,10 @@ class ContractCatalogProvider(_FileProvider):
                     value.utcoffset() is None for value in row["field_known_at"].values()
                 ):
                     raise ValueError("invalid catalog visibility")
-                yield cell, row["known_at"].astimezone(UTC), row
+                events.append((row["known_at"], cell, row))
+        events.sort(key=lambda item: (item[0], item[1].day, item[1].symbol, item[2]["symbol"]))
+        for clock, cell, row in events:
+            yield cell, clock.astimezone(UTC), row
 
 
 class ContractObservationProvider(_FileProvider):
