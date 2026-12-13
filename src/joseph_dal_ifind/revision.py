@@ -23,11 +23,13 @@ from .contract_day import (
 from .model import (
     CONTRACT_BARS,
     CONTRACT_LIST,
+    INDEX_BARS,
     SCHEMAS,
     SOURCE,
     Bars,
     ContractCode,
     ContractList,
+    IndexBars,
     _Payload,
 )
 
@@ -90,8 +92,18 @@ class _ContractDayExport:
         return _stage_payload(self._sample, capability, window, out_dir)
 
 
+class _IndexBarsExport:
+    def __init__(self, sample: IndexBars):
+        self._sample = sample
+
+    def export(self, capability: str, window: Window | None, out_dir: Path) -> RevisionRecord:
+        if capability != INDEX_BARS:
+            raise ValueError("unsupported iFinD index-bar capability")
+        return _stage_payload(self._sample, capability, window, out_dir)
+
+
 def _stage_payload(
-    payload: ContractList | Bars | ContractDaySample,
+    payload: ContractList | Bars | ContractDaySample | IndexBars,
     capability: str,
     window: Window | None,
     out_dir: Path,
@@ -127,6 +139,18 @@ def publish_sample(sample: Sample, root: Path) -> SamplePins:
     pins = SamplePins(trade_date=day, contract=sample.bars.contract, contracts=contracts, bars=bars)
     _save_pins(root, pins.to_bytes())
     return pins
+
+
+def publish_index_bars(sample: IndexBars, root: Path) -> RevisionRecord:
+    sample = IndexBars.model_validate_json(sample.model_dump_json(), strict=True)
+    day = sample.trade_date
+    return publish_revision(
+        _IndexBarsExport(sample),
+        INDEX_BARS,
+        Window(start=day, end=day),
+        root,
+        receipt_name=RECEIPT,
+    )
 
 
 def _save_pins(root: Path, data: bytes, *, name: str = PINS) -> None:

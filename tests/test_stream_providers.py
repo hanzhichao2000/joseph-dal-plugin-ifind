@@ -8,9 +8,14 @@ from test_revision import DAY
 from test_revision import sample as bar_sample
 
 from joseph_dal_ifind import capabilities
-from joseph_dal_ifind.capabilities import ContractBarProvider, ContractDayProvider
+from joseph_dal_ifind.capabilities import (
+    ContractBarProvider,
+    ContractDayProvider,
+    IndexBarProvider,
+)
 from joseph_dal_ifind.contract_day import DAY_FIELDS, FieldSource, post_eod_availability
-from joseph_dal_ifind.revision import publish_contract_day, publish_sample
+from joseph_dal_ifind.model import IndexBars, PriceBar
+from joseph_dal_ifind.revision import publish_contract_day, publish_index_bars, publish_sample
 
 
 def select(tmp_path, capability, provider_id, root, symbol):
@@ -117,6 +122,46 @@ def test_unknown_contract_day_clock_is_not_served(tmp_path):
 
     with pytest.raises(ValueError, match="visibility is unavailable"):
         next(ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day"))
+
+
+def historical_index_bars():
+    return IndexBars(
+        trade_date=DAY,
+        index="000300.SH",
+        product="IF",
+        start=datetime.fromisoformat("2026-12-04T10:00:00+08:00"),
+        end=datetime.fromisoformat("2026-12-04T10:20:00+08:00"),
+        rows=(
+            PriceBar(
+                timestamp=datetime.fromisoformat("2026-12-04T10:00:00+08:00"),
+                open=201,
+                high=205,
+                low=198,
+                close=204,
+                volume=400,
+            ),
+        ),
+        availability_convention="historical-viewpoint-bar-end-not-real-time-arrival",
+        observed_at=datetime(2026, 12, 13, tzinfo=UTC),
+    )
+
+
+def test_historical_index_bars_use_product_coverage_and_index_symbol(tmp_path):
+    publish_index_bars(historical_index_bars(), tmp_path / "index")
+
+    provider_id, result = select(
+        tmp_path, "index-bars-5m", "ifind_index_bars", tmp_path / "index", "IF"
+    )
+
+    assert provider_id == "ifind_index_bars"
+    cell, known_at, row = next(
+        IndexBarProvider.iter_events(result.revisions[0].revision, "index-bars-5m")
+    )
+    assert cell.symbol == "IF"
+    assert row["subject"] == "IF"
+    assert row["symbol"] == "000300.SH"
+    assert known_at == datetime.fromisoformat(row["known_at"])
+    assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
 
 
 def test_bar_coverage_gap_fails_closed(tmp_path):

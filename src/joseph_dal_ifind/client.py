@@ -32,7 +32,7 @@ from .contract_day import (
     validate_closed_trade_date,
 )
 from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
-from .model import Bars, CandidateSet, ContractList, PriceBar, validate_interval
+from .model import Bars, CandidateSet, ContractList, IndexBars, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -530,6 +530,59 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched five-minute bars")
+
+    def fetch_index_bars(
+        self,
+        trade_date: date,
+        index: str,
+        product: str,
+        start: datetime,
+        end: datetime,
+        *,
+        historical_database: bool = False,
+    ) -> IndexBars:
+        validate_interval(trade_date, start, end)
+        response = self._query(
+            "high_frequency",
+            {
+                "codes": index,
+                "indicators": ",".join(FIELDS),
+                "starttime": start.strftime("%Y-%m-%d %H:%M:%S"),
+                "endtime": end.strftime("%Y-%m-%d %H:%M:%S"),
+                "functionpara": {"Interval": "5", "CPS": "no", "Fill": "Original"},
+            },
+        )
+        try:
+            (series,) = response["tables"]
+            if series["thscode"] != index:
+                raise ValueError("unexpected index")
+            times = series["time"]
+            fields = [series["table"][field] for field in FIELDS]
+            if not isinstance(times, list) or any(
+                not isinstance(column, list) for column in fields
+            ):
+                raise TypeError("unexpected column shape")
+            rows = tuple(
+                PriceBar(timestamp=_exchange_time(time), **dict(zip(FIELDS, values, strict=True)))
+                for time, *values in zip(times, *fields, strict=True)
+            )
+            return IndexBars(
+                trade_date=trade_date,
+                index=index,
+                product=product,
+                start=start,
+                end=end,
+                rows=rows,
+                availability_convention=(
+                    "historical-viewpoint-bar-end-not-real-time-arrival"
+                    if historical_database
+                    else None
+                ),
+                observed_at=datetime.now(UTC) if historical_database else None,
+            )
+        except (KeyError, TypeError, ValueError):
+            pass
+        raise IfindError("iFinD returned invalid or mismatched index bars")
 
 
 def _basic_tables(response: dict, contracts: tuple[str, ...]) -> dict[str, dict]:

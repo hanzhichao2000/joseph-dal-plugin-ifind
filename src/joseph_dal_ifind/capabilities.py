@@ -16,7 +16,7 @@ from .contract_day import (
     contract_product,
     post_eod_availability,
 )
-from .model import CONTRACT_BARS, SCHEMAS, SOURCE, Bars
+from .model import CONTRACT_BARS, INDEX_BARS, SCHEMAS, SOURCE, Bars, IndexBars
 
 _FIELDS = ("open_interest", "volume", "close")
 
@@ -115,6 +115,80 @@ class ContractBarProvider(_FileProvider):
                     "day": sample.trade_date.isoformat(),
                     "subject": product,
                     "symbol": _normalized_symbol(sample.contract),
+                    "timestamp": bar.timestamp.isoformat(),
+                    "known_at": bar.timestamp.isoformat(),
+                    "observed_at": (
+                        sample.observed_at.isoformat() if sample.observed_at is not None else None
+                    ),
+                    "availability_convention": sample.availability_convention,
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                },
+            )
+
+
+class IndexBarProvider(_FileProvider):
+    provider_id = "ifind_index_bars"
+    capability = INDEX_BARS
+    schema = SCHEMAS[INDEX_BARS]
+    source = SOURCE
+    supported = True
+    capabilities = (
+        CapabilityDeclaration(
+            capability_id=capability,
+            schema_version=schema,
+            source=source,
+            history_mode="by_date",
+        ),
+    )
+
+    @classmethod
+    def closed_week_before_for_revision(cls, revision):
+        if not cls.compatible(revision) or revision.record.window is None:
+            raise ValueError("incompatible index-bar revision")
+        return revision.record.window.end + timedelta(days=1)
+
+    @classmethod
+    def _sample(cls, revision):
+        if not cls.compatible(revision):
+            raise ValueError("incompatible index-bar revision")
+        return IndexBars.model_validate_json(revision.read_bytes("data.json"), strict=True)
+
+    @classmethod
+    def coverage(cls, revision):
+        sample = cls._sample(revision)
+        cell = CoverageCell(cls.capability, sample.trade_date, sample.product)
+        return Coverage(cls.source, cls.schema, frozenset({cell}), True)
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
+
+    @classmethod
+    def iter_events_scoped(cls, revision, capability, *, cells):
+        if capability != cls.capability:
+            raise ValueError("unsupported capability")
+        sample = cls._sample(revision)
+        if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
+            raise ValueError("index-bar availability convention is not declared")
+        covered = cls.coverage(revision).cells
+        cells = frozenset(cells)
+        if not cells <= covered:
+            raise ValueError("uncovered index-bar cells")
+        cell = CoverageCell(cls.capability, sample.trade_date, sample.product)
+        if cell not in cells:
+            return
+        for bar in sample.rows:
+            yield (
+                cell,
+                bar.timestamp.astimezone(UTC),
+                {
+                    "day": sample.trade_date.isoformat(),
+                    "subject": sample.product,
+                    "symbol": sample.index,
                     "timestamp": bar.timestamp.isoformat(),
                     "known_at": bar.timestamp.isoformat(),
                     "observed_at": (
@@ -446,6 +520,7 @@ class ContractObservationProvider(_FileProvider):
 
 DAL_PROVIDERS = {
     ContractBarProvider.provider_id: ContractBarProvider,
+    IndexBarProvider.provider_id: IndexBarProvider,
     ContractDayProvider.provider_id: ContractDayProvider,
     ExecutionCostProvider.provider_id: ExecutionCostProvider,
     ContractCatalogProvider.provider_id: ContractCatalogProvider,

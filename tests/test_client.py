@@ -67,6 +67,19 @@ def test_historical_bar_convention(monkeypatch):
     assert result.observed_at is not None and result.observed_at >= result.rows[-1].timestamp
 
 
+def test_historical_index_bar_convention(monkeypatch):
+    response = fake_response()
+    response["tables"][0]["thscode"] = "000300.SH"
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
+    result = client.IfindClient(SECRET).fetch_index_bars(
+        DAY, "000300.SH", "IF", START, END, historical_database=True
+    )
+    assert result.index == "000300.SH"
+    assert result.product == "IF"
+    assert result.availability_convention == ("historical-viewpoint-bar-end-not-real-time-arrival")
+    assert result.observed_at is not None and result.observed_at >= result.rows[-1].timestamp
+
+
 @pytest.mark.parametrize("problem", ["identity", "clock", "length", "price", "duplicate", "empty"])
 def test_invalid_vendor_bars(monkeypatch, problem):
     result = fake_response()
