@@ -111,7 +111,7 @@ def test_real_universe_consumer_accepts_genuine_zero(tmp_path):
     result = resolve_observation(tmp_path, sample(clock=CUTOFF, volume=0))
 
     assert isinstance(result, Resolved)
-    assert result.contract == "IF2612.CFE"
+    assert result.contract == "CFFEX.IF2612"
 
 
 def test_ifind_adapter_normalizes_resolved_symbol(tmp_path):

@@ -56,6 +56,11 @@ class IfindProvider:
         self._sample = Sample(contracts=contracts, bars=bars)
         return self._sample
 
+    def acquire_index_constituents(self, index: str, trade_date: date):
+        from .index_constituents import acquire
+
+        return acquire(self._client, index, trade_date)
+
     def acquire_contract_day(
         self, trade_date: date, contract: str, *, historical_database: bool = False
     ) -> ContractDaySample:

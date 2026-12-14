@@ -42,6 +42,12 @@ def main(argv: list[str] | None = None) -> int:
         "replay-contract-day", help="read a verified contract-day revision offline"
     )
     _replay_arguments(replay_day)
+    constituents = subcommands.add_parser(
+        "publish-index-constituents", help="acquire one private dated index constituent sample"
+    )
+    constituents.add_argument("sample_dir", type=Path)
+    constituents.add_argument("--trade-date", required=True, type=date.fromisoformat)
+    constituents.add_argument("--index", required=True, help="canonical index code")
     args = parser.parse_args(argv)
     try:
         if args.command == "replay":
@@ -52,6 +58,23 @@ def main(argv: list[str] | None = None) -> int:
                 args.sample_dir, expected_pins_sha256=args.expected_pins_sha256
             )
             print(day.model_dump_json())
+        elif args.command == "publish-index-constituents":
+            from joseph_api import resolve_auth
+
+            from .index_constituents import publish as publish_constituents
+            from .provider import IfindProvider
+
+            provider = IfindProvider(credentials=resolve_auth(IfindProvider.auth))
+            sample = provider.acquire_index_constituents(args.index, args.trade_date)
+            revision = publish_constituents(sample, args.sample_dir)
+            print(
+                json.dumps(
+                    {
+                        "revision_id": revision.revision_id,
+                        "rows": len(sample["observation"]["membership"]["members"]),
+                    }
+                )
+            )
         elif args.command == "publish-contract-day":
             _publish_contract_day(args)
         else:
