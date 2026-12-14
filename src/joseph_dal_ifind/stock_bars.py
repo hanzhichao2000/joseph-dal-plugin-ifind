@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from joseph_dal import CapabilityDeclaration, locate
 from joseph_dal.coverage import Coverage, CoverageCell
@@ -16,10 +16,10 @@ FIELDS = ("preClose", "open", "high", "low", "close", "volume", "amount")
 _SYMBOL = re.compile(r"\d{6}\.(?:SH|SZ|BJ)\Z")
 
 
-def _sample(revision):
+def _sample(revision, *, capability=CAPABILITY, source=SOURCE, schema=SCHEMA, fields=FIELDS):
     record = revision.record
-    if (record.capability_id, record.source, record.schema_version) != (CAPABILITY, SOURCE, SCHEMA):
-        raise ValueError("incompatible iFinD stock revision")
+    if (record.capability_id, record.source, record.schema_version) != (capability, source, schema):
+        raise ValueError("incompatible iFinD daily-bar revision")
     sample = json.loads(revision.read_bytes("data.json"))
     try:
         symbol = sample["symbol"]
@@ -40,9 +40,10 @@ def _sample(revision):
             or not dates
             or dates != sorted(set(dates))
             or any(not start <= day <= end for day in dates)
+            or acquired < datetime.combine(max(dates), time(7), tzinfo=UTC)
         ):
             raise ValueError
-        for field in FIELDS:
+        for field in fields:
             values = table[field]
             if not isinstance(values, list) or len(values) != len(dates):
                 raise ValueError

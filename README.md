@@ -42,3 +42,13 @@ is null. A retained observation therefore does not assert that these values
 were visible at an earlier historical decision time. This provider reads local
 revisions only and does not acquire or retry data. Automatic closed-week cache
 reuse is unsupported; supply explicit pinned revisions.
+
+## Published daily index observations
+
+The file-only `ifind_index_daily_bars` provider reads pinned `index_bars`
+revisions with schema `ifind-index-daily-1`. This is distinct from the existing
+five-minute `ifind_index_bars` provider. Use `open_index_daily_stream` for
+multi-revision reads. Coverage requires all six OHLC, volume and amount
+fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
+stream time is a conservative local capture time, not proof of historical
+availability. Automatic closed-week cache reuse is unsupported.
