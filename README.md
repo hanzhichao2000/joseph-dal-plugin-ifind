@@ -53,6 +53,18 @@ fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
 stream time is a conservative local capture time, not proof of historical
 availability. Automatic closed-week cache reuse is unsupported.
 
+## Explicit live constituent gaps
+
+`ifind_index_constituents_live` is an opt-in DAL batch provider for a single
+explicitly authorized index/date gap. It calls the same iFinD data-pool source
+once and publishes a private revision. The existing file-only
+`ifind_index_constituents` provider remains available. An exclusive claim in
+the caller's target directory prevents a second dispatch of the same coordinate
+in that directory, including after an uncertain failure; use pinned replay to
+read the retained revision offline. The provider does not retry automatically.
+The raw observation still has `complete=False` and `known_at=None`: acquisition
+can fill a raw-source gap but does not certify a point-in-time constituent set.
+
 ## Publish a daily execution-cost revision
 
 Keep each raw acquisition and its independently retained receipt from
