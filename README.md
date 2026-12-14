@@ -52,3 +52,40 @@ multi-revision reads. Coverage requires all six OHLC, volume and amount
 fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
 stream time is a conservative local capture time, not proof of historical
 availability. Automatic closed-week cache reuse is unsupported.
+
+## Publish a daily execution-cost revision
+
+Keep each raw acquisition and its independently retained receipt from
+`publish_execution_costs`. That API continues to use source symbols. For batch
+consumption publish one revision per day, since the execution-cost coverage
+cell identifies a day shared by all products. Pass the full set of expected
+products from the selection plan, including only products required on that day.
+
+```python
+from joseph_dal_ifind.costs import publish_daily_execution_costs
+
+daily_pin = publish_daily_execution_costs(
+    {if_root: if_pin, ic_root: ic_pin},
+    destination,
+    trading_day=day,
+    expected_products={"IF", "IC"},
+)
+```
+
+Each key is a raw revision directory. Its value is the trusted DAL
+`RevisionRecord` for that exact input. Use a fresh destination with an existing
+parent. Supply the resulting daily revision to `ifind_execution_costs` and
+retain `daily_pin` for verification. Separate raw revisions for the same
+day cannot establish complete consumer coverage by themselves.
+
+The publisher verifies each original receipt and single-day window, checks
+costs against raw provenance and rejects duplicate contracts, unexpected or
+missing products and visibility later than 09:00 Asia/Shanghai. Product
+membership alone does not prove coverage of every contract. Check every
+requested contract with `ExecutionCostInputs.fee(symbol, day, at)` at its cutoff.
+The output uses consumer symbols such as `CFFEX.IF2612`.
+`projection-lineage.json` records each source identity and the mapping from
+raw symbols such as `IF2612.CFE`. `acquisition-provenance.json` retains raw fee
+values, null mappings, actual observation times and availability conventions.
+Historical effective-day availability is a database convention and does not
+establish real-time delivery.
