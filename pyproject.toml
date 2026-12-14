@@ -29,6 +29,7 @@ ifind_contract_authority = "joseph_dal_ifind.capabilities:ContractAuthorityProvi
 ifind_calendar = "joseph_dal_ifind.capabilities:CalendarProvider"
 ifind_contract_bars = "joseph_dal_ifind.capabilities:ContractBarProvider"
 ifind_stock_bars = "joseph_dal_ifind.stock_bars:StockBarsProvider"
+ifind_index_constituents_live = "joseph_dal_ifind.index_constituents_live:LiveIndexConstituentsProvider"
 ifind_index_constituents = "joseph_dal_ifind.index_constituents:IndexConstituentsProvider"
 ifind_index_daily_bars = "joseph_dal_ifind.index_daily_bars:IndexDailyBarsProvider"
 ifind_index_bars = "joseph_dal_ifind.capabilities:IndexBarProvider"
