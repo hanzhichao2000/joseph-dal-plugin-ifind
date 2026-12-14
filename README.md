@@ -3,9 +3,11 @@
 ## Dated index constituents
 
 The bounded `publish-index-constituents` command queries one index and trading date
-through iFinD `data_pool` (`p03291`). It currently supports only SSE 50
-(`000016.SH`, block `001005260`), the mapping checked against an independently
-retained dated list. Other mappings and dates are not assumed to be supported.
+through iFinD `data_pool` (`p03291`). It supports SSE 50 (`000016.SH`, block
+`001005260`) and CSI 300 (`000300.SH`, block `001005290`). For CSI 300, the
+observed 2023-12-11 list matches the 2023 year-end ETF holdings; that later
+comparison does not establish historical availability or same-day completeness.
+Other index mappings are not assumed to be supported.
 Use a private destination only where the account terms allow storage:
 
 ```sh
@@ -22,7 +24,8 @@ The point-in-time DAL reader therefore reports an incomplete-membership gap;
 a retrospective list does not establish what was known at a past decision time.
 No weights are supplied. Invalid, duplicate or empty responses fail rather than
 being treated as a complete empty index. There is one source call per date and
-no automatic retries.
+no automatic retries. Use explicitly pinned revisions; closed-week cache
+reuse is unsupported because the provider cannot establish that boundary.
 
 ## Publish a daily execution-cost revision
 
