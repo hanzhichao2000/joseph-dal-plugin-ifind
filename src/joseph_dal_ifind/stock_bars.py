@@ -83,12 +83,6 @@ class StockBarsProvider:
         )
 
     @staticmethod
-    def closed_week_before_for_revision(revision):
-        if revision.record.window is None:
-            raise ValueError("stock revision has no window")
-        return revision.record.window.end + timedelta(days=1)
-
-    @staticmethod
     def coverage(revision):
         symbol, dates, _, table = _sample(revision)
         return Coverage(

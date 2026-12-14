@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from time import monotonic
 
@@ -17,8 +17,8 @@ from joseph_dal.verify import admit_receipt_file
 CAPABILITY = "index_constituents"
 SOURCE = "ifind-index-constituents"
 SCHEMA = "ifind-index-constituents-1"
-# Only the iFinD block mapping demonstrated by a dated independent comparison.
-BLOCKS = {"000016.SH": "001005260"}
+# Block mappings supported by dated observations and independent comparisons.
+BLOCKS = {"000016.SH": "001005260", "000300.SH": "001005290"}
 _SECURITY = re.compile(r"\d{6}\.(?:SH|SZ|BJ)\Z")
 
 
@@ -159,10 +159,6 @@ class IndexConstituentsProvider:
     def compatible(revision):
         r = revision.record
         return (r.capability_id, r.source, r.schema_version) == (CAPABILITY, SOURCE, SCHEMA)
-
-    @staticmethod
-    def closed_week_before_for_revision(revision):
-        return date.fromisoformat(_sample(revision)["day"]) + timedelta(days=1)
 
     @staticmethod
     def coverage(revision):

@@ -3,9 +3,11 @@
 ## Dated index constituents
 
 The bounded `publish-index-constituents` command queries one index and trading date
-through iFinD `data_pool` (`p03291`). It currently supports only SSE 50
-(`000016.SH`, block `001005260`), the mapping checked against an independently
-retained dated list. Other mappings and dates are not assumed to be supported.
+through iFinD `data_pool` (`p03291`). It supports SSE 50 (`000016.SH`, block
+`001005260`) and CSI 300 (`000300.SH`, block `001005290`). For CSI 300, the
+observed 2023-12-11 list matches the 2023 year-end ETF holdings; that later
+comparison does not establish historical availability or same-day completeness.
+Other index mappings are not assumed to be supported.
 Use a private destination only where the account terms allow storage:
 
 ```sh
@@ -22,7 +24,8 @@ The point-in-time DAL reader therefore reports an incomplete-membership gap;
 a retrospective list does not establish what was known at a past decision time.
 No weights are supplied. Invalid, duplicate or empty responses fail rather than
 being treated as a complete empty index. There is one source call per date and
-no automatic retries.
+no automatic retries. Use explicitly pinned revisions; closed-week cache
+reuse is unsupported because the provider cannot establish that boundary.
 
 ## Published daily stock observations
 
@@ -30,10 +33,12 @@ The file-only `ifind_stock_bars` provider reads previously published
 `ifind-stock-daily-1` revisions through the existing DAL `daily_bars` preflight
 and stream interfaces. Use `open_stock_bars_stream(preflight_result.revisions)`
 to order multiple revisions by acquisition time. Coverage contains only returned
-stock/date rows with all seven fields; missing dates and incomplete rows remain gaps. Rows include iFinD `preClose`, OHLC,
+stock/date rows with all seven fields; missing dates and incomplete rows remain
+gaps. Rows include iFinD `preClose`, OHLC,
 volume and amount, with the original `CPS=1` request labelled
 `ifind-CPS-1`; the label does not assert a verified adjustment convention.
 The stream timestamp is the UTC acquisition time, while each row's `known_at`
 is null. A retained observation therefore does not assert that these values
 were visible at an earlier historical decision time. This provider reads local
-revisions only and does not acquire or retry data.
+revisions only and does not acquire or retry data. Automatic closed-week cache
+reuse is unsupported; supply explicit pinned revisions.

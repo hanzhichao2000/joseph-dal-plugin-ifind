@@ -15,27 +15,30 @@ class Client:
         return {"tables": [{"table": {"p03291_f002": self.members}}]}
 
 
-def test_acquire_publish_and_readback(tmp_path):
+@pytest.mark.parametrize(
+    ("index", "block"), [("000016.SH", "001005260"), ("000300.SH", "001005290")]
+)
+def test_acquire_publish_and_readback(tmp_path, index, block):
     client = Client(["600000.SH", "000001.SZ"])
     day = date(2023, 12, 11)
-    sample = subject.acquire(client, "000016.SH", day)
+    sample = subject.acquire(client, index, day)
     assert client.calls[0][1]["functionpara"] == {
         "date": "20231211",
-        "blockname": "001005260",
+        "blockname": block,
         "iv_type": "allcontract",
     }
     assert len(client.calls) == 1
     root = tmp_path / "sample"
     record = subject.publish(sample, root)
     obs = subject.read_published(
-        root, index="000016.SH", day=day, expected_revision_id=record.revision_id
+        root, index=index, day=day, expected_revision_id=record.revision_id
     )
     assert obs.membership.members == ("000001.SZ", "600000.SH")
     assert obs.membership.known_at is None
     assert obs.membership.complete is False
     assert (
         subject.read_published(
-            root, index="000016.SH", day=date(2023, 12, 12), expected_revision_id=record.revision_id
+            root, index=index, day=date(2023, 12, 12), expected_revision_id=record.revision_id
         )
         is None
     )
@@ -50,12 +53,16 @@ def test_rejects_empty_invalid_or_duplicate_members(members):
 def test_rejects_unsupported_index_before_dispatch():
     client = Client([])
     with pytest.raises(ValueError, match="unsupported"):
-        subject.acquire(client, "000300.SH", date(2023, 12, 11))
+        subject.acquire(client, "000905.SH", date(2023, 12, 11))
     assert not client.calls
 
 
-def test_dal_reader_fails_closed_and_replays(tmp_path):
+@pytest.mark.parametrize(
+    ("index", "block"), [("000016.SH", "001005260"), ("000300.SH", "001005290")]
+)
+def test_dal_reader_fails_closed_and_replays(tmp_path, index, block):
     from joseph_dal.batch import discover_batch_providers
+    from joseph_dal.exceptions import ProviderDiscoveryError
     from joseph_dal.index_constituents import (
         IndexConstituentCoordinate,
         IndexDirectory,
@@ -63,7 +70,7 @@ def test_dal_reader_fails_closed_and_replays(tmp_path):
         read_index_constituents,
     )
 
-    sample = subject.acquire(Client(["600000.SH"]), "000016.SH", date(2023, 12, 11))
+    sample = subject.acquire(Client(["600000.SH"]), index, date(2023, 12, 11))
     root = tmp_path / "sample"
     subject.publish(sample, root)
     registration = discover_batch_providers(
@@ -76,17 +83,17 @@ def test_dal_reader_fails_closed_and_replays(tmp_path):
         version="1",
         mappings=(
             IndexMapping(
-                index_id="000016.SH",
-                issuer="SSE",
+                index_id=index,
+                issuer="SSE" if index == "000016.SH" else "CSI",
                 venue="SSE",
                 source=subject.SOURCE,
-                code="001005260",
+                code=block,
                 valid_from=date(2004, 1, 1),
             ),
         ),
     )
     coordinate = IndexConstituentCoordinate(
-        index="000016.SH", session=date(2023, 12, 11), cutoff=datetime(2024, 1, 1, tzinfo=UTC)
+        index=index, session=date(2023, 12, 11), cutoff=datetime(2024, 1, 1, tzinfo=UTC)
     )
     args = ([coordinate], directory, registration)
     result = read_index_constituents(*args, work_dir=tmp_path / "work", revisions=(root,))
@@ -96,6 +103,10 @@ def test_dal_reader_fails_closed_and_replays(tmp_path):
         read_index_constituents(*args, work_dir=tmp_path / "replay", pin=result.pin).cells
         == result.cells
     )
+    with pytest.raises(ProviderDiscoveryError, match="closed_week_before_for_revision"):
+        read_index_constituents(
+            *args, work_dir=tmp_path / "cachework", cache_dir=tmp_path / "cache"
+        )
 
 
 def test_admitted_observation_rejects_forged_pit_claim():
