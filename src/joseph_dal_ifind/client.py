@@ -10,6 +10,7 @@ import zipfile
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from typing import NamedTuple
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .calendar import (
@@ -91,8 +92,23 @@ def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -
     raise IfindError(f"iFinD {endpoint} request failed or returned an invalid response")
 
 
+class _HistoryArchive(NamedTuple):
+    url: str
+    body: bytes
+    sha256: str
+    observed_at: datetime
+
+
 class IfindClient:
-    def __init__(self, refresh_token: str, *, trusted_cffex_http: bool = False) -> None:
+    def __init__(
+        self,
+        refresh_token: str,
+        *,
+        trusted_cffex_http: bool = False,
+        reuse_history_archive: bool = False,
+    ) -> None:
+        self._reuse_history_archive = reuse_history_archive
+        self._history_archive: _HistoryArchive | None = None
         self._refresh_token = refresh_token
         self._trusted_cffex_http = trusted_cffex_http
         self._access_token: str | None = None
@@ -436,23 +452,31 @@ class IfindClient:
         ):
             raise IfindError("iFinD could not acquire a valid CFFEX enumeration") from None
 
+    def _history_zip(self, day: date) -> _HistoryArchive:
+        if not self._trusted_cffex_http:
+            raise ValueError("CFFEX plaintext transport requires explicit trust")
+        url = f"http://www.cffex.com.cn/sj/historysj/{day:%Y%m}/zip/{day:%Y%m}.zip"
+        cached = self._history_archive
+        if self._reuse_history_archive and cached is not None and cached.url == url:
+            if hashlib.sha256(cached.body).hexdigest() != cached.sha256:
+                raise ValueError("CFFEX archive digest mismatch")
+            return cached
+        with build_opener(_NoRedirect()).open(url, timeout=30) as response:
+            if response.status != 200:
+                raise ValueError("invalid CFFEX archive response")
+            body = response.read(MAX_ARCHIVE_BYTES + 1)
+            if len(body) > MAX_ARCHIVE_BYTES:
+                raise ValueError("CFFEX archive exceeded the size limit")
+        return _HistoryArchive(url, body, hashlib.sha256(body).hexdigest(), datetime.now(UTC))
+
     def _fetch_history_enumeration(self, trade_date: date, product: str) -> CatalogEnumeration:
         code = product.removeprefix("CFFEX.")
         if not re.fullmatch(r"[A-Z]{1,3}", code):
             raise ValueError("invalid CFFEX product")
-        url = f"http://www.cffex.com.cn/sj/historysj/{trade_date:%Y%m}/zip/{trade_date:%Y%m}.zip"
         csv_name = f"{trade_date:%Y%m%d}_1.csv"
         try:
-            if not self._trusted_cffex_http:
-                raise ValueError("CFFEX plaintext transport requires explicit trust")
-            with build_opener(_NoRedirect()).open(url, timeout=30) as response:
-                if response.status != 200:
-                    raise ValueError("invalid CFFEX archive response")
-                body = response.read(MAX_ARCHIVE_BYTES + 1)
-                if len(body) > MAX_ARCHIVE_BYTES:
-                    raise ValueError("CFFEX archive exceeded the size limit")
-                archive_sha256 = hashlib.sha256(body).hexdigest()
-            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            source = self._history_zip(trade_date)
+            with zipfile.ZipFile(io.BytesIO(source.body)) as archive:
                 csv_bytes = archive.read(csv_name)
                 source_modified_at = datetime(*archive.getinfo(csv_name).date_time, tzinfo=SHANGHAI)
             document = csv_bytes.decode("gb18030")
@@ -461,16 +485,20 @@ class IfindClient:
                 day=trade_date,
                 product=product,
                 source_modified_at=source_modified_at,
-                observed_at=datetime.now(UTC),
+                observed_at=source.observed_at
+                if self._reuse_history_archive
+                else datetime.now(UTC),
                 document=document,
                 content_length=len(csv_bytes),
                 transport_security="explicit-trusted-plaintext-cffex-http",
                 document_format="historical-daily-csv",
                 document_encoding="gb18030",
-                archive_url=url,
-                archive_sha256=archive_sha256,
+                archive_url=source.url,
+                archive_sha256=source.sha256,
                 csv_name=csv_name,
             )
+            if self._reuse_history_archive:
+                self._history_archive = source
             proof = hmac.new(
                 _ACQUISITION_KEY, _acquisition_payload(value), hashlib.sha256
             ).hexdigest()
@@ -494,18 +522,10 @@ class IfindClient:
         try:
             if start > end or end >= date.today().replace(day=1):
                 raise ValueError("select a bounded closed historical calendar window")
-            if not self._trusted_cffex_http:
-                raise ValueError("CFFEX plaintext transport requires explicit trust")
             month = (start - timedelta(days=1)).replace(day=1)
             while month <= end:
-                url = f"http://www.cffex.com.cn/sj/historysj/{month:%Y%m}/zip/{month:%Y%m}.zip"
-                with build_opener(_NoRedirect()).open(url, timeout=30) as response:
-                    if response.status != 200:
-                        raise ValueError("invalid CFFEX calendar archive response")
-                    body = response.read(MAX_ARCHIVE_BYTES + 1)
-                    if len(body) > MAX_ARCHIVE_BYTES:
-                        raise ValueError("CFFEX calendar archive exceeded the size limit")
-                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                source = self._history_zip(month)
+                with zipfile.ZipFile(io.BytesIO(source.body)) as archive:
                     infos = [
                         info
                         for info in archive.infolist()
@@ -544,15 +564,17 @@ class IfindClient:
                 archives.append(
                     CalendarArchive(
                         month=month,
-                        url=url,
-                        sha256=hashlib.sha256(body).hexdigest(),
+                        url=source.url,
+                        sha256=source.sha256,
                         source_modified_at=source_modified_at,
                         trading_days=trading_days,
                         entries=entries,
                         directory_sha256=_directory_digest(entries),
-                        zip_bytes=body,
+                        zip_bytes=source.body,
                     )
                 )
+                if self._reuse_history_archive:
+                    self._history_archive = source
                 month = date(
                     month.year + (month.month == 12), 1 if month.month == 12 else month.month + 1, 1
                 )
@@ -575,7 +597,11 @@ class IfindClient:
                 )
             )
             return CalendarSample(
-                rows=rows, archives=tuple(archives), observed_at=datetime.now(UTC)
+                rows=rows,
+                archives=tuple(archives),
+                observed_at=source.observed_at
+                if self._reuse_history_archive
+                else datetime.now(UTC),
             )
         except (
             HTTPException,

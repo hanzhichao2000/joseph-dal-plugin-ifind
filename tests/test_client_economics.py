@@ -355,3 +355,89 @@ def test_historical_archive_transport_reads_daily_csv(monkeypatch):
     assert result.archive_sha256 == hashlib.sha256(body).hexdigest()
     assert result.content_length == len(document)
     assert result.acquisition_proof is not None
+
+
+@pytest.fixture
+def history_opens(monkeypatch):
+    calls = []
+
+    class Response:
+        status = 200
+
+        def __init__(self, month):
+            self.month = month
+
+        def read(self, limit):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                for day in (19, 20):
+                    info = zipfile.ZipInfo(
+                        f"2022{self.month:02d}{day}_1.csv",
+                        date_time=(2022, self.month, 29, 16, 19, 0),
+                    )
+                    archive.writestr(info, historical_document().encode("gb18030"))
+            return buffer.getvalue()[:limit]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Opener:
+        def open(self, url, timeout):
+            month = int(url[-6:-4])
+            calls.append(month)
+            return Response(month)
+
+    monkeypatch.setattr(client, "build_opener", lambda *args: Opener())
+    return calls
+
+
+def test_history_reuse_shared_across_calendar_and_products(history_opens):
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    calendar = session.fetch_calendar(HISTORY_DAY, HISTORY_DAY)
+    samples = [
+        session._fetch_history_enumeration(HISTORY_DAY, "CFFEX." + name)
+        for name in ("IF", "IH", "IC", "IM")
+    ]
+    assert history_opens == [7]
+    assert all(item.archive_sha256 == calendar.archives[0].sha256 for item in samples)
+    assert all(item.archive_url == calendar.archives[0].url for item in samples)
+    assert {item.observed_at for item in samples} == {calendar.observed_at}
+    assert samples[0].contracts == ("IF2208.CFE", "IF2209.CFE")
+    assert samples[1].contracts == ()
+    assert samples[0].acquisition_proof != samples[1].acquisition_proof
+    other = session._fetch_history_enumeration(date(2022, 7, 19), "CFFEX.IF")
+    assert other.csv_name == "20220719_1.csv"
+    assert history_opens == [7]
+
+
+def test_history_reuse_one_month_per_client_and_off_by_default(history_opens):
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    for month in (7, 8, 7):
+        session._fetch_history_enumeration(date(2022, month, 20), "CFFEX.IF")
+        session.fetch_calendar(date(2022, month, 20), date(2022, month, 20))
+    assert history_opens == [7, 8, 7]
+    other = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    other.fetch_calendar(HISTORY_DAY, HISTORY_DAY)
+    assert history_opens == [7, 8, 7, 7]
+    default = client.IfindClient("unused", trusted_cffex_http=True)
+    default.fetch_calendar(HISTORY_DAY, HISTORY_DAY)
+    default._fetch_history_enumeration(HISTORY_DAY, "CFFEX.IF")
+    assert history_opens == [7, 8, 7, 7, 7, 7]
+
+
+def test_history_reuse_preserves_trust_guard_and_rejects_corruption(history_opens):
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    session.fetch_calendar(HISTORY_DAY, HISTORY_DAY)
+    session._trusted_cffex_http = False
+    with pytest.raises(client.IfindError):
+        session._fetch_history_enumeration(HISTORY_DAY, "CFFEX.IF")
+    session._trusted_cffex_http = True
+    session._history_archive = session._history_archive._replace(sha256="0" * 64)
+    with pytest.raises(client.IfindError):
+        session._fetch_history_enumeration(HISTORY_DAY, "CFFEX.IF")
+    with pytest.raises(client.IfindError):
+        session.fetch_calendar(HISTORY_DAY, HISTORY_DAY)
+    assert history_opens == [7]
