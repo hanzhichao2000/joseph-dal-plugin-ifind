@@ -107,10 +107,9 @@ establish real-time delivery.
 The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
 Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
 ([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
-The existing lock predates that module. Source qualification and normalization
-can run against this lock. For integration, install the reviewed DAL wheel in a
-separate directory and put it first on PYTHONPATH. Update the normal dependency
-pin only after the upstream change reaches main and passes CI.
+The lock includes the reader and matching universe provider. Install with
+`uv sync --locked --no-editable` and use the environment's Python for the
+commands below. Offline replay requires no credential.
 
 For the two qualified IH days use an authorized private capture directory
 and the reviewed mapping CSV. Only `--acquire` loads the refresh token via
