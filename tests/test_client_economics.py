@@ -425,23 +425,34 @@ def test_calendar_observed_at_never_predates_earlier_archive_with_clock_skew(
 
     monkeypatch.setattr(client, "datetime", Clock)
     session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
-    january = session.fetch_calendar(date(2022, 1, 20), date(2022, 1, 20))
+    session.fetch_calendar(date(2022, 1, 20), date(2022, 1, 20))
     result = session.fetch_calendar(date(2022, 1, 20), date(2022, 2, 20))
 
     assert history_opens == [1, 2]
-    assert result.observed_at == january.observed_at
+    assert result.observed_at == datetime(2024, 2, 1, tzinfo=UTC)
     result.validate_sample()
 
 
-def test_calendar_observed_at_never_predates_reused_archive(history_opens):
+def test_calendar_observed_at_never_predates_reused_archive(history_opens, monkeypatch):
+    january_capture = datetime(2024, 1, 1, tzinfo=UTC)
+    february_capture = datetime(2024, 2, 1, tzinfo=UTC)
+
+    class Clock(datetime):
+        captures = iter((january_capture, february_capture))
+
+        @classmethod
+        def now(cls, tz=None):
+            return next(cls.captures)
+
+    monkeypatch.setattr(client, "datetime", Clock)
     session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
     january = session.fetch_calendar(date(2022, 1, 20), date(2022, 1, 20))
     result = session.fetch_calendar(date(2022, 1, 20), date(2022, 2, 20))
 
     assert history_opens == [1, 2]
     assert result.archives[0].sha256 == january.archives[0].sha256
-    assert result.observed_at >= january.observed_at
-    assert result.observed_at == session._history_archive.observed_at
+    assert result.observed_at >= january_capture
+    assert result.observed_at == february_capture
     assert result.observed_at >= max(archive.source_modified_at for archive in result.archives)
     result.validate_sample()
 
