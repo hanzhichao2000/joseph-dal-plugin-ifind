@@ -519,12 +519,14 @@ class IfindClient:
 
     def fetch_calendar(self, start: date, end: date) -> CalendarSample:
         archives = []
+        captures = []
         try:
             if start > end or end >= date.today().replace(day=1):
                 raise ValueError("select a bounded closed historical calendar window")
             month = (start - timedelta(days=1)).replace(day=1)
             while month <= end:
                 source = self._history_zip(month)
+                captures.append(source.observed_at)
                 with zipfile.ZipFile(io.BytesIO(source.body)) as archive:
                     infos = [
                         info
@@ -599,9 +601,7 @@ class IfindClient:
             return CalendarSample(
                 rows=rows,
                 archives=tuple(archives),
-                observed_at=source.observed_at
-                if self._reuse_history_archive
-                else datetime.now(UTC),
+                observed_at=max(captures) if self._reuse_history_archive else datetime.now(UTC),
             )
         except (
             HTTPException,

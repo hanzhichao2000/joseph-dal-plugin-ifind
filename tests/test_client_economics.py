@@ -373,7 +373,7 @@ def history_opens(monkeypatch):
                 for day in (19, 20):
                     info = zipfile.ZipInfo(
                         f"2022{self.month:02d}{day}_1.csv",
-                        date_time=(2022, self.month, 29, 16, 19, 0),
+                        date_time=(2022, self.month, 28 if self.month == 2 else 29, 16, 19, 0),
                     )
                     archive.writestr(info, historical_document().encode("gb18030"))
             return buffer.getvalue()[:limit]
@@ -411,6 +411,39 @@ def test_history_reuse_shared_across_calendar_and_products(history_opens):
     other = session._fetch_history_enumeration(date(2022, 7, 19), "CFFEX.IF")
     assert other.csv_name == "20220719_1.csv"
     assert history_opens == [7]
+
+
+def test_calendar_observed_at_never_predates_earlier_archive_with_clock_skew(
+    history_opens, monkeypatch
+):
+    class Clock(datetime):
+        captures = iter((datetime(2024, 2, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)))
+
+        @classmethod
+        def now(cls, tz=None):
+            return next(cls.captures)
+
+    monkeypatch.setattr(client, "datetime", Clock)
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    january = session.fetch_calendar(date(2022, 1, 20), date(2022, 1, 20))
+    result = session.fetch_calendar(date(2022, 1, 20), date(2022, 2, 20))
+
+    assert history_opens == [1, 2]
+    assert result.observed_at == january.observed_at
+    result.validate_sample()
+
+
+def test_calendar_observed_at_never_predates_reused_archive(history_opens):
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    january = session.fetch_calendar(date(2022, 1, 20), date(2022, 1, 20))
+    result = session.fetch_calendar(date(2022, 1, 20), date(2022, 2, 20))
+
+    assert history_opens == [1, 2]
+    assert result.archives[0].sha256 == january.archives[0].sha256
+    assert result.observed_at >= january.observed_at
+    assert result.observed_at == session._history_archive.observed_at
+    assert result.observed_at >= max(archive.source_modified_at for archive in result.archives)
+    result.validate_sample()
 
 
 def test_history_reuse_one_month_per_client_and_off_by_default(history_opens):
