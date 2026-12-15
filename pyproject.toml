@@ -25,6 +25,7 @@ joseph-ifind = "joseph_dal_ifind.cli:main"
 
 [project.entry-points."joseph_dal.providers"]
 ifind = "joseph_dal_ifind.provider:IfindProvider"
+ifind_member_positions = "joseph_dal_ifind.member_positions_provider:MemberPositionsProvider"
 ifind_contract_authority = "joseph_dal_ifind.capabilities:ContractAuthorityProvider"
 ifind_calendar = "joseph_dal_ifind.capabilities:CalendarProvider"
 ifind_contract_bars = "joseph_dal_ifind.capabilities:ContractBarProvider"
