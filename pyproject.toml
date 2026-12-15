@@ -9,7 +9,7 @@ description = "Private iFinD provider for bounded CFFEX samples."
 requires-python = ">=3.11"
 dependencies = [
     "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@10596353c07b4ec1813d3d3f4fb40db817553645",
-    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@b5adef624520c52a2f565d572773fc84bd4d03f2",
+    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@f94ca3f8b08a82e73801575f299b38fa4c9c6026",
     "pydantic>=2",
 ]
 
@@ -17,7 +17,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.17.6",
-    "joseph-dal-universe-futures @ git+https://github.com/hanzhichao2000/joseph-dal.git@b5adef624520c52a2f565d572773fc84bd4d03f2#subdirectory=providers/universe-futures",
+    "joseph-dal-universe-futures @ git+https://github.com/hanzhichao2000/joseph-dal.git@f94ca3f8b08a82e73801575f299b38fa4c9c6026#subdirectory=providers/universe-futures",
 ]
 
 [project.scripts]
@@ -25,6 +25,7 @@ joseph-ifind = "joseph_dal_ifind.cli:main"
 
 [project.entry-points."joseph_dal.providers"]
 ifind = "joseph_dal_ifind.provider:IfindProvider"
+ifind_member_positions = "joseph_dal_ifind.member_positions_provider:MemberPositionsProvider"
 ifind_contract_authority = "joseph_dal_ifind.capabilities:ContractAuthorityProvider"
 ifind_calendar = "joseph_dal_ifind.capabilities:CalendarProvider"
 ifind_contract_bars = "joseph_dal_ifind.capabilities:ContractBarProvider"

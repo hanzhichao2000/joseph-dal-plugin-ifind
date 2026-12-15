@@ -101,3 +101,32 @@ raw symbols such as `IF2612.CFE`. `acquisition-provenance.json` retains raw fee
 values, null mappings, actual observation times and availability conventions.
 Historical effective-day availability is a database convention and does not
 establish real-time delivery.
+
+## Physical futures member positions
+
+The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
+Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
+([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
+The lock includes the reader and matching universe provider. Install with
+`uv sync --locked --no-editable` and use the environment's Python for the
+commands below. Offline replay requires no credential.
+
+For the two qualified IH days use an authorized private capture directory
+and the reviewed mapping CSV. Only `--acquire` loads the refresh token via
+the standard credential provider and calls the data service. It sends at most
+80 data requests with no automatic retry. Keep partial captures for diagnosis.
+
+```sh
+umask 077
+python -m joseph_dal_ifind.member_sample "$mapping" "$capture" --acquire
+python -m joseph_dal_ifind.member_sample "$mapping" "$capture" --publish "$revision" > "$pin"
+```
+
+For historical IH data, `member_series.publish_series` takes captured
+`date_sequence` paths, a date-to-physical-contract mapping, the digest of
+the independently verified qualification manifest and a fresh destination.
+Preserve the returned pin separately. Each raw JSON has a sibling `.meta`
+file binding its digest, request and acquisition clock. Use blank fill and
+verify source ranks for each side independently. Keep the account-specific
+mapping and raw evidence private. A partial list stays unproven. Neither path
+establishes historical publication times.
