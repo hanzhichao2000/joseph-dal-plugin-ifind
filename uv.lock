@@ -40,7 +40,7 @@ dependencies = [
 [[package]]
 name = "joseph-dal"
 version = "0.4.2"
-source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=f94ca3f8b08a82e73801575f299b38fa4c9c6026#f94ca3f8b08a82e73801575f299b38fa4c9c6026" }
+source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8#bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8" }
 dependencies = [
     { name = "joseph-api" },
 ]
@@ -65,8 +65,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "joseph-api", git = "https://github.com/hanzhichao2000/joseph-api.git?rev=10596353c07b4ec1813d3d3f4fb40db817553645" },
-    { name = "joseph-dal", git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=f94ca3f8b08a82e73801575f299b38fa4c9c6026" },
-    { name = "joseph-dal-universe-futures", marker = "extra == 'dev'", git = "https://github.com/hanzhichao2000/joseph-dal.git?subdirectory=providers%2Funiverse-futures&rev=f94ca3f8b08a82e73801575f299b38fa4c9c6026" },
+    { name = "joseph-dal", git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8" },
+    { name = "joseph-dal-universe-futures", marker = "extra == 'dev'", git = "https://github.com/hanzhichao2000/joseph-dal.git?subdirectory=providers%2Funiverse-futures&rev=bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.6" },
@@ -76,7 +76,7 @@ provides-extras = ["dev"]
 [[package]]
 name = "joseph-dal-universe-futures"
 version = "0.1.0"
-source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?subdirectory=providers%2Funiverse-futures&rev=f94ca3f8b08a82e73801575f299b38fa4c9c6026#f94ca3f8b08a82e73801575f299b38fa4c9c6026" }
+source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?subdirectory=providers%2Funiverse-futures&rev=bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8#bba8aaaa347a1b9c3ee5d8a88629fd063060a9b8" }
 dependencies = [
     { name = "joseph-dal" },
 ]
