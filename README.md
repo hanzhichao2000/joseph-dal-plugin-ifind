@@ -53,6 +53,32 @@ fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
 stream time is a conservative local capture time, not proof of historical
 availability. Automatic closed-week cache reuse is unsupported.
 
+## Daily contract and spot batch
+
+For an authorized closed interval, call
+`joseph_dal_ifind.daily_quotes.fetch_daily(client, symbols, start, end)`
+with an existing `IfindClient`, physical CFFEX codes or SH/SZ spot index codes,
+and inclusive dates. One `cmd_history_quotation` query requests distinct
+symbols with `Interval=D`, `CPS=1` and `Fill=Omit`. The caller sizes each
+batch within the client response limit and checks exact expected coverage.
+Omitted symbols, dates and rows with null fields remain gaps. Invalid responses
+fail without retries.
+
+Each row contains symbol, ISO day, OHLC, volume, reported amount and
+`known_at=None`. Values retain provider units. Confirm units, price basis,
+listing evidence and publication times independently before using a historical
+snapshot. The helper neither publishes data nor changes file-only providers.
+
+## Optional monthly archive reuse
+
+For a sequential historical batch, construct one `IfindClient` with
+`reuse_history_archive=True`. Calendar and historical catalog reads can share
+the last validated CFFEX monthly ZIP in memory. A hit checks the archive URL,
+SHA-256 and the same explicit plaintext transport trust requirement. Each
+catalog request still validates the requested daily CSV and product, and
+retains the original ZIP observation time. This option does not cache iFinD
+metadata requests. It defaults to off and writes nothing to disk.
+
 ## Explicit live constituent gaps
 
 `ifind_index_constituents_live` is an opt-in DAL batch provider for a single
