@@ -113,6 +113,9 @@ def test_historical_database_convention(vendor, tmp_path):
     value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
     row = value.rows[0]
     assert row.availability == post_eod_availability(DAY)
+    assert all(
+        clock.isoformat() == "2026-12-04T17:00:00+08:00" for clock in row.availability.values()
+    )
     assert value.availability_convention == "database-post-eod-not-real-time-arrival"
     assert value.observed_at is not None and value.observed_at > max(row.availability.values())
     pins = publish_contract_day(value, tmp_path)

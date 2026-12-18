@@ -12,6 +12,7 @@ from .model import ContractCode, Number, _Payload
 CONTRACT_DAY = "contract-day"
 CONTRACT_DAY_SCHEMA = "ifind-contract-day-offline-1"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+DEFAULT_POST_EOD_TIME = time(17, 0)
 DAY_FIELDS = (
     "open",
     "high",
@@ -32,7 +33,8 @@ Nonempty = Annotated[str, Field(min_length=1)]
 
 
 def post_eod_clock(trade_date: date) -> datetime:
-    return datetime.combine(trade_date, time(18, 0), SHANGHAI)
+    """Declare a backtest assumption for unknown publication time, not measured arrival."""
+    return datetime.combine(trade_date, DEFAULT_POST_EOD_TIME, SHANGHAI)
 
 
 def post_eod_availability(trade_date: date) -> dict[str, datetime]:
@@ -137,10 +139,11 @@ class ContractDaySample(_Payload):
             clock = post_eod_clock(row.day)
             if self.observed_at is None or self.observed_at < clock:
                 raise ValueError("historical contract-day sample requires actual observation")
-            expected = {
-                name: clock if getattr(row, name) is not None else None
-                for name in row.active_fields()
-            }
-            if row.availability != expected:
-                raise ValueError("contract-day availability differs from the declared convention")
+            for name in row.active_fields():
+                value = row.availability[name]
+                if getattr(row, name) is not None and (value is None or value < clock):
+                    raise ValueError(
+                        f"contract-day {name} availability must be at or after {clock.isoformat()}; "
+                        f"got {value.isoformat() if value is not None else value}"
+                    )
         return self

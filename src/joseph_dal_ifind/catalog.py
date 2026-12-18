@@ -243,8 +243,12 @@ class CatalogSample(_Payload):
             if actual != expected:
                 raise ValueError("catalog rows differ from the exchange enumeration")
             if item.source == "cffex-history-daily-csv":
-                if complete[key] != post_eod_availability(key[0])["close"]:
-                    raise ValueError("historical catalog completeness lacks its declared clock")
+                clock = post_eod_availability(key[0])["close"]
+                if complete[key] < clock:
+                    raise ValueError(
+                        f"historical catalog completeness must be at or after {clock.isoformat()}; "
+                        f"got {complete[key].isoformat()}"
+                    )
             elif max(item.observed_at, item.source_modified_at) > complete[key]:
                 raise ValueError("catalog enumeration is later than its completeness evidence")
         for row in self.rows:

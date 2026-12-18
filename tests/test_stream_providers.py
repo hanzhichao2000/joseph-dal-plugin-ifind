@@ -118,9 +118,71 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
     )
     assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
-    assert row["known_at"] == "2026-12-04T18:00:00+08:00"
+    assert row["known_at"] == "2026-12-04T17:00:00+08:00"
     assert row["observed_at"] == "2026-12-13T00:00:00+00:00"
     assert known_at == datetime.fromisoformat(row["known_at"])
+
+
+@pytest.mark.parametrize("clock", ["17:00:00", "18:00:00"])
+def test_historical_day_accepts_declared_clocks_and_visibility(tmp_path, clock):
+    from joseph_dal_ifind.contract_day import ContractDaySample
+
+    raw = historical_day().model_dump(mode="json")
+    raw["rows"][0]["availability"] = dict.fromkeys(DAY_FIELDS, f"2026-12-04T{clock}+08:00")
+    sample = ContractDaySample.model_validate_json(json.dumps(raw))
+    publish_contract_day(sample, tmp_path)
+    _, result = select(
+        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+    )
+    _, known_at, row = next(
+        ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
+    )
+    assert row["availability"]["close"] == f"2026-12-04T{clock}+08:00"
+    for cutoff, visible in [
+        ("15:00:00", False),
+        ("17:00:00", clock == "17:00:00"),
+        ("21:00:00", True),
+    ]:
+        assert (known_at <= datetime.fromisoformat(f"2026-12-04T{cutoff}+08:00")) is visible
+
+
+def test_historical_day_rejects_early_clock_with_bound_and_value():
+    from joseph_dal_ifind.contract_day import ContractDaySample
+
+    raw = historical_day().model_dump(mode="json")
+    raw["rows"][0]["availability"]["close"] = "2026-12-04T16:59:00+08:00"
+    with pytest.raises(ValueError) as exc:
+        ContractDaySample.model_validate_json(json.dumps(raw))
+    assert "17:00:00" in str(exc.value)
+    assert "16:59:00" in str(exc.value)
+
+
+def test_provider_rejects_early_clock_without_sample_validator(tmp_path, monkeypatch):
+    from joseph_dal.verify import admit_receipt_file
+    from test_contract_day import _rewrite_revision
+
+    from joseph_dal_ifind.contract_day import ContractDaySample
+
+    sample = historical_day()
+    pins = publish_contract_day(sample, tmp_path)
+    raw = sample.model_dump(mode="json")
+    raw["rows"][0]["availability"]["close"] = "2026-12-04T16:59:00+08:00"
+    pins = _rewrite_revision(tmp_path, pins, raw)
+    revision = admit_receipt_file(tmp_path / "contract-day", "receipt.json", pins.contract_day)
+    validate = ContractDaySample.model_validate_json
+
+    def bypass_sample_convention(payload, **kwargs):
+        data = json.loads(payload)
+        convention = data.pop("availability_convention")
+        return validate(json.dumps(data), **kwargs).model_copy(
+            update={"availability_convention": convention}
+        )
+
+    monkeypatch.setattr(ContractDaySample, "model_validate_json", bypass_sample_convention)
+    with pytest.raises(ValueError) as exc:
+        list(ContractDayProvider.iter_events(revision, "contract-day"))
+    assert "17:00:00" in str(exc.value)
+    assert "16:59:00" in str(exc.value)
 
 
 @pytest.mark.parametrize("margin", ["legacy", "present", "missing"])
@@ -131,7 +193,7 @@ def test_contract_day_optional_margin_revision_replays(tmp_path, margin):
     if margin != "legacy":
         row["margin_rate"] = 0.12 if margin == "present" else None
         row["availability"]["margin_rate"] = (
-            "2026-12-04T18:00:00+08:00" if margin == "present" else None
+            "2026-12-04T17:00:00+08:00" if margin == "present" else None
         )
         if margin == "present":
             row["provenance"]["margin_rate"] = {
@@ -181,7 +243,7 @@ def test_contract_day_rejects_inconsistent_optional_margin(problem):
     value = historical_day().model_dump(mode="json")
     row = value["rows"][0]
     row["margin_rate"] = 0.12
-    row["availability"]["margin_rate"] = "2026-12-04T18:00:00+08:00"
+    row["availability"]["margin_rate"] = "2026-12-04T17:00:00+08:00"
     row["provenance"]["margin_rate"] = {
         "endpoint": "synthetic",
         "source_field": "margin_rate",
@@ -199,7 +261,7 @@ def test_contract_day_rejects_inconsistent_optional_margin(problem):
         else:
             row["availability"]["margin_rate"] = None
     elif problem == "wrong_clock":
-        row["availability"]["margin_rate"] = "2026-12-04T19:00:00+08:00"
+        row["availability"]["margin_rate"] = "2026-12-04T16:59:00+08:00"
     else:
         target = problem.removeprefix("extra_")
         row[target]["unknown"] = {
