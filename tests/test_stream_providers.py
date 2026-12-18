@@ -157,6 +157,34 @@ def test_historical_day_rejects_early_clock_with_bound_and_value():
     assert "16:59:00" in str(exc.value)
 
 
+def test_provider_rejects_early_clock_without_sample_validator(tmp_path, monkeypatch):
+    from joseph_dal.verify import admit_receipt_file
+    from test_contract_day import _rewrite_revision
+
+    from joseph_dal_ifind.contract_day import ContractDaySample
+
+    sample = historical_day()
+    pins = publish_contract_day(sample, tmp_path)
+    raw = sample.model_dump(mode="json")
+    raw["rows"][0]["availability"]["close"] = "2026-12-04T16:59:00+08:00"
+    pins = _rewrite_revision(tmp_path, pins, raw)
+    revision = admit_receipt_file(tmp_path / "contract-day", "receipt.json", pins.contract_day)
+    validate = ContractDaySample.model_validate_json
+
+    def bypass_sample_convention(payload, **kwargs):
+        data = json.loads(payload)
+        convention = data.pop("availability_convention")
+        return validate(json.dumps(data), **kwargs).model_copy(
+            update={"availability_convention": convention}
+        )
+
+    monkeypatch.setattr(ContractDaySample, "model_validate_json", bypass_sample_convention)
+    with pytest.raises(ValueError) as exc:
+        list(ContractDayProvider.iter_events(revision, "contract-day"))
+    assert "17:00:00" in str(exc.value)
+    assert "16:59:00" in str(exc.value)
+
+
 @pytest.mark.parametrize("margin", ["legacy", "present", "missing"])
 def test_contract_day_optional_margin_revision_replays(tmp_path, margin):
     value = historical_day().model_dump(mode="json")
