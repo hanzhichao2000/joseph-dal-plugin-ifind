@@ -65,17 +65,31 @@ availability. Automatic closed-week cache reuse is unsupported.
 
 For an authorized closed interval, call
 `joseph_dal_ifind.daily_quotes.fetch_daily(client, symbols, start, end)`
-with an existing `IfindClient`, physical CFFEX codes or SH/SZ spot index codes,
+with an existing `IfindClient`, physical CFFEX or SHFE codes or SH/SZ spot index codes,
 and inclusive dates. One `cmd_history_quotation` query requests distinct
 symbols with `Interval=D`, `CPS=1` and `Fill=Omit`. The caller sizes each
 batch within the client response limit and checks exact expected coverage.
-Omitted symbols, dates and rows with null fields remain gaps. Invalid responses
+Omitted symbols and dates remain gaps. For CFFEX and spot indices, rows with null
+fields remain gaps; SHFE rows with any null field are rejected. Invalid responses
 fail without retries.
 
 Each row contains symbol, ISO day, OHLC, volume, reported amount and
 `known_at=None`. Values retain provider units. Confirm units, price basis,
 listing evidence and publication times independently before using a historical
 snapshot. The helper neither publishes data nor changes file-only providers.
+
+`fetch_shfe_daily` is the strict physical SHFE adapter. The caller supplies the
+complete, independently established `expected_days` calendar inside the requested
+interval. Missing or unexpected dates, incomplete rows, duplicate dates and malformed
+values fail; `Fill=Omit` does not turn a missing day into a zero. Raw values retain
+unknown units by default. With `normalize=True`, the caller must explicitly supply a
+verified `UnitProfile` covering the same contract, whole requested range and all six
+fields, with nonempty evidence. The currently supported profile specifies price in
+CNY/tonne, volume in lots and amount in CNY 10,000; only then is a separate
+`normalized` amount in CNY calculated, preserving the original value. A profile is a
+caller assertion, not supplier certification. No evidence or calendar is inferred from
+code syntax, and the previously observed RB2505 sample does not establish units for
+other contracts or dates. This helper does not publish observations.
 
 ## Optional monthly archive reuse
 
