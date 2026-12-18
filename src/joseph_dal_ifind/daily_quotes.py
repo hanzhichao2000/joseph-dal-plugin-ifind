@@ -1,4 +1,7 @@
-"""Bounded iFinD daily quote requests for physical CFFEX contracts and spot indices."""
+"""Bounded iFinD daily quotes for physical CFFEX/SHFE contracts and spot indices.
+
+SHFE rows with null fields are rejected rather than treated as gaps.
+"""
 
 import math
 import re
@@ -103,8 +106,15 @@ def fetch_shfe_daily(
         row["units"] = dict(profile.units) if profile else None
         row["unit_evidence"] = profile.evidence if profile else None
         if profile:
+            amount = row["amount"] * 10000
+            try:
+                finite = math.isfinite(amount)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise IfindError("iFinD normalized amount is not finite")
             row["normalized"] = {
                 **{field: row[field] for field in FIELDS},
-                "amount": row["amount"] * 10000,
+                "amount": amount,
             }
     return rows

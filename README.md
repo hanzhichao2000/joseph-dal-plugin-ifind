@@ -65,11 +65,12 @@ availability. Automatic closed-week cache reuse is unsupported.
 
 For an authorized closed interval, call
 `joseph_dal_ifind.daily_quotes.fetch_daily(client, symbols, start, end)`
-with an existing `IfindClient`, physical CFFEX codes or SH/SZ spot index codes,
+with an existing `IfindClient`, physical CFFEX or SHFE codes or SH/SZ spot index codes,
 and inclusive dates. One `cmd_history_quotation` query requests distinct
 symbols with `Interval=D`, `CPS=1` and `Fill=Omit`. The caller sizes each
 batch within the client response limit and checks exact expected coverage.
-Omitted symbols, dates and rows with null fields remain gaps. Invalid responses
+Omitted symbols and dates remain gaps. For CFFEX and spot indices, rows with null
+fields remain gaps; SHFE rows with any null field are rejected. Invalid responses
 fail without retries.
 
 Each row contains symbol, ISO day, OHLC, volume, reported amount and

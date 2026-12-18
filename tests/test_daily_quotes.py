@@ -264,3 +264,56 @@ def test_shfe_generic_helper_does_not_silently_drop_missing_rows():
     client._query.return_value = {"tables": [data]}
     with pytest.raises(IfindError):
         fetch_daily(client, ("RB2505.SHF",), START, END)
+
+
+@pytest.mark.parametrize("amount,overflow", [(1e308, True), (1e304, False)])
+def test_shfe_normalized_amount_must_remain_finite(amount, overflow):
+    from joseph_dal_ifind.daily_quotes import UnitProfile, fetch_shfe_daily
+
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    units = dict.fromkeys(("open", "high", "low", "close"), "CNY/tonne")
+    units.update(volume="lot", amount="CNY_10000")
+    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
+    data = sample("RB2505.SHF")
+    data["time"] = [d.isoformat() for d in days]
+    data["table"]["amount"][0] = amount
+    client = Mock(spec=IfindClient)
+    client._query.return_value = {"tables": [data]}
+    if overflow:
+        with pytest.raises(IfindError, match="normalized amount"):
+            fetch_shfe_daily(
+                client,
+                "RB2505.SHF",
+                *days,
+                expected_days=days,
+                normalize=True,
+                unit_profile=profile,
+            )
+    else:
+        rows = fetch_shfe_daily(
+            client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+        )
+        assert rows[0]["normalized"]["amount"] == amount * 10000
+
+
+def test_shfe_profile_snapshot_survives_mutation_during_query():
+    from joseph_dal_ifind.daily_quotes import UnitProfile, fetch_shfe_daily
+
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    units = dict.fromkeys(("open", "high", "low", "close"), "CNY/tonne")
+    units.update(volume="lot", amount="CNY_10000")
+    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
+    data = sample("RB2505.SHF")
+    data["time"] = [d.isoformat() for d in days]
+    client = Mock(spec=IfindClient)
+
+    def query(*args, **kwargs):
+        units["amount"] = "CNY"
+        return {"tables": [data]}
+
+    client._query.side_effect = query
+    rows = fetch_shfe_daily(
+        client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+    )
+    assert rows[0]["units"]["amount"] == "CNY_10000"
+    assert rows[0]["normalized"]["amount"] == rows[0]["amount"] * 10000

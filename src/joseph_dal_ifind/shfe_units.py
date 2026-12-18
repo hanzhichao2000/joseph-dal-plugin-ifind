@@ -25,6 +25,16 @@ def validate_profile(profile, contract, start, end):
         "volume": "lot",
         "amount": "CNY_10000",
     }
+    if not isinstance(profile, UnitProfile) or not isinstance(profile.units, dict):
+        raise UnitEvidenceRequired("matching verified unit evidence is required")
+    profile = UnitProfile(
+        profile.contract,
+        profile.start,
+        profile.end,
+        dict(profile.units),
+        profile.evidence,
+        profile.verified,
+    )
     if not (
         isinstance(profile, UnitProfile)
         and profile.verified is True
