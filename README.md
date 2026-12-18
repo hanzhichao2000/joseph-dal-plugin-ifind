@@ -77,6 +77,19 @@ Each row contains symbol, ISO day, OHLC, volume, reported amount and
 listing evidence and publication times independently before using a historical
 snapshot. The helper neither publishes data nor changes file-only providers.
 
+`fetch_shfe_daily` is the strict physical SHFE adapter. The caller supplies the
+complete, independently established `expected_days` calendar inside the requested
+interval. Missing or unexpected dates, incomplete rows, duplicate dates and malformed
+values fail; `Fill=Omit` does not turn a missing day into a zero. Raw values retain
+unknown units by default. With `normalize=True`, the caller must explicitly supply a
+verified `UnitProfile` covering the same contract, whole requested range and all six
+fields, with nonempty evidence. The currently supported profile specifies price in
+CNY/tonne, volume in lots and amount in CNY 10,000; only then is a separate
+`normalized` amount in CNY calculated, preserving the original value. A profile is a
+caller assertion, not supplier certification. No evidence or calendar is inferred from
+code syntax, and the previously observed RB2505 sample does not establish units for
+other contracts or dates. This helper does not publish observations.
+
 ## Optional monthly archive reuse
 
 For a sequential historical batch, construct one `IfindClient` with

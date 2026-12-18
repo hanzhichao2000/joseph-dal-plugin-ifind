@@ -57,6 +57,47 @@ def test_range_batch_native_amount_unknown_clock():
     }
 
 
+def test_shfe_physical_raw_values_and_sample_evidence():
+    from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
+
+    client = Mock(spec=IfindClient)
+    data = sample("RB2505.SHF")
+    data["time"] = ["2025-04-14", "2025-04-15"]
+    client._query.return_value = {"tables": [data]}
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    rows = fetch_shfe_daily(client, "RB2505.SHF", days[0], days[-1], expected_days=days)
+    assert rows[0]["amount"] == 120123456
+    assert rows[0]["units"] is None
+    assert rows[0]["unit_evidence"] is None
+    assert "normalized" not in rows[0]
+
+
+def test_shfe_missing_expected_day_is_error():
+    from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
+
+    client = Mock(spec=IfindClient)
+    data = sample("RB2505.SHF")
+    data["time"] = ["2025-04-14", "2025-04-16"]
+    client._query.return_value = {"tables": [data]}
+    days = tuple(date(2025, 4, d) for d in (14, 15, 16))
+    with pytest.raises(IfindError, match="missing"):
+        fetch_shfe_daily(client, "RB2505.SHF", days[0], days[-1], expected_days=days)
+
+
+def test_shfe_normalization_requires_explicit_matching_profile():
+    from joseph_dal_ifind.daily_quotes import UnitEvidenceRequired, fetch_shfe_daily
+
+    client = Mock(spec=IfindClient)
+    data = sample("RB2505.SHF")
+    data["time"] = ["2025-04-14", "2025-04-15"]
+    client._query.return_value = {"tables": [data]}
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    with pytest.raises(UnitEvidenceRequired):
+        fetch_shfe_daily(
+            client, "RB2505.SHF", days[0], days[-1], expected_days=days, normalize=True
+        )
+
+
 def test_missing_symbol_day_and_turnover_stay_missing():
     client = Mock(spec=IfindClient)
     part = sample(FUTURE)
@@ -107,3 +148,119 @@ def test_reject_bad_request_before_call(codes, start, end):
     with pytest.raises(ValueError):
         fetch_daily(client, codes, start, end)
     client._query.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["contract", "range", "units", "unverified", "evidence"])
+def test_shfe_profile_must_match(change):
+    from joseph_dal_ifind.daily_quotes import UnitEvidenceRequired, UnitProfile, fetch_shfe_daily
+
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    units = {
+        "open": "CNY/tonne",
+        "high": "CNY/tonne",
+        "low": "CNY/tonne",
+        "close": "CNY/tonne",
+        "volume": "lot",
+        "amount": "CNY_10000",
+    }
+    options = {
+        "contract": "RB2505.SHF",
+        "start": days[0],
+        "end": days[1],
+        "units": units,
+        "evidence": "synthetic evidence",
+        "verified": True,
+    }
+    if change == "contract":
+        options["contract"] = "AL2505.SHF"
+    if change == "range":
+        options["end"] = days[0]
+    if change == "units":
+        options["units"] = {**units, "amount": "CNY"}
+    if change == "unverified":
+        options["verified"] = False
+    if change == "evidence":
+        options["evidence"] = ""
+    client = Mock(spec=IfindClient)
+    with pytest.raises(UnitEvidenceRequired):
+        fetch_shfe_daily(
+            client,
+            "RB2505.SHF",
+            *days,
+            expected_days=days,
+            normalize=True,
+            unit_profile=UnitProfile(**options),
+        )
+    client._query.assert_not_called()
+
+
+def test_shfe_explicit_profile_normalizes_without_overwriting_raw():
+    from joseph_dal_ifind.daily_quotes import UnitProfile, fetch_shfe_daily
+
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    units = {
+        "open": "CNY/tonne",
+        "high": "CNY/tonne",
+        "low": "CNY/tonne",
+        "close": "CNY/tonne",
+        "volume": "lot",
+        "amount": "CNY_10000",
+    }
+    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
+    client = Mock(spec=IfindClient)
+    data = sample("RB2505.SHF")
+    data["time"] = [d.isoformat() for d in days]
+    client._query.return_value = {"tables": [data]}
+    row = fetch_shfe_daily(
+        client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+    )[0]
+    assert row["amount"] == 120123456
+    assert row["normalized"]["amount"] == 1201234560000
+    assert row["unit_evidence"] == "synthetic evidence"
+
+
+@pytest.mark.parametrize(
+    "mutation", ["wrong_contract", "duplicate", "nan", "inf", "null", "bad_ohlc"]
+)
+def test_shfe_invalid_response_fails(mutation):
+    from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
+
+    days = (date(2025, 4, 14), date(2025, 4, 15))
+    data = sample("RB2505.SHF")
+    data["time"] = [d.isoformat() for d in days]
+    if mutation == "wrong_contract":
+        data["thscode"] = "AL2505.SHF"
+    if mutation == "duplicate":
+        data["time"][1] = data["time"][0]
+    if mutation == "nan":
+        data["table"]["volume"][0] = float("nan")
+    if mutation == "inf":
+        data["table"]["amount"][0] = float("inf")
+    if mutation == "null":
+        data["table"]["amount"][0] = None
+    if mutation == "bad_ohlc":
+        data["table"]["high"][0] = 1
+    client = Mock(spec=IfindClient)
+    client._query.return_value = {"tables": [data]}
+    with pytest.raises(IfindError):
+        fetch_shfe_daily(client, "RB2505.SHF", *days, expected_days=days)
+
+
+@pytest.mark.parametrize("code", ["RB2500.SHF", "RB2513.SHF", "rb2505.SHF", "RB2505.DCE", "RB.SHF"])
+def test_shfe_invalid_contract_before_query(code):
+    from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
+
+    day = date(2025, 4, 14)
+    client = Mock(spec=IfindClient)
+    with pytest.raises(ValueError):
+        fetch_shfe_daily(client, code, day, day, expected_days=(day,))
+    client._query.assert_not_called()
+
+
+def test_shfe_generic_helper_does_not_silently_drop_missing_rows():
+    client = Mock(spec=IfindClient)
+    data = sample("RB2505.SHF")
+    data["table"]["amount"][0] = None
+    client._query.return_value = {"tables": [data]}
+    with pytest.raises(IfindError):
+        fetch_daily(client, ("RB2505.SHF",), START, END)
