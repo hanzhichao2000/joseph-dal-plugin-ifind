@@ -204,6 +204,7 @@ class IfindFuturesReplayProvider:
     on_gap = "reject"
     transports = ("file",)
     published_only = True
+    requires_expected_record = True
     replay_policy = "never_replay_dispatched"
     capabilities = (
         CapabilityDeclaration(

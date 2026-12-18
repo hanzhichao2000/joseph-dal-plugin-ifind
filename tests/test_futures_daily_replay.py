@@ -1,11 +1,18 @@
 import subprocess
 import sys
+import types
 from datetime import UTC, date, datetime
 
 import pytest
+from joseph_dal import discover_batch_providers, select_preflight
+from joseph_dal.coverage import CoverageCell
 from joseph_dal.exceptions import RevisionVerificationError
 
-from joseph_dal_ifind.futures_daily_replay import publish_replay, read_replay
+from joseph_dal_ifind.futures_daily_replay import (
+    IfindFuturesReplayProvider,
+    publish_replay,
+    read_replay,
+)
 
 
 @pytest.fixture
@@ -193,3 +200,37 @@ def test_invalid_inputs_rejected(tmp_path, sample, defect):
         del sample["rows"][0]["amount"]
     with pytest.raises(ValueError):
         publish_replay(tmp_path / "revision", **sample)
+
+
+def _batch_select(tmp_path, root, expected_record):
+    plugin = types.ModuleType("ifind_replay_batch_plugin")
+    plugin.DAL_PROVIDERS = {"ifind_futures_replay": IfindFuturesReplayProvider}
+    return select_preflight(
+        [CoverageCell("futures_bars", date(2025, 4, 11), "SHFE.rb2505")],
+        ["ifind_futures_replay"],
+        discover_batch_providers([plugin]),
+        work_dir=tmp_path,
+        revisions=(root,),
+        expected_record=expected_record,
+    )
+
+
+def test_batch_admission_rejects_missing_expected_record(tmp_path, sample):
+    publish_replay(tmp_path / "revision", **sample)
+    with pytest.raises(ValueError, match="expected record"):
+        _batch_select(tmp_path / "work", tmp_path / "revision", None)
+
+
+def test_batch_admission_rejects_wrong_expected_record(tmp_path, sample):
+    publish_replay(tmp_path / "revision", **sample)
+    sample["rows"][0]["close"] = 3049
+    other = publish_replay(tmp_path / "other", **sample)
+    with pytest.raises(RevisionVerificationError):
+        _batch_select(tmp_path / "work", tmp_path / "revision", other)
+
+
+def test_batch_admission_accepts_matching_expected_record(tmp_path, sample):
+    pin = publish_replay(tmp_path / "revision", **sample)
+    provider_id, result = _batch_select(tmp_path / "work", tmp_path / "revision", pin)
+    assert provider_id == "ifind_futures_replay"
+    assert not result.gaps and len(result.revisions) == 1
