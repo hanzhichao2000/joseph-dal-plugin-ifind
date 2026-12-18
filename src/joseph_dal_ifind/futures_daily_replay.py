@@ -9,6 +9,8 @@ from datetime import UTC, date, datetime, time
 import pyarrow as pa
 import pyarrow.parquet as pq
 from joseph_api import Bar, RevisionFile, RevisionRecord, RevisionWindow
+from joseph_api.enums import Exchange
+from joseph_api.symbol_utils import format_internal_symbol
 from joseph_dal import CapabilityDeclaration, Window, locate, publish_revision
 from joseph_dal.coverage import Coverage, CoverageCell
 from joseph_dal.verify import admit_receipt_file
@@ -129,7 +131,7 @@ def _events(revision):
         raise ValueError("incompatible revision")
     metadata = json.loads(revision.read_bytes("metadata.json"))
     with revision.open_verified("bars.parquet") as stream:
-        table = pq.read_table(stream)
+        table = pq.ParquetFile(stream).read(use_threads=False)
     contract = metadata["contract"]
     days = [date.fromisoformat(d) for d in metadata["calendar"]]
     raw = table.to_pylist()
@@ -161,10 +163,12 @@ def _events(revision):
         hashlib.sha256(_json(row)).hexdigest() for row in source_rows
     ] or any(any(a[f] != b[f] for f in FIELDS) for a, b in zip(rows, source_rows, strict=True)):
         raise ValueError("row hash mismatch")
+    exchange_code = contract.removesuffix(".SHF")
+    if any(item["exchange"] != "SHFE" or item["exchange_code"] != exchange_code for item in raw):
+        raise ValueError("contract mismatch")
+    symbol = format_internal_symbol(Exchange.SHFE, exchange_code.lower())
+    events = []
     for day, item in zip(days, raw, strict=True):
-        if item["exchange"] != "SHFE" or item["exchange_code"] != contract[:-4]:
-            raise ValueError("contract mismatch")
-        symbol = "SHFE." + contract[:-4]
         start = datetime.combine(day, time(1), UTC)
         end = datetime.combine(day, time(7), UTC)
         bar = Bar(
@@ -180,11 +184,15 @@ def _events(revision):
                 "fetched_at": metadata["fetched_at"],
             },
         )
-        yield CoverageCell(CAPABILITY, day, symbol), end, bar
+        events.append((CoverageCell(CAPABILITY, day, symbol), end, bar))
+    yield from events
 
 
 def read_replay(root, *, expected_record):
-    yield from _events(admit_receipt_file(root, "receipt.json", expected_record))
+    if not isinstance(expected_record, RevisionRecord):
+        raise TypeError("expected_record must be a RevisionRecord")
+    pin = RevisionRecord.model_validate(expected_record.model_dump())
+    return _events(admit_receipt_file(root, "receipt.json", pin))
 
 
 class IfindFuturesReplayProvider:

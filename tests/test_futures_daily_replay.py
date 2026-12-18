@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from datetime import UTC, date, datetime
 
 import pytest
@@ -40,12 +42,133 @@ def test_replay_retains_values_and_assumed_clock(tmp_path, sample):
     events = list(read_replay(tmp_path / "revision", expected_record=pin))
     assert len(events) == 1
     cell, stamp, bar = events[0]
-    assert cell.symbol == "SHFE.RB2505"
+    assert cell.symbol == "SHFE.rb2505"
+    from joseph_api.symbol_utils import parse_internal_symbol
+
+    exchange, code = parse_internal_symbol(bar.symbol)
+    assert exchange.value == "SHFE"
+    assert f"{code.upper()}.SHF" == sample["contract"]
     assert stamp == bar.end == datetime(2025, 4, 11, 7, tzinfo=UTC)
     assert (bar.open, bar.high, bar.low, bar.close, bar.volume) == (3069, 3069, 3023, 3050, 278852)
     assert bar.extra["amount"] == 848839.555
     assert bar.extra["pit_mode"] == "not_applicable"
     assert bar.extra["known_at"] == stamp.isoformat()
+
+
+@pytest.mark.parametrize("pin", [None, {}, "invalid"])
+def test_reader_rejects_invalid_pin_at_entry(tmp_path, sample, pin):
+    publish_replay(tmp_path / "revision", **sample)
+    with pytest.raises((TypeError, ValueError)):
+        read_replay(tmp_path / "revision", expected_record=pin)
+
+
+def test_bad_late_contract_never_yields(sample):
+    import json
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from joseph_dal_ifind.futures_daily_replay import _events
+
+    class Revision:
+        record = type(
+            "Record",
+            (),
+            {
+                "capability_id": "futures_bars",
+                "source": "ifind",
+                "schema_version": "ifind-shfe-daily-replay-1",
+            },
+        )()
+
+        def read_bytes(self, name):
+            return json.dumps(self.metadata).encode()
+
+        def open_verified(self, name):
+            from contextlib import nullcontext
+
+            return nullcontext(pa.BufferReader(self.parquet))
+
+    import hashlib
+
+    from joseph_api import RevisionWindow
+
+    from joseph_dal_ifind.futures_daily_replay import _json
+
+    row = sample["rows"][0]
+    second = {**row, "date": "2025-04-14"}
+    rows = [row, second]
+    rev = Revision()
+    rev.record.window = RevisionWindow(start=date(2025, 4, 11), end=date(2025, 4, 14))
+    rev.metadata = {
+        "contract": sample["contract"],
+        "calendar": [r["date"] for r in rows],
+        "fetched_at": sample["fetched_at"].isoformat(),
+        "unit_profile": sample["unit_profile"],
+        "provenance": sample["provenance"],
+        "pit": {"mode": "not_applicable"},
+        "source_rows": rows,
+        "row_sha256": [hashlib.sha256(_json(r)).hexdigest() for r in rows],
+    }
+    records = [
+        {
+            "trade_date": date.fromisoformat(r["date"]),
+            "exchange": "SHFE",
+            "exchange_code": code,
+            **{k: v for k, v in r.items() if k != "date"},
+        }
+        for r, code in zip(rows, ["RB2505", "AL2505"], strict=True)
+    ]
+    sink = pa.BufferOutputStream()
+    pq.write_table(pa.Table.from_pylist(records), sink)
+    rev.parquet = sink.getvalue()
+    events = _events(rev)
+    with pytest.raises(ValueError):
+        next(events)
+
+
+def test_publisher_process_exits(tmp_path, sample):
+    import json
+
+    serializable = {
+        **sample,
+        "expected_days": [d.isoformat() for d in sample["expected_days"]],
+        "fetched_at": sample["fetched_at"].isoformat(),
+    }
+    source = tmp_path / "sample.json"
+    source.write_text(json.dumps(serializable))
+    script = (
+        "import json, pathlib, sys; from datetime import date, datetime; "
+        "from joseph_dal_ifind.futures_daily_replay import publish_replay; "
+        "s=json.loads(pathlib.Path(sys.argv[1]).read_text()); "
+        "s['expected_days']=[date.fromisoformat(d) for d in s['expected_days']]; "
+        "s['fetched_at']=datetime.fromisoformat(s['fetched_at']); "
+        "publish_replay(sys.argv[2], **s); print('published', flush=True)"
+    )
+    for i in range(8):
+        subprocess.run(
+            [sys.executable, "-c", script, str(source), str(tmp_path / str(i))],
+            check=True,
+            timeout=3,
+        )
+
+
+def test_reader_process_exits(tmp_path, sample):
+    root = tmp_path / "revision"
+    pin = publish_replay(root, **sample)
+    pin_path = tmp_path / "pin.json"
+    pin_path.write_text(pin.model_dump_json())
+    script = (
+        "import pathlib, sys; "
+        "from joseph_api import RevisionRecord; "
+        "from joseph_dal_ifind.futures_daily_replay import read_replay; "
+        "pin = RevisionRecord.model_validate_json(pathlib.Path(sys.argv[2]).read_text()); "
+        "assert len(list(read_replay(sys.argv[1], expected_record=pin))) == 1"
+    )
+    for _ in range(8):
+        subprocess.run(
+            [sys.executable, "-c", script, str(root), str(pin_path)], check=True, timeout=3
+        )
 
 
 def test_deterministic_and_wrong_pin(tmp_path, sample):
