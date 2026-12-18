@@ -1,5 +1,13 @@
 # joseph-dal-ifind
 
+## Declared availability clocks
+
+For daily post-EOD data with unknown source publication time, 17:00
+Asia/Shanghai is a declared backtest assumption, not a measured arrival time.
+Explicit later clocks, including existing 18:00 revisions, are preserved. The
+fee convention remains 09:00 and bar availability remains at bar end. Label
+outputs using this assumption: `database post-EOD convention; not historical real-time arrival proof.`
+
 ## Dated index constituents
 
 The bounded `publish-index-constituents` command queries one index and trading date

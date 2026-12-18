@@ -83,6 +83,8 @@ def test_observation_receipt_roundtrip_and_zero(tmp_path):
     assert clock == CLOCK
     assert row["volume"]["value"] == 0
     assert row["open_interest"]["value"] == 0
+    assert row["volume"]["known_at"] == CLOCK
+    assert row["open_interest"]["known_at"] == CLOCK
 
 
 def test_unknown_clock_fails_closed(tmp_path):

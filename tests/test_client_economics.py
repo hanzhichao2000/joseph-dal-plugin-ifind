@@ -314,10 +314,32 @@ def test_historical_catalog_uses_post_eod_and_archive_evidence(monkeypatch):
     )
 
     assert [row.symbol for row in sample.rows] == ["IF2208.CFE", "IF2209.CFE"]
-    assert all(row.known_at.isoformat() == "2022-07-20T18:00:00+08:00" for row in sample.rows)
-    assert sample.completeness[0].known_at.isoformat() == "2022-07-20T18:00:00+08:00"
+    assert all(row.known_at.isoformat() == "2022-07-20T17:00:00+08:00" for row in sample.rows)
+    assert sample.completeness[0].known_at.isoformat() == "2022-07-20T17:00:00+08:00"
     assert sample.enumerations[0].archive_sha256 == "a" * 64
     assert sample.enumerations[0].observed_at > sample.completeness[0].known_at
+
+
+@pytest.mark.parametrize("hour,minute,valid", [(17, 0, True), (18, 0, True), (16, 59, False)])
+def test_historical_catalog_completeness_lower_bound(monkeypatch, hour, minute, valid):
+    from joseph_dal_ifind.catalog import CatalogSample
+
+    monkeypatch.setattr(
+        client.IfindClient, "_fetch_history_enumeration", lambda *args: historical_enumeration()
+    )
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: historical_catalog_response())
+    sample = client.IfindClient("unused", trusted_cffex_http=True).fetch_catalog(
+        HISTORY_DAY, "CFFEX.IF", historical_database=True
+    )
+    clock = datetime.fromisoformat(f"2022-07-20T{hour:02}:{minute:02}:00+08:00")
+    complete = sample.completeness[0].model_copy(update={"known_at": clock})
+    raw = {"rows": sample.rows, "completeness": (complete,), "enumerations": sample.enumerations}
+    if valid:
+        assert CatalogSample.model_validate(raw).completeness[0].known_at == clock
+    else:
+        with pytest.raises(ValueError) as exc:
+            CatalogSample.model_validate(raw)
+        assert "17:00:00" in str(exc.value) and "16:59:00" in str(exc.value)
 
 
 def test_historical_archive_transport_reads_daily_csv(monkeypatch):

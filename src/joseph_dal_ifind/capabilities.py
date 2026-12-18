@@ -307,12 +307,13 @@ class ContractDayProvider(_FileProvider):
             if sample.availability_convention != "database-post-eod-not-real-time-arrival":
                 raise ValueError("unsupported contract-day availability convention")
             clock = post_eod_clock(row.day)
-            expected_availability = {
-                name: clock if getattr(row, name) is not None else None
-                for name in row.active_fields()
-            }
-            if row.availability != expected_availability:
-                raise ValueError("contract-day availability differs from its convention")
+            for name in row.active_fields():
+                value = row.availability[name]
+                if getattr(row, name) is not None and (value is None or value < clock):
+                    raise ValueError(
+                        f"contract-day {name} availability must be at or after {clock.isoformat()}; "
+                        f"got {value.isoformat() if value is not None else value}"
+                    )
         clocks = [value for value in row.availability.values() if value is not None]
         if not clocks:
             raise ValueError("contract-day visibility is unavailable")
