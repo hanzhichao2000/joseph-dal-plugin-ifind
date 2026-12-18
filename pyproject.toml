@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@10596353c07b4ec1813d3d3f4fb40db817553645",
     "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@f4ab0026185aebe1fdcec99afed4d8ccecf44eec",
+    "pyarrow>=19",
     "pydantic>=2",
 ]
 
@@ -33,6 +34,7 @@ ifind_stock_bars = "joseph_dal_ifind.stock_bars:StockBarsProvider"
 ifind_index_constituents_live = "joseph_dal_ifind.index_constituents_live:LiveIndexConstituentsProvider"
 ifind_index_constituents = "joseph_dal_ifind.index_constituents:IndexConstituentsProvider"
 ifind_index_daily_bars = "joseph_dal_ifind.index_daily_bars:IndexDailyBarsProvider"
+ifind_futures_replay = "joseph_dal_ifind.futures_daily_replay:IfindFuturesReplayProvider"
 ifind_index_bars = "joseph_dal_ifind.capabilities:IndexBarProvider"
 ifind_contract_day = "joseph_dal_ifind.capabilities:ContractDayProvider"
 ifind_execution_costs = "joseph_dal_ifind.capabilities:ExecutionCostProvider"

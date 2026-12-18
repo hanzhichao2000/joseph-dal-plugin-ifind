@@ -91,6 +91,22 @@ caller assertion, not supplier certification. No evidence or calendar is inferre
 code syntax, and the previously observed RB2505 sample does not establish units for
 other contracts or dates. This helper does not publish observations.
 
+## Offline SHFE daily replay
+
+`joseph_dal_ifind.futures_daily_replay.publish_replay` publishes a private,
+content-pinned `ifind` futures-bars revision with Parquet bars and metadata.
+Supply an independent expected trading calendar, the six raw fields, a matching
+unit profile, request and source SHA-256 hashes, and the actual UTC capture time.
+The retained record is the independent pin for `read_replay`. The provider is
+`ifind_futures_replay`. Missing rows and fields are errors; the source unit for
+amount is CNY 10,000 and the stored value is not normalized.
+
+The synthetic 09:00–15:00 Shanghai replay clock ends at 15:00 and assigns
+`known_at` to that end solely for experiments. `pit.mode=not_applicable` means
+this is **not** evidence that the historical data was available at that time;
+`fetched_at` is retained separately. The clock is not an exchange session
+schedule and must not be used as evidence of tradable opening observations.
+
 ## Optional monthly archive reuse
 
 For a sequential historical batch, construct one `IfindClient` with
