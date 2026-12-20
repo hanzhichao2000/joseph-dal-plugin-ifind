@@ -117,6 +117,15 @@ catalog request still validates the requested daily CSV and product, and
 retains the original ZIP observation time. This option does not cache iFinD
 metadata requests. It defaults to off and writes nothing to disk.
 
+For retrospective research, CFFEX may have repacked monthly archives after
+the trading month. The archive URL identifies the month and the exact CSV
+member name identifies the trading day. The catalog retains the member's
+modification time and observation time. A member must be dated on or after
+its trading day and cannot postdate observation. Both historical daily
+headers (with or without the implied volatility column) require matching
+row widths for the requested product. The modeled post-close time cannot
+establish when a historical file was actually available.
+
 ## Explicit live constituent gaps
 
 `ifind_index_constituents_live` is an opt-in DAL batch provider for a single

@@ -283,6 +283,34 @@ def test_cffex_response_metadata_is_read_from_transport(monkeypatch):
     assert result.content_length == len(body)
 
 
+def test_repacked_historical_member_keeps_its_timestamp_and_trade_day():
+    raw = historical_enumeration().model_dump()
+    raw["source_modified_at"] = datetime(2022, 9, 1, tzinfo=UTC)
+    raw["observed_at"] = datetime(2022, 9, 2, tzinfo=UTC)
+    item = CatalogEnumeration.model_validate(raw)
+    assert item.source_modified_at == raw["source_modified_at"]
+    assert item.observed_at == raw["observed_at"]
+    assert item.day == HISTORY_DAY
+    assert item.contracts == ("IF2208.CFE", "IF2209.CFE")
+    for change in (
+        {"source_modified_at": datetime(2022, 7, 19, tzinfo=UTC)},
+        {"observed_at": datetime(2022, 8, 31, tzinfo=UTC)},
+        {"archive_url": raw["archive_url"].replace("202207", "202209")},
+        {"csv_name": "20220719_1.csv"},
+    ):
+        with pytest.raises(ValueError):
+            CatalogEnumeration.model_validate(raw | change)
+
+
+def test_historical_volatility_column_requires_exact_header_and_row_width():
+    header_only = historical_document().replace("Delta", "隐含波动率(%),Delta")
+    wide = header_only.replace(",--", ",--,--")
+    assert historical_enumeration(wide).contracts == ("IF2208.CFE", "IF2209.CFE")
+    for invalid in (header_only, wide.replace("隐含波动率(%)", "unknown")):
+        with pytest.raises(ValueError, match="historical"):
+            historical_enumeration(invalid)
+
+
 def test_historical_t_product_allows_other_t_prefixes():
     document = (
         historical_document()

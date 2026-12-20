@@ -32,6 +32,7 @@ _QUOTE_HEADER = (
     "bprice,bamount,sprice,samount,volume,position"
 )
 _HISTORY_HEADER = "合约代码,今开盘,最高价,最低价,成交量,成交金额,持仓量,持仓变化,今收盘,今结算,前结算,涨跌1,涨跌2,Delta"
+_HISTORY_HEADERS = {_HISTORY_HEADER, _HISTORY_HEADER.removesuffix("Delta") + "隐含波动率(%),Delta"}
 _ACQUISITION_KEY = secrets.token_bytes(32)
 
 
@@ -56,10 +57,10 @@ class CatalogEnumeration(_Payload):
         source_day = self.source_modified_at.astimezone(SHANGHAI).date()
         if self.source == "cffex-exchange-quote" and source_day != self.day:
             raise ValueError("exchange enumeration does not carry the requested date")
-        if self.source == "cffex-history-daily-csv" and (
-            source_day < self.day or source_day.strftime("%Y%m") != self.day.strftime("%Y%m")
-        ):
-            raise ValueError("historical archive does not cover the requested month")
+        # Repacked ZIP members can be newer than their trading month. The archive
+        # URL and exact CSV name below identify the month and day.
+        if self.source == "cffex-history-daily-csv" and source_day < self.day:
+            raise ValueError("historical archive member predates the requested day")
         if self.observed_at < self.source_modified_at:
             raise ValueError("exchange enumeration observation precedes its source clock")
         if len(self.document.encode(self.document_encoding)) != self.content_length:
@@ -87,9 +88,10 @@ class CatalogEnumeration(_Payload):
                 or self.archive_sha256 is None
                 or self.csv_name != f"{self.day:%Y%m%d}_1.csv"
                 or not lines
-                or lines[0] != _HISTORY_HEADER
+                or lines[0] not in _HISTORY_HEADERS
             ):
                 raise ValueError("invalid CFFEX historical daily document")
+        width = len(lines[0].split(","))
         product = self.product.removeprefix("CFFEX.")
         for line in lines[1:]:
             values = line.split(",")
@@ -124,7 +126,7 @@ class CatalogEnumeration(_Payload):
                     ):
                         continue
                     raise ValueError("invalid CFFEX historical row")
-                if len(values) != 14:
+                if len(values) != width:
                     raise ValueError("invalid CFFEX historical row width")
                 continue
             if len(values) != 12 or not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
