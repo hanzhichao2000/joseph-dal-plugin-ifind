@@ -29,13 +29,13 @@ from .catalog import (
     _acquisition_payload,
 )
 from .contract_day import (
-    DAY_FIELDS,
     SHANGHAI,
     ContractDayRow,
     ContractDaySample,
     FieldSource,
     contract_product,
     post_eod_availability,
+    post_eod_clock,
     preopen_availability,
     validate_closed_trade_date,
 )
@@ -48,6 +48,8 @@ MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 FIELDS = ("open", "high", "low", "close", "volume")
 DAILY_ENDPOINT = "cmd_history_quotation"
 BASIC_ENDPOINT = "basic_data_service"
+MARGIN_AMOUNT = "ths_trade_deposit_future"
+MARGIN_PERCENT = "ths_contract_short_deposit_future"
 # Key, date argument template, and retained unit from the verified iFinD field mapping.
 BASIC_DAY_FIELDS = {
     "open_interest": ("ths_open_interest_future", ("TD",), "ifind-native"),
@@ -215,7 +217,10 @@ class IfindClient:
         contracts: tuple[str, ...],
         *,
         historical_database: bool = False,
+        include_margin: bool = False,
     ) -> tuple[ContractDaySample, ...]:
+        if type(include_margin) is not bool:
+            raise TypeError("include_margin must be a boolean")
         codes = tuple(sorted(set(contracts)))
         validate_closed_trade_date(trade_date)
         day = trade_date.isoformat()
@@ -239,6 +244,10 @@ class IfindClient:
                         "indiparams": [day if arg == "TD" else arg for arg in args],
                     }
                     for field, args, _ in BASIC_DAY_FIELDS.values()
+                ]
+                + [
+                    {"indicator": field, "indiparams": [day]}
+                    for field in ((MARGIN_AMOUNT, MARGIN_PERCENT) if include_margin else ())
                 ],
             },
         )
@@ -258,6 +267,7 @@ class IfindClient:
                         daily_values,
                         basic_tables[code],
                         historical_database,
+                        include_margin=include_margin,
                     )
                 )
             return tuple(samples)
@@ -272,6 +282,8 @@ class IfindClient:
         daily_values: dict[str, object],
         table: dict,
         historical_database: bool,
+        *,
+        include_margin: bool = False,
     ) -> ContractDaySample:
         try:
             values = dict(daily_values)
@@ -291,22 +303,29 @@ class IfindClient:
                         endpoint=BASIC_ENDPOINT, source_field=field, unit=unit
                     )
                 values[name] = value
+            if include_margin:
+                amount = _native_number(table, MARGIN_AMOUNT)
+                rate = _native_number(table, MARGIN_PERCENT) / 100
+                settle = _native_number(table, BASIC_DAY_FIELDS["settle"][0])
+                multiplier = _native_number(table, BASIC_DAY_FIELDS["multiplier"][0])
+                if min(amount, rate, settle, multiplier) <= 0 or not math.isclose(
+                    amount, settle * multiplier * rate, rel_tol=1e-9
+                ):
+                    raise ValueError("inconsistent contract margin")
+                values["margin_rate"] = rate
+                source["margin_rate"] = FieldSource(
+                    endpoint=BASIC_ENDPOINT, source_field=MARGIN_PERCENT, unit="ratio"
+                )
             observed_at = datetime.now(UTC)
+            clock = post_eod_clock(trade_date) if historical_database else None
             row = ContractDayRow.model_validate(
                 {
                     "day": trade_date,
                     "product": product,
                     "symbol": contract,
-                    "availability": (
-                        {
-                            name: post_eod_availability(trade_date)[name]
-                            if values.get(name) is not None
-                            else None
-                            for name in DAY_FIELDS
-                        }
-                        if historical_database
-                        else dict.fromkeys(DAY_FIELDS)
-                    ),
+                    "availability": {
+                        name: clock if value is not None else None for name, value in values.items()
+                    },
                     "provenance": source,
                     "missing": {name: "missing" for name, value in values.items() if value is None},
                     **values,

@@ -160,11 +160,74 @@ def test_batched_contract_day_uses_two_calls_for_all_candidates(vendor):
     finally:
         client.IfindClient._query = original
     assert len(values) == 2
+    assert all("margin_rate" not in value.rows[0].availability for value in values)
     assert calls == ["cmd_history_quotation", "basic_data_service"]
     assert all(
         value.availability_convention == "database-post-eod-not-real-time-arrival"
         for value in values
     )
+
+
+@pytest.fixture
+def margin_fields(vendor, monkeypatch):
+    table = vendor[client.BASIC_ENDPOINT]["tables"][0]["table"]
+    table.update(ths_trade_deposit_future=[7272.0], ths_contract_short_deposit_future=[12])
+    calls = []
+
+    def query(self, endpoint, payload):
+        calls.append(endpoint)
+        if endpoint == client.BASIC_ENDPOINT:
+            assert payload["indipara"][-2:] == [
+                {"indicator": "ths_trade_deposit_future", "indiparams": [DAY.isoformat()]},
+                {"indicator": "ths_contract_short_deposit_future", "indiparams": [DAY.isoformat()]},
+            ]
+        return vendor[endpoint]
+
+    monkeypatch.setattr(client.IfindClient, "_query", query)
+    return table, calls
+
+
+@pytest.mark.parametrize("historical", [True, False])
+def test_optional_margin_uses_existing_batch_and_preserves_provenance(
+    margin_fields, historical, tmp_path
+):
+    _, calls = margin_fields
+    (sample,) = client.IfindClient(SECRET).fetch_contract_days(
+        DAY, (CODE,), include_margin=True, historical_database=historical
+    )
+    assert calls == [client.DAILY_ENDPOINT, client.BASIC_ENDPOINT]
+    row = sample.rows[0]
+    assert row.margin_rate == 0.12
+    assert row.provenance["margin_rate"].model_dump() == {
+        "endpoint": client.BASIC_ENDPOINT,
+        "source_field": "ths_contract_short_deposit_future",
+        "unit": "ratio",
+    }
+    assert row.availability["margin_rate"] == (
+        contract_day.post_eod_clock(DAY) if historical else None
+    )
+    pins = publish_contract_day(sample, tmp_path)
+    assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256()) == sample
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ths_trade_deposit_future", None),
+        ("ths_contract_short_deposit_future", None),
+        ("ths_settle_adj_future", None),
+        ("ths_contract_multiplier", None),
+        ("ths_trade_deposit_future", 7273),
+        ("ths_contract_short_deposit_future", 0.12),
+        ("ths_trade_deposit_future", float("nan")),
+        ("ths_contract_short_deposit_future", True),
+    ],
+)
+def test_requested_margin_rejects_missing_or_inconsistent_inputs(margin_fields, field, value):
+    table, _ = margin_fields
+    table[field] = [value]
+    with pytest.raises(client.IfindError, match="contract-day"):
+        client.IfindClient(SECRET).fetch_contract_days(DAY, (CODE,), include_margin=True)
 
 
 def test_batched_contract_day_rejects_basic_date_mismatch(vendor):

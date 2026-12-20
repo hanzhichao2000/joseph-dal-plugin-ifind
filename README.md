@@ -8,6 +8,22 @@ Explicit later clocks, including existing 18:00 revisions, are preserved. The
 fee convention remains 09:00 and bar availability remains at bar end. Label
 outputs using this assumption: `database post-EOD convention; not historical real-time arrival proof.`
 
+## Optional margin on CFFEX contract days
+
+Use `IfindClient.fetch_contract_days(day, contracts, include_margin=True)`
+to request two dated fields in the existing basic-data call. By default the
+client requests neither field. The output `margin_rate` is a ratio obtained
+by dividing `ths_contract_short_deposit_future` by 100. This short-side
+rate is usable as a single rate only when the product and replay support
+that convention. The client checks the per-lot `ths_trade_deposit_future`
+against settlement price times multiplier times the ratio with a relative
+tolerance of 1e-9. Missing, nonpositive, nonfinite or inconsistent inputs
+stop the batch. The returned field records its source and ratio unit.
+
+With `historical_database=True`, the ratio follows the 17:00 Shanghai
+assumption above. Include the preceding trading day's evidence for
+intraday decisions. Without that option, visibility remains unknown.
+
 ## Dated index constituents
 
 The bounded `publish-index-constituents` command queries one index and trading date
