@@ -22,6 +22,7 @@ jobs:
           uv lock --check
           uv sync --locked --no-editable --extra dev --reinstall-package joseph-dal-ifind
           uv pip check
+          .venv/bin/python -c "from importlib.metadata import distributions; assert not any(d.metadata['Name'].lower().replace('_', '-') == 'joseph-dal-universe-futures' for d in distributions())"
       - run: .venv/bin/ruff check src tests
       - run: .venv/bin/ruff format --check src tests
       - name: pytest (installed-wheel integration)

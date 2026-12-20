@@ -1,13 +1,14 @@
 import hashlib
 import json
 from datetime import date, datetime, timedelta
+from importlib.metadata import version
 
 import pytest
 from joseph_api import RevisionFile, RevisionRecord
 from joseph_dal.coverage import CatalogCompleteness, Coverage, CoverageCell
+from joseph_dal.futures_universe import FuturesUniverseFilter
 from joseph_dal.preflight import SourceSpec, preflight
-from joseph_dal.universe_filter import DataError, Resolved
-from joseph_dal_universe_futures import FuturesUniverseFilter
+from joseph_dal.universe_filter import DataError, Resolved, activate_filters
 from test_capabilities import CLOCK, DAY, publish_observation_revision, sample, select_observation
 
 from joseph_dal_ifind.universe import IfindFuturesUniverseFilter
@@ -107,11 +108,26 @@ def resolve_observation(tmp_path, value, plugin_type=FuturesUniverseFilter):
     )
 
 
+def test_installed_universe_filters_activate_from_their_owners():
+    built_in = activate_filters(["futures"])
+    ifind = activate_filters(["ifind_futures"])
+
+    assert type(built_in["futures"]) is FuturesUniverseFilter
+    assert type(ifind["ifind_futures"]) is IfindFuturesUniverseFilter
+
+
+@pytest.mark.parametrize("names", [["futures", "ifind_futures"], ["ifind_futures", "futures"]])
+def test_futures_filters_cannot_be_activated_together(names):
+    with pytest.raises(ValueError, match="duplicate selector ownership"):
+        activate_filters(names)
+
+
 def test_real_universe_consumer_accepts_genuine_zero(tmp_path):
     result = resolve_observation(tmp_path, sample(clock=CUTOFF, volume=0))
 
     assert isinstance(result, Resolved)
     assert result.contract == "CFFEX.IF2612"
+    assert result.receipt.plugin_version == version("joseph-dal")
 
 
 def test_ifind_adapter_normalizes_resolved_symbol(tmp_path):
@@ -123,6 +139,7 @@ def test_ifind_adapter_normalizes_resolved_symbol(tmp_path):
 
     assert isinstance(result, Resolved)
     assert result.contract == "CFFEX.IF2612"
+    assert result.receipt.plugin_version == version("joseph-dal")
 
 
 @pytest.mark.parametrize("field", ["open_interest", "volume", "close"])

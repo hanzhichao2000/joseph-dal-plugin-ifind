@@ -2,8 +2,8 @@
 
 import re
 
+from joseph_dal.futures_universe import FuturesUniverseFilter
 from joseph_dal.universe_filter import Resolved
-from joseph_dal_universe_futures import FuturesUniverseFilter
 
 
 class IfindFuturesUniverseFilter(FuturesUniverseFilter):
