@@ -9,7 +9,7 @@ description = "Private iFinD provider for bounded CFFEX samples."
 requires-python = ">=3.11"
 dependencies = [
     "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@10596353c07b4ec1813d3d3f4fb40db817553645",
-    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@a421345df571ad2b59f6040df27d8b5fca8f5ef8",
+    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@main",
     "pyarrow>=19",
     "pydantic>=2",
 ]
@@ -18,7 +18,6 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.17.6",
-    "joseph-dal-universe-futures @ git+https://github.com/hanzhichao2000/joseph-dal.git@a421345df571ad2b59f6040df27d8b5fca8f5ef8#subdirectory=providers/universe-futures",
 ]
 
 [project.scripts]

@@ -171,9 +171,25 @@ establish real-time delivery.
 The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
 Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
 ([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
-The lock includes the reader and matching universe provider. Install with
-`uv sync --locked --no-editable` and use the environment's Python for the
-commands below. Offline replay requires no credential.
+During development, DAL tracks upstream `main`; the lock records its exact
+resolved commit. Once a DAL revision providing the built-in futures filter is
+available, select it by refreshing the DAL lock. The built-in `futures` filter
+is activated through DAL; the iFinD adapter remains `ifind_futures`. Activate
+only one of them in a configuration: they own the same selectors. New futures
+receipts record the `joseph-dal` distribution version; earlier receipts may
+record the retired provider version and are not rewritten by this migration.
+To actively select the latest DAL main, refresh with:
+
+```sh
+uv lock --refresh --upgrade-package joseph-dal
+```
+
+Confirm the commit resolved in `uv.lock` matches the intended DAL main before
+installing. Install the locked versions with `uv sync --locked --no-editable` and use the
+environment's Python for the commands below. A normal locked sync does not
+update the lock. Installing a wheel with pip does not read `uv.lock`, so a
+`main` declaration alone does not identify the installed commit. Offline replay
+requires no credential.
 
 For the two qualified IH days use an authorized private capture directory
 and the reviewed mapping CSV. Only `--acquire` loads the refresh token via
