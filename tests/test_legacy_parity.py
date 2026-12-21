@@ -143,9 +143,9 @@ def test_pin_container_requires_independent_hash_before_adapter(tmp_path):
         replay_sample(root, expected_pins_sha256=pins.sha256())
 
 
-@pytest.mark.xfail(reason="DAL db362de requires a partition manifest for legacy empty coverage")
 def test_legacy_empty_host_proof(tmp_path):
     from joseph_dal.batch import _BatchSource
+    from joseph_dal.preflight import SourceSpec, preflight
 
     catalog, _ = catalog_fixture(
         tmp_path,
@@ -171,3 +171,12 @@ def test_legacy_empty_host_proof(tmp_path):
         tmp_path,
     )
     assert source.covered_empty(revision) == frozenset({cell})
+    result = preflight(
+        {cell}, SourceSpec(source, revisions=(root,)), expected_record=pin, persist_manifest=False
+    )
+    admitted = result.revisions[0].revision
+    assert source.covered_empty(admitted) == frozenset({cell})
+    assert (
+        list(source.iter_events_scoped(admitted, cell.capability_id, cells=frozenset({cell}))) == []
+    )
+    assert result.manifest["legacy_adapter"] == {"id": "ifind_contract_day-legacy"}

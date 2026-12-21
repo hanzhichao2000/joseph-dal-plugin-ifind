@@ -239,6 +239,5 @@ registration. The mapping is copied and included in the source identity so two
 mappings do not share revisions. The caller supplies the client; the registration
 does not retrieve credentials. Legacy adapter registrations retain supported
 closed-week callbacks and expose the existing contract-day empty evidence through
-the DAL legacy callback. The batch host in DAL `db362de` cannot yet consume that
-empty evidence without a partition manifest; the pinned revision itself remains
-readable through the legacy decoder.
+the DAL legacy callback. DAL `cbb99bc` supports this legacy empty evidence without requiring a partition
+manifest; the pinned revision remains readable through the legacy decoder.

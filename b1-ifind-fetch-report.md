@@ -119,3 +119,16 @@ legacy, fetch, calendar, bars, contract-day, constituent, cost, daily-index,
 member, catalog and authority tests passed 167 tests with one expected failure
 for the DAL empty-host issue. `ruff check src tests` and `ruff format --check src
 tests` passed. The continuation head is the local commit containing this report.
+
+## Legacy empty-proof rerun at DAL cbb99bc63bb9482676be9d4c2263c6d9aab686b3
+
+An exact-commit archive was extracted inside the worktree at
+`.venv/dal-cbb99bc`; `PYTHONPATH` bound `joseph_dal` to its `src` directory and
+its imported `__file__` was confirmed there. The existing real `empty.json`
+fixture now passes the adapter callback, `_BatchSource.covered_empty`, and
+pinned `preflight` with adapter provenance and zero decoded events. The former
+expected-failure marker was removed. The affected legacy adapter, row migration,
+stream provider, calendar and capability test set passed: 54 tests. Earlier
+results at `db362de` are historical; the previously reported host empty-proof
+blocker is resolved at this exact commit. Installed discovery, remaining fetch
+parity and dependent legacy-reader removal remain as reported above.
