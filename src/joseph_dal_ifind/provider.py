@@ -3,18 +3,18 @@
 from datetime import date, datetime
 from pathlib import Path
 
-from joseph_api import AuthDeclaration, Credentials, RevisionRecord
+from joseph_api import Credentials, RevisionRecord
 from joseph_dal import CapabilityDeclaration, Window, locate
 
 from .client import IfindClient
 from .contract_day import ContractDaySample
-from .model import SCHEMAS, SOURCE, CandidateSet, validate_interval
+from .model import AUTH, SCHEMAS, SOURCE, CandidateSet, validate_interval
 from .revision import Sample, SamplePins, publish_sample
 
 
 class IfindProvider:
     provider_id = SOURCE
-    auth = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
+    auth = AUTH
     transports = ("live",)
     replay_policy = "never_replay_dispatched"
     capabilities = tuple(

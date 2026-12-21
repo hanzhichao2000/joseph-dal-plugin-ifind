@@ -147,3 +147,7 @@ class ContractDaySample(_Payload):
                         f"got {value.isoformat() if value is not None else value}"
                     )
         return self
+
+
+def _normalized_symbol(contract: str) -> str:
+    return f"CFFEX.{contract.removesuffix('.CFE')}"

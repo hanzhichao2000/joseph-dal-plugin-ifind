@@ -14,7 +14,6 @@ import joseph_dal_ifind.capabilities as capabilities_module
 from joseph_dal_ifind.capabilities import (
     ContractCatalogProvider,
     ContractObservationProvider,
-    ExecutionCostProvider,
     publish_observation,
 )
 from joseph_dal_ifind.contract_day import DAY_FIELDS, ContractDayRow, ContractDaySample, FieldSource
@@ -50,9 +49,10 @@ def admitted(tmp_path, value):
 
 
 def batch_registrations():
-    classes = (ExecutionCostProvider, ContractCatalogProvider, ContractObservationProvider)
+    classes = (ContractCatalogProvider, ContractObservationProvider)
     return discover_batch_providers(
         [capabilities_module],
+        provider_ids={provider.provider_id for provider in classes},
         trusted_local_providers={provider.provider_id: provider for provider in classes},
     )
 
@@ -101,7 +101,10 @@ def test_tampered_revision_rejected(tmp_path):
 
 
 def test_batch_discovery_registers_file_only_capabilities():
-    providers = discover_batch_providers([capabilities_module])
+    providers = discover_batch_providers(
+        [capabilities_module],
+        provider_ids=set(capabilities_module.DAL_PROVIDERS) - {"ifind_execution_costs"},
+    )
 
     assert set(providers) == {
         "ifind_contract_authority",
@@ -109,7 +112,6 @@ def test_batch_discovery_registers_file_only_capabilities():
         "ifind_contract_bars",
         "ifind_index_bars",
         "ifind_contract_day",
-        "ifind_execution_costs",
         "ifind_contract_catalog",
         "ifind_contract_observation",
     }
@@ -186,7 +188,7 @@ def test_offline_providers_have_no_live_or_storage_contract():
         if isinstance(node, ast.ImportFrom) and node.module is not None
     )
     assert imported.isdisjoint({"client", "joseph_dal_ifind.client", "iFinDPy"})
-    for provider in (ExecutionCostProvider, ContractCatalogProvider, ContractObservationProvider):
+    for provider in (ContractCatalogProvider, ContractObservationProvider):
         assert not hasattr(provider, "auth")
         assert not hasattr(provider, "offline_declarations")
         instance = provider()

@@ -36,7 +36,7 @@ ifind_index_daily_bars = "joseph_dal_ifind.index_daily_bars:IndexDailyBarsProvid
 ifind_futures_replay = "joseph_dal_ifind.futures_daily_replay:IfindFuturesReplayProvider"
 ifind_index_bars = "joseph_dal_ifind.capabilities:IndexBarProvider"
 ifind_contract_day = "joseph_dal_ifind.capabilities:ContractDayProvider"
-ifind_execution_costs = "joseph_dal_ifind.capabilities:ExecutionCostProvider"
+ifind_execution_costs = "joseph_dal_ifind.capabilities:execution_costs"
 ifind_contract_catalog = "joseph_dal_ifind.capabilities:ContractCatalogProvider"
 ifind_contract_observation = "joseph_dal_ifind.capabilities:ContractObservationProvider"
 

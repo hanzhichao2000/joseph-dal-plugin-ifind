@@ -20,9 +20,11 @@ from .contract_day import (
     CONTRACT_DAY,
     CONTRACT_DAY_SCHEMA,
     ContractDaySample,
+    _normalized_symbol,
     contract_product,
     post_eod_clock,
 )
+from .costs import factory as execution_costs
 from .model import CONTRACT_BARS, INDEX_BARS, SCHEMAS, SOURCE, Bars, IndexBars
 
 _FIELDS = ("open_interest", "volume", "close")
@@ -54,10 +56,6 @@ class _FileProvider:
         if metadata["closed_through"] != revision.record.window.end.isoformat():
             raise ValueError("invalid publication boundary")
         return revision.record.window.end + timedelta(days=1)
-
-
-def _normalized_symbol(contract: str) -> str:
-    return f"CFFEX.{contract.removesuffix('.CFE')}"
 
 
 class ContractBarProvider(_FileProvider):
@@ -457,62 +455,6 @@ class CalendarProvider(_FileProvider):
             )
 
 
-class ExecutionCostProvider(_FileProvider):
-    provider_id = "ifind_execution_costs"
-    capability = "execution-costs"
-    schema = "1"
-    source = "ifind-execution-costs-window"
-    supported = True
-    capabilities = (
-        CapabilityDeclaration(
-            capability_id=capability, schema_version=schema, source=source, history_mode="by_date"
-        ),
-    )
-
-    @classmethod
-    def coverage(cls, revision):
-        if not cls.compatible(revision) or revision.record.window is None:
-            raise ValueError("incompatible cost revision")
-        data = json.loads(revision.read_bytes("coverage.json"))
-        cells = frozenset(
-            CoverageCell(cls.capability, date.fromisoformat(day), None) for day in data["days"]
-        )
-        window = revision.record.window
-        paths = {item.path for item in revision.record.files}
-        if (
-            len(cells) != len(data["days"])
-            or "execution-costs.json" not in paths
-            or "acquisition-provenance.json" not in paths
-            or any(
-                not window.start <= cell.day <= window.end
-                or f"days/{cell.day.isoformat()}.json" not in paths
-                for cell in cells
-            )
-        ):
-            raise ValueError("invalid cost coverage")
-        return Coverage(cls.source, cls.schema, cells, True)
-
-    @classmethod
-    def iter_events(cls, revision, capability):
-        return cls.iter_events_scoped(revision, capability, cells=cls.coverage(revision).cells)
-
-    @classmethod
-    def iter_events_scoped(cls, revision, capability, *, cells):
-        if capability != cls.capability or not cls.compatible(revision):
-            raise ValueError("unsupported capability")
-        covered = cls.coverage(revision).cells
-        cells = frozenset(cells)
-        if not cells <= covered:
-            raise ValueError("uncovered cost cells")
-        for day in sorted({cell.day for cell in cells}):
-            cell = CoverageCell(cls.capability, day, None)
-            for row in json.loads(revision.read_bytes(f"days/{day.isoformat()}.json")):
-                clock = datetime.fromisoformat(row["known_at"])
-                if clock.utcoffset() is None:
-                    raise ValueError("invalid cost visibility")
-                yield cell, clock.astimezone(UTC), row
-
-
 class ContractCatalogProvider(_FileProvider):
     provider_id = "ifind_contract_catalog"
     capability = "contract-catalog"
@@ -683,12 +625,12 @@ class ContractObservationProvider(_FileProvider):
 
 
 DAL_PROVIDERS = {
+    execution_costs.provider_id: execution_costs,
     ContractAuthorityProvider.provider_id: ContractAuthorityProvider,
     CalendarProvider.provider_id: CalendarProvider,
     ContractBarProvider.provider_id: ContractBarProvider,
     IndexBarProvider.provider_id: IndexBarProvider,
     ContractDayProvider.provider_id: ContractDayProvider,
-    ExecutionCostProvider.provider_id: ExecutionCostProvider,
     ContractCatalogProvider.provider_id: ContractCatalogProvider,
     ContractObservationProvider.provider_id: ContractObservationProvider,
 }

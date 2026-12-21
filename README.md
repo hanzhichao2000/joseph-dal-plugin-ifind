@@ -129,52 +129,50 @@ read the retained revision offline. The provider does not retry automatically.
 The raw observation still has `complete=False` and `known_at=None`: acquisition
 can fill a raw-source gap but does not certify a point-in-time constituent set.
 
-## Publish a daily execution-cost revision
+## Execution costs
 
-Keep each raw acquisition and its independently retained receipt from
-`publish_execution_costs`. That API continues to use source symbols. For batch
-consumption publish one revision per day, since the execution-cost coverage
-cell identifies a day shared by all products. Pass the full set of expected
-products from the selection plan, including only products required on that day.
+The installed `ifind_execution_costs` entry in `joseph_dal_ifind.capabilities`
+supplies rows to DAL. For an authorized acquisition, configure the exact physical
+contracts for each day in a JSON source-data file. For example,
 
-```python
-from joseph_dal_ifind.costs import publish_daily_execution_costs
-
-daily_pin = publish_daily_execution_costs(
-    {if_root: if_pin, ic_root: ic_pin},
-    destination,
-    trading_day=day,
-    expected_products={"IF", "IC"},
-)
+```json
+{"dal":{"providers":{"ifind_execution_costs":{
+  "contracts_by_day":{"2026-12-11":["IF2612.CFE","IF2701.CFE"]},
+  "historical_database":true
+}}}}
 ```
 
-Each key is a raw revision directory. Its value is the trusted DAL
-`RevisionRecord` for that exact input. Use a fresh destination with an existing
-parent. Supply the resulting daily revision to `ifind_execution_costs` and
-retain `daily_pin` for verification. Separate raw revisions for the same
-day cannot establish complete consumer coverage by themselves.
+Use DAL ingest with `--provider ifind_execution_costs --capability execution-costs`,
+`--source-data source.json` and `--cells '[{"day":"2026-12-11","symbol":null}]'`.
+This live request can incur vendor charges. DAL resolves credentials at acquisition.
+Keep credentials out of source settings. The contract list and clock convention
+determine the revision source. Supply all contracts needed for each day.
 
-The publisher verifies each original receipt and single-day window, checks
-costs against raw provenance and rejects duplicate contracts, unexpected or
-missing products and visibility later than 09:00 Asia/Shanghai. Product
-membership alone does not prove coverage of every contract. Check every
-requested contract with `ExecutionCostInputs.fee(symbol, day, at)` at its cutoff.
-The output uses consumer symbols such as `CFFEX.IF2612`.
-`projection-lineage.json` records each source identity and the mapping from
-raw symbols such as `IF2612.CFE`. `acquisition-provenance.json` retains raw fee
-values, null mappings, actual observation times and availability conventions.
-Historical effective-day availability is a database convention and does not
-establish real-time delivery.
+The default clock is the actual observation time. Historical database mode uses
+09:00 Asia/Shanghai as a convention for effective-day fees. The row's
+`provenance.acquisition` retains the observation time, original contract code,
+fee units and null mappings. Read fees with
+`ExecutionCostInputs(revision).fee("CFFEX.IF2612", day, at)`.
+
+Offline runs require independently verified fee pins. Select only the needed
+provider IDs during batch discovery. For existing JSON revisions use
+`legacy_registration("ifind_execution_costs")` with the expected cost record.
+To combine historical raw receipts, pass
+`daily_cost_rows({if_root: if_pin, ic_root: ic_pin}, trading_day=day,
+expected_products={"IF", "IC"})` to DAL's `register_row_provider` with
+`registry=default_registry()`. The projection verifies source pins, product
+coverage, unique symbols and pre-open visibility. Each row retains its original
+receipt identity and raw acquisition values. A contract-authority pin alone
+cannot establish execution costs.
 
 ## Physical futures member positions
 
 The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
 Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
 ([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
-During development, DAL tracks upstream `main`; the lock records its exact
-resolved commit. Once a DAL revision providing the built-in futures filter is
-available, select it by refreshing the DAL lock. The built-in `futures` filter
-is activated through DAL; the iFinD adapter remains `ifind_futures`. Activate
+The DAL dependency tracks upstream `main` during development. The lock records
+the exact commit used for row discovery and execution-cost reads. DAL provides
+the built-in `futures` filter. The iFinD adapter remains `ifind_futures`. Activate
 only one of them in a configuration: they own the same selectors. New futures
 receipts record the `joseph-dal` distribution version; earlier receipts may
 record the retired provider version and are not rewritten by this migration.
@@ -210,3 +208,34 @@ file binding its digest, request and acquisition clock. Use blank fill and
 verify source ranks for each side independently. Keep the account-specific
 mapping and raw evidence private. A partial list stays unproven. Neither path
 establishes historical publication times.
+
+## Experimental contract-day row fetch
+
+`joseph_dal_ifind.row_fetch.fetch_contract_day` accepts explicitly resolved
+contracts for each requested product/day cell and an existing client. It probes
+`amount` separately before fetching the existing contract-day sample. A returned
+amount is marked `vendor_reported`; an absent amount is estimated from volume,
+multiplier and typical price with explicit estimator metadata. Missing inputs are
+named in `missing`. Probe errors and non-finite amounts fail rather than silently
+selecting an estimate. This experimental function is not yet bound to DAL ingest;
+its vendor indicator, units, live behavior and ranking effects remain unverified.
+
+The experimental row-fetch module also exposes caller-configured calendar,
+five-minute bars, catalog rows, contract observations, daily
+index bars, resolved constituents and captured member positions. These functions
+accept explicit clients or evidence mappings; they do not supply credentials or
+perform publication. `register_fetch` wraps a configured callback in the DAL row
+provider contract, and `legacy_registration` binds existing pinned readers to
+DAL's read-only legacy adapter. The calendar ingest test injects its registration;
+installed CLI discovery is not yet configured for these experimental fetches.
+Catalog rows alone do not establish catalog completeness. Historical clocks and
+membership completeness retain the limitations described above.
+
+For an existing client and explicit index-ID-to-iFinD-code mapping,
+`register_constituents(client, index_codes=...)` creates a preconfigured DAL row
+registration. The mapping is copied and included in the source identity so two
+mappings do not share revisions. The caller supplies the client; the registration
+does not retrieve credentials. Legacy adapter registrations retain supported
+closed-week callbacks and expose the existing contract-day empty evidence through
+the DAL legacy callback. DAL reads this evidence
+through the legacy decoder without requiring a partition manifest.

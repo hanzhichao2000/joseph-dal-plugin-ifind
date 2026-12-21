@@ -97,7 +97,7 @@ def select(tmp_path, day=DAY):
     return select_preflight(
         [CoverageCell("trading_calendar", day, None)],
         ["ifind_calendar"],
-        discover_batch_providers([capabilities]),
+        discover_batch_providers([capabilities], provider_ids={"ifind_calendar"}),
         work_dir=tmp_path / "work",
         revisions=(tmp_path / "calendar",),
     )
