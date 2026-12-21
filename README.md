@@ -221,3 +221,14 @@ multiplier and typical price with explicit estimator metadata. Missing inputs ar
 named in `missing`. Probe errors and non-finite amounts fail rather than silently
 selecting an estimate. This experimental function is not yet bound to DAL ingest;
 its vendor indicator, units, live behavior and ranking effects remain unverified.
+
+The experimental row-fetch module also exposes caller-configured calendar,
+five-minute bars, catalog rows, contract observations, execution costs, daily
+index bars, resolved constituents and captured member positions. These functions
+accept explicit clients or evidence mappings; they do not supply credentials or
+perform publication. `register_fetch` wraps a configured callback in the DAL row
+provider contract, and `legacy_registration` binds existing pinned readers to
+DAL's read-only legacy adapter. The calendar ingest test injects its registration;
+installed CLI discovery is not yet configured for these experimental fetches.
+Catalog rows alone do not establish catalog completeness. Historical clocks and
+membership completeness retain the limitations described above.

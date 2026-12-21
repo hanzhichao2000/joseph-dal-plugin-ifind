@@ -84,3 +84,28 @@ def test_missing_amount_is_diagnosed_when_multiplier_unavailable():
     row = fetch(MissingMultiplier(None))
     assert row["amount"] is None and row["amount_basis"] is None
     assert set(row["missing"]) == {"amount", "margin_rate", "multiplier"}
+
+
+def test_unlabelled_estimate_is_refused_by_dal_admission():
+    from joseph_dal.row_provider import RowProviderError, check_missing
+    from joseph_dal.schemas import CONTRACT_DAY
+
+    from joseph_dal_ifind.row_fetch import register_fetch
+
+    row = fetch(Client(None))
+    row["amount_basis"] = None
+    spec = register_fetch("contract-day", lambda cells: ()).provider.row_spec
+    with pytest.raises(RowProviderError, match="amount_basis"):
+        check_missing(spec, CELL, row, conditional_fields=CONTRACT_DAY.conditional_fields)
+
+
+def test_synthetic_ranked_window_counts_near_far_flips():
+    # Equal multiplier and typical price make estimated notional proportional to volume.
+    # Each pair is (volume, vendor turnover), for near then far.
+    window = [((100, 120), (90, 90)), ((100, 80), (90, 110)), ((100, 80), (90, 70))]
+
+    def estimate(leg):
+        return leg[0] * 300 * (110 + 90 + 100) / 3
+
+    flips = sum((estimate(near) > estimate(far)) != (near[1] > far[1]) for near, far in window)
+    assert flips == 1
