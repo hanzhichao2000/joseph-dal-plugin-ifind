@@ -232,3 +232,13 @@ DAL's read-only legacy adapter. The calendar ingest test injects its registratio
 installed CLI discovery is not yet configured for these experimental fetches.
 Catalog rows alone do not establish catalog completeness. Historical clocks and
 membership completeness retain the limitations described above.
+
+For an existing client and explicit index-ID-to-iFinD-code mapping,
+`register_constituents(client, index_codes=...)` creates a preconfigured DAL row
+registration. The mapping is copied and included in the source identity so two
+mappings do not share revisions. The caller supplies the client; the registration
+does not retrieve credentials. Legacy adapter registrations retain supported
+closed-week callbacks and expose the existing contract-day empty evidence through
+the DAL legacy callback. The batch host in DAL `db362de` cannot yet consume that
+empty evidence without a partition manifest; the pinned revision itself remains
+readable through the legacy decoder.

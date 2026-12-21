@@ -158,3 +158,43 @@ def test_member_positions_capture_fetch_uses_requested_cell(tmp_path):
     assert rows[0]["long"]["outcome"] == "unproven"
     assert rows[0]["known_at"] is None
     assert "available_at" in rows[0]["missing"]
+
+
+def test_preconstructed_constituent_ingest_uses_resolved_mapping(tmp_path, monkeypatch, capsys):
+    from test_index_constituents import Client
+
+    from joseph_dal_ifind.row_fetch import register_constituents
+
+    client = Client(["600000.SH", "000001.SZ"])
+    registration = register_constituents(client, index_codes={"index-id": "000016.SH"})
+    different = register_constituents(Client(["600000.SH"]), index_codes={"index-id": "000300.SH"})
+    assert registration.provider.row_spec.source != different.provider.row_spec.source
+    monkeypatch.setattr("joseph_dal.ingest.discover", lambda name: registration)
+    monkeypatch.chdir(tmp_path)
+    assert (
+        cli.main(
+            [
+                "ingest",
+                "--provider",
+                registration.provider_id,
+                "--capability",
+                "index_constituents",
+                "--cells",
+                json.dumps([{"day": "2023-12-11", "symbol": "index-id"}]),
+            ]
+        )
+        == 0
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert output["record"]["capability_id"] == "index_constituents"
+    assert (tmp_path / output["root"] / "receipt.json").exists()
+    assert len(client.calls) == 1
+    from joseph_dal.verify import admit_receipt_file
+
+    root = tmp_path / output["root"]
+    revision = admit_receipt_file(root, "receipt.json")
+    ((cell, stamp, row),) = list(registration.provider.iter_events(revision, "index_constituents"))
+    assert cell.symbol == "index-id" and row["provider_code"] == "001005260"
+    assert row["membership"]["members"] == ["000001.SZ", "600000.SH"]
+    assert row["membership"]["complete"] is False and row["known_at"] is None
+    assert row["missing"] == ["weights"] and stamp.utcoffset() is not None

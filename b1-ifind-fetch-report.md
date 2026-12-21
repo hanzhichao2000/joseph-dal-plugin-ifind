@@ -70,3 +70,52 @@ Continuation verification: `.venv/bin/ruff check src tests` and
 `.venv/bin/ruff format --check src tests` passed. Focused pytest across row fetch,
 row migration, calendar, stream providers, contract day, constituents, execution
 costs, daily index bars and member series passed: 136 tests.
+
+## Continuation at DAL base db362de513a81261f223862d6104096d2e2985bf
+
+The checked-out integration worktree initially matched the requested commit and
+its editable binding. During verification its `batch.py`, README and tests became
+uncommitted modifications from another worker; no DAL file was changed here. To
+keep evidence bound to the exact committed base, tests used a read-only source
+snapshot produced by `git archive db362de` under `/tmp/ifind-dal-db362de`, with
+`PYTHONPATH=/tmp/ifind-dal-db362de/src`; Python's `joseph_dal.__file__` confirmed
+that binding. The local editable install still points to the shared candidate.
+
+The legacy adapter passes through the existing revision cutoff callback, and
+contract-day exposes covered-empty only when its validated `empty.json` attests
+it. Fixture-based pinned parity now covers contract day (including `empty.json`),
+contract and index five-minute bars, calendar, catalog, observation, execution
+costs, daily index bars, constituents, member positions and metadata-only
+authority. Comparisons check original coverage and scoped decoded events; where
+provided, cutoff callbacks also match. The authority comparison preserves its
+metadata-only behavior and does not claim row-level lineage. A sample pin-container
+fixture validates its independently recorded hash before adapting a nested revision
+and rejects a changed pin container.
+
+DAL `db362de` exposes the covered-empty callback but `_BatchSource.covered_empty`
+requires every callback's result to occur in a partition manifest. Legacy iFinD
+`empty.json` revisions do not have one. A real fixture test named
+`test_legacy_empty_host_proof` is marked expected failure on that base for rerun
+when the host fix lands; the callback itself is directly verified. The coordinator
+confirmed the host owns the correction. Do not delete the associated old reader.
+
+Added `register_constituents` for an already-constructed client and explicit
+resolved index mapping, with the mapping included in its source identity. A fixture
+exercises DAL ingest and admitted readback with injected discovery; it verifies
+membership, unknown availability and named missing weights. This is a
+preconstructed binding, not installed CLI entry-point discovery. Generic
+`register_fetch` remains available for other explicitly configured fetches.
+
+No legacy provider methods were removed: the adapter still delegates to those
+readers, so deleting them would break replay. Remaining work includes production
+installed discovery, complete fetch-to-legacy parity and ingest for other row
+capabilities, independent decoder extraction before old reader deletion, and the
+separate host/consumer boundaries for catalog completeness and metadata-only
+authority. Live vendor amount indicator/units and real ranked-window acceptance
+remain unverified; no credentials or live acquisition were used.
+
+Verification against the committed-base snapshot: focused pytest across the
+legacy, fetch, calendar, bars, contract-day, constituent, cost, daily-index,
+member, catalog and authority tests passed 167 tests with one expected failure
+for the DAL empty-host issue. `ruff check src tests` and `ruff format --check src
+tests` passed. The continuation head is the local commit containing this report.

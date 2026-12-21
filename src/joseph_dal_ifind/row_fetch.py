@@ -316,7 +316,7 @@ def fetch_index_daily(cells, *, client):
             }
 
 
-def register_fetch(capability, fetch):
+def register_fetch(capability, fetch, *, source_identity=None):
     """Bind a caller-configured fetch to the DAL-owned schema and cell mapping."""
     from joseph_dal.coverage import CoverageCell
     from joseph_dal.row_provider import RowFetchResult, RowProviderSpec
@@ -361,6 +361,7 @@ def register_fetch(capability, fetch):
         fields=schema.fields,
         pit_fields=schema.pit_fields,
         cell_key=cell_key,
+        source_identity=source_identity,
         fetch=fetch_result,
     )
     return register_row_provider(spec, registry=registry)
@@ -398,3 +399,26 @@ def fetch_member_positions(cells, *, paths, mapping, qualification_digest):
         if missing:
             row["missing"] = missing
         yield row
+
+
+def register_constituents(client, *, index_codes):
+    """Preconfigure a resolved constituent provider without loading credentials."""
+    import hashlib
+    import json
+    from functools import partial
+
+    from .index_constituents import BLOCKS
+
+    mapping = dict(index_codes)
+    if not mapping or any(
+        not isinstance(key, str) or not key or value not in BLOCKS for key, value in mapping.items()
+    ):
+        raise ValueError("expected supported resolved index mappings")
+    digest = hashlib.sha256(
+        json.dumps(mapping, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return register_fetch(
+        "index_constituents",
+        partial(fetch_index_constituents, client=client, index_codes=mapping),
+        source_identity=f"ifind-index-constituents-{digest}",
+    )
