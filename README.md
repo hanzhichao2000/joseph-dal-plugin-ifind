@@ -210,3 +210,14 @@ file binding its digest, request and acquisition clock. Use blank fill and
 verify source ranks for each side independently. Keep the account-specific
 mapping and raw evidence private. A partial list stays unproven. Neither path
 establishes historical publication times.
+
+## Experimental contract-day row fetch
+
+`joseph_dal_ifind.row_fetch.fetch_contract_day` accepts explicitly resolved
+contracts for each requested product/day cell and an existing client. It probes
+`amount` separately before fetching the existing contract-day sample. A returned
+amount is marked `vendor_reported`; an absent amount is estimated from volume,
+multiplier and typical price with explicit estimator metadata. Missing inputs are
+named in `missing`. Probe errors and non-finite amounts fail rather than silently
+selecting an estimate. This experimental function is not yet bound to DAL ingest;
+its vendor indicator, units, live behavior and ranking effects remain unverified.
