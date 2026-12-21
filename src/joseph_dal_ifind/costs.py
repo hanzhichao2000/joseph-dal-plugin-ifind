@@ -1,21 +1,22 @@
-"""Validated execution-cost acquisition samples and DAL publication."""
+"""Validated execution-cost samples and row acquisition."""
 
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
-from joseph_dal import Window, publish_revision
-from joseph_dal.republication import publish_files, revision_identity
+from joseph_api import RevisionRecord, RevisionWindow
+from joseph_dal.coverage import CoverageCell
+from joseph_dal.republication import revision_identity
+from joseph_dal.row_provider import RowProviderFactory, RowProviderSpec
+from joseph_dal.schemas import EXECUTION_COSTS
 from joseph_dal.verify import AdmittedRevision, admit_receipt_file
 from pydantic import AwareDatetime, Field, model_validator
 
-from .capabilities import _normalized_symbol
-from .contract_day import contract_product, preopen_availability
-from .model import ContractCode, Number, _Payload
+from .contract_day import _normalized_symbol, contract_product, preopen_availability
+from .model import AUTH, ContractCode, Number, _Payload
 
 CAPABILITY = "execution-costs"
 SCHEMA = "1"
@@ -116,83 +117,26 @@ class ExecutionCostSample(_Payload):
                 raise ValueError("fixed fee and proportional rate cannot both be zero")
         return self
 
-    def export(self, capability, window, out_dir):
-        self.validate_rows()
-        days = {row.trading_date for row in self.rows}
-        if capability != CAPABILITY or window != Window(start=min(days), end=max(days)):
-            raise ValueError("export capability or window does not match the cost sample")
-        ordered = sorted(
-            (row.model_dump(mode="json") for row in self.rows),
-            key=lambda row: (row["trading_date"], row["known_at"], row["symbol"]),
-        )
-        payloads = {
-            "execution-costs.json": _encode(ordered),
-            "acquisition-provenance.json": _encode(
-                sorted(
-                    (item.model_dump(mode="json") for item in self.provenance),
-                    key=lambda item: (item["trading_date"], item["observed_at"], item["symbol"]),
-                )
-            ),
-            "coverage.json": _encode({"days": sorted(day.isoformat() for day in days)}),
-            "publication.json": _encode({"closed_through": max(days).isoformat()}),
-        }
-        for day in days:
-            payloads[f"days/{day.isoformat()}.json"] = _encode(
-                [row for row in ordered if row["trading_date"] == day.isoformat()]
-            )
-        files = []
-        for path, data in sorted(payloads.items()):
-            destination = out_dir / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            files.append(
-                RevisionFile(path=path, size=len(data), digest=hashlib.sha256(data).hexdigest())
-            )
-        digest = RevisionRecord.compute_content_digest(capability, SCHEMA, SOURCE, files)
-        return RevisionRecord(
-            capability_id=capability,
-            schema_version=SCHEMA,
-            source=SOURCE,
-            revision_id=digest,
-            content_digest=digest,
-            files=tuple(files),
-            window=RevisionWindow(start=min(days), end=max(days)),
-        )
 
-
-def publish_execution_costs(sample: ExecutionCostSample, destination: Path) -> RevisionRecord:
-    sample = ExecutionCostSample.model_validate_json(sample.model_dump_json(), strict=True)
-    days = {row.trading_date for row in sample.rows}
-    return publish_revision(
-        sample,
-        CAPABILITY,
-        Window(start=min(days), end=max(days)),
-        destination,
-        receipt_name="receipt.json",
-    )
-
-
-def publish_daily_execution_costs(
+def daily_cost_rows(
     sources: Mapping[Path, RevisionRecord],
-    destination: Path,
     *,
     trading_day: date,
     expected_products: set[str] | frozenset[str],
-) -> RevisionRecord:
-    """Combine pinned raw receipts into one pre-open consumer revision per trading day."""
+) -> RowProviderSpec:
+    """Project pinned raw receipts into pre-open consumer rows for one day."""
     if not sources or not expected_products:
         raise ValueError("daily fees require pinned inputs and expected products")
     products = set()
     rows = {}
-    provenance = []
     lineage = []
-    daily_file = f"days/{trading_day}.json"
     for root, pin in sources.items():
         if not isinstance(pin, RevisionRecord):
             raise TypeError("a trusted revision record is required for each source")
         raw = admit_receipt_file(root, "receipt.json", pin)
         sample = _read_daily_sample(raw, trading_day)
-        mapping = {}
+        evidence = {item.symbol: item.model_dump(mode="json") for item in sample.provenance}
+        original = revision_identity(raw.record)
         for row in sample.rows:
             products.add(contract_product(row.symbol))
             if row.known_at > preopen_availability(trading_day):
@@ -200,34 +144,98 @@ def publish_daily_execution_costs(
             symbol = _normalized_symbol(row.symbol)
             if symbol in rows:
                 raise ValueError("duplicate consumer symbol for trading day")
-            mapping[row.symbol] = symbol
-            rows[symbol] = {**row.model_dump(mode="json"), "symbol": symbol}
-        provenance.extend(item.model_dump(mode="json") for item in sample.provenance)
-        lineage.append({"original": revision_identity(raw.record), "symbol_map": mapping})
+            rows[symbol] = _cost_row(row, evidence[row.symbol], original)
+        lineage.append(original)
     if products != expected_products:
         raise ValueError("execution-cost products differ from expected products")
 
-    payload = _encode(
-        sorted(rows.values(), key=lambda r: (datetime.fromisoformat(r["known_at"]), r["symbol"]))
+    def fetch(cells):
+        if cells != {CoverageCell(CAPABILITY, trading_day, None)}:
+            raise ValueError("expected one matching cost day")
+        return [rows[symbol] for symbol in sorted(rows)]
+
+    return _spec(fetch, sorted(lineage, key=lambda r: r["record_digest"]), ("file",))
+
+
+def _cost_row(row, evidence, original=None):
+    data = row.model_dump(mode="json")
+    provenance = {"acquisition": evidence}
+    if original is not None:
+        provenance["original"] = original
+    data.update(
+        day=row.trading_date,
+        symbol=_normalized_symbol(row.symbol),
+        timestamp=row.known_at,
+        provenance=provenance,
     )
-    return publish_files(
-        raw,
-        CAPABILITY,
-        Window(start=trading_day, end=trading_day),
-        destination,
-        payload={name: name for name in ("coverage.json", "publication.json")},
-        metadata={
-            "execution-costs.json": payload,
-            daily_file: payload,
-            "acquisition-provenance.json": _encode(sorted(provenance, key=lambda p: p["symbol"])),
-            "projection-lineage.json": _encode(
-                sorted(lineage, key=lambda item: min(item["symbol_map"]))
-            ),
+    return data
+
+
+def _spec(fetch, identity, transports, *, auth_source=None):
+    return RowProviderSpec(
+        provider_id="ifind_execution_costs",
+        capability_id=CAPABILITY,
+        fields=EXECUTION_COSTS.fields,
+        pit_fields=EXECUTION_COSTS.pit_fields,
+        cell_key=lambda row: CoverageCell(CAPABILITY, row["day"], None),
+        source_identity="ifind_execution_costs:" + hashlib.sha256(_encode(identity)).hexdigest(),
+        fetch=fetch,
+        transports=transports,
+        auth_source=auth_source,
+    )
+
+
+def _create(*, credentials, contracts_by_day, historical_database=False):
+    if (
+        type(historical_database) is not bool
+        or not isinstance(contracts_by_day, dict)
+        or not contracts_by_day
+    ):
+        raise ValueError("expected contracts_by_day and boolean historical_database")
+    plan = {}
+    for text, codes in contracts_by_day.items():
+        day = date.fromisoformat(text)
+        if (
+            day.isoformat() != text
+            or not isinstance(codes, list)
+            or not codes
+            or len(set(codes)) != len(codes)
+        ):
+            raise ValueError("contracts_by_day requires unique contracts per ISO date")
+        for code in codes:
+            contract_product(code)
+        plan[day] = tuple(sorted(codes))
+
+    def fetch(cells):
+        from .client import IfindClient
+        from .row_fetch import fetch_execution_costs
+
+        if not cells:
+            return ()
+        if any(
+            cell.day not in plan or cell.capability_id != CAPABILITY or cell.symbol is not None
+            for cell in cells
+        ):
+            raise ValueError("unconfigured execution-cost demand")
+        client = IfindClient(credentials().field("refresh_token"))
+        return fetch_execution_costs(
+            cells, client=client, contracts_by_day=plan, historical_database=historical_database
+        )
+
+    return _spec(
+        fetch,
+        {
+            "contracts": {day.isoformat(): codes for day, codes in plan.items()},
+            "historical_database": historical_database,
         },
-        source_name=SOURCE,
-        schema_version=SCHEMA,
-        receipt_name="receipt.json",
+        ("live", "file"),
+        auth_source=lambda: credentials().auth_source.as_dict(),
     )
+
+
+factory = RowProviderFactory(
+    "ifind_execution_costs", CAPABILITY, _create, credential_declaration=AUTH
+)
 
 
 def _read_daily_sample(raw: AdmittedRevision, trading_day: date) -> ExecutionCostSample:

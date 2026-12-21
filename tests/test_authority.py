@@ -25,7 +25,7 @@ def test_authority_lineage_and_offline_coverage(tmp_path):
     provider_id, result = select_preflight(
         [cell],
         ["ifind_contract_authority"],
-        discover_batch_providers([capabilities]),
+        discover_batch_providers([capabilities], provider_ids={"ifind_contract_authority"}),
         work_dir=tmp_path / "work",
         revisions=(tmp_path / "authority",),
     )
@@ -92,7 +92,7 @@ def test_authority_rejects_unlisted_source(tmp_path):
     _, result = select_preflight(
         [CoverageCell("contract-authority", DAY, None)],
         ["ifind_contract_authority"],
-        discover_batch_providers([capabilities]),
+        discover_batch_providers([capabilities], provider_ids={"ifind_contract_authority"}),
         work_dir=tmp_path / "work",
         revisions=(tmp_path / "authority",),
     )

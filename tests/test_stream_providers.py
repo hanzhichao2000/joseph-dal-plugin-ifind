@@ -30,7 +30,7 @@ def select(tmp_path, capability, provider_id, root, symbol, day=DAY):
     return select_preflight(
         [CoverageCell(capability, day, symbol)],
         [provider_id],
-        discover_batch_providers([capabilities]),
+        discover_batch_providers([capabilities], provider_ids={provider_id}),
         work_dir=tmp_path / "work",
         revisions=(root,),
     )

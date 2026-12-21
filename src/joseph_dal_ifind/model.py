@@ -4,6 +4,7 @@ import hashlib
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, Self
 
+from joseph_api import AuthDeclaration
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -18,6 +19,7 @@ CONTRACT_LIST = "ifind-cffex-contract-list"
 CONTRACT_BARS = "contract-bars-5m"
 INDEX_BARS = "index-bars-5m"
 SOURCE = "ifind"
+AUTH = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
 SCHEMAS = {
     CONTRACT_LIST: "ifind-contract-list-1",
     CONTRACT_BARS: "ifind-contract-bars-5m-1",
