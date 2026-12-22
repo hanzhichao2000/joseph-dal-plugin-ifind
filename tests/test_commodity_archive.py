@@ -484,6 +484,7 @@ def test_archive_zero_cost_model_is_explicit_and_preserves_values(tmp_path):
         ("missing-index-cell-product", "missing archive index cell"),
         ("missing-day-cell", "missing archive day cell"),
         ("wrong-archive-day", "wrong archive day"),
+        ("wrong-subject", "wrong archive contract-day subject"),
         ("duplicate-row", "duplicate archive row"),
         ("duplicate-index-cell", "duplicate"),
         ("out-of-window-index", "out-of-window"),
@@ -508,6 +509,8 @@ def test_archive_daily_index_and_day_failures(tmp_path, problem, message):
         files["index.json"]["cells"].append([DAY.isoformat(), "CZCE.OTHER"])
     elif problem == "wrong-archive-day":
         files[f"day/{DAY.isoformat()}.json"][0]["day"] = NEXT.isoformat()
+    elif problem == "wrong-subject":
+        files[f"day/{DAY.isoformat()}.json"][0]["subject"] = "CZCE.OTHER"
     elif problem == "duplicate-row":
         files[f"day/{DAY.isoformat()}.json"].append(contract_row(DAY))
     elif problem == "duplicate-index-cell":
@@ -670,6 +673,7 @@ def test_archive_calendar_fail_closed(tmp_path, problem, message):
         ("duplicate-index-cell", "duplicate"),
         ("missing-rate", "incomplete archive execution cost row: missing rate"),
         ("negative-rate", "invalid archive execution cost field rate"),
+        ("nonzero-rate", "archive zero-cost model cannot carry nonzero rate"),
         ("naive-clock", "invalid archive execution cost clock"),
         ("invalid-day", "invalid archive execution cost day"),
         ("bad-multiplier", "invalid archive execution cost multiplier"),
@@ -692,6 +696,8 @@ def test_archive_cost_fail_closed(tmp_path, problem, message):
         files["execution-costs.json"][0].pop("rate")
     elif problem == "negative-rate":
         files["execution-costs.json"][0]["rate"] = -0.1
+    elif problem == "nonzero-rate":
+        files["execution-costs.json"][0]["rate"] = 0.1
     elif problem == "naive-clock":
         files["execution-costs.json"][0]["known_at"] = "2022-03-04T08:00:00"
     elif problem == "invalid-day":

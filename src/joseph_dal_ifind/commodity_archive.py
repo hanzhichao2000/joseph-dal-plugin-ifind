@@ -61,6 +61,14 @@ _COST_NUMBERS = (
     "close_fixed_per_lot",
     "close_today_fixed_per_lot",
 )
+_COST_FEE_FIELDS = (
+    "rate",
+    "fixed_per_lot",
+    "close_rate",
+    "close_today_rate",
+    "close_fixed_per_lot",
+    "close_today_fixed_per_lot",
+)
 
 
 def _json(raw, label):
@@ -68,10 +76,6 @@ def _json(raw, label):
         return json.loads(raw)
     except (TypeError, ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"invalid archive {label}") from exc
-
-
-def _day_iso(day):
-    return day.isoformat() if isinstance(day, date) else day
 
 
 def _archive_clock(raw, label):
@@ -250,6 +254,8 @@ def _validate_contract_day_rows(rev, day, rows, expected_products):
             raise ValueError("invalid archive contract-day product")
         if product not in expected_products:
             raise ValueError(f"missing archive index cell for {day.isoformat()} {product}")
+        if "subject" in row and row["subject"] != product:
+            raise ValueError("wrong archive contract-day subject")
         actual_products.add(product)
         symbol = row.get("symbol")
         if type(symbol) is not str or not symbol:
@@ -435,6 +441,9 @@ def _validate_cost_rows(rev, cells, raw):
                 raise ValueError(f"invalid archive execution cost field {name}")
         if row["multiplier"] <= 0:
             raise ValueError("invalid archive execution cost multiplier")
+        for name in _COST_FEE_FIELDS:
+            if row[name] != 0:
+                raise ValueError(f"archive zero-cost model cannot carry nonzero {name}")
         key = (day, symbol)
         if key in seen:
             raise ValueError(f"duplicate archive execution cost row {trading} {symbol}")

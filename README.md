@@ -267,3 +267,20 @@ study-window providers. Every pinned provider resolves the same object through
 its module `DAL_PROVIDERS` declaration and its `joseph_dal.providers` entry
 point, and reads retain the original receipt capability, schema, and source
 without network access or credentials.
+
+## Commodity daily archive providers
+
+The file-only `ifind_archive_day`, `ifind_archive_catalog`,
+`ifind_archive_calendar` and `ifind_archive_zero_cost_model` providers read
+retained commodity archive revisions through DAL's read-only legacy adapter.
+`ifind_archive_day` requires `IFIND_RESEARCH_DAY_ROOT` to verify turnover
+lineage against the retained `research-futures-day` source; that capability is
+read only as immutable lineage and is not registered or routed. Coverage
+validation requires every requested day and index cell, exact per-day rows and
+field-level visibility clocks. Consumer admission applies cutoff rules; the
+providers never receive a consumer cutoff. The zero-fee execution-cost model is
+identified explicitly by source `huatai_zero_cost_model` and schema `1`; it
+rejects nonzero or missing fees rather than synthesizing a value. These
+providers resolve the same object through module `DAL_PROVIDERS` declarations
+and `joseph_dal.providers` entry points, without network access, credentials,
+TSL, or synthetic rows.
