@@ -1,15 +1,10 @@
-"""Validate retained QuantAPI date_sequence responses for qualified IH positions."""
+"""Validate retained QuantAPI date_sequence responses for member positions."""
 
 import json
 import re
 from collections import defaultdict
 from datetime import datetime
 from hashlib import sha256
-
-from joseph_api import RevisionFile, RevisionRecord
-from joseph_dal import publish_revision
-
-from .model import SOURCE
 
 SIDES = ("long", "short")
 FIELDS = [f"ths_{side}_vol{suffix}_future" for suffix in ("", "_rank") for side in SIDES]
@@ -115,36 +110,3 @@ def normalize(paths, mapping, qualification_digest):
             }
         reports.append(report)
     return reports
-
-
-def publish_series(paths, mapping, qualification_digest, destination):
-    from joseph_dal.futures_member_positions import (
-        CAPABILITY,
-        PAYLOAD,
-        SCHEMA_VERSION,
-        MemberPositionReport,
-    )
-
-    reports = normalize(paths, mapping, qualification_digest)
-    for report in reports:
-        MemberPositionReport.model_validate_json(json.dumps(report))
-    data = json.dumps(reports, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
-
-    class Export:
-        @staticmethod
-        def export(capability, window, out_dir):
-            (out_dir / PAYLOAD).write_bytes(data)
-            files = (RevisionFile(path=PAYLOAD, digest=sha256(data).hexdigest(), size=len(data)),)
-            digest = RevisionRecord.compute_content_digest(
-                capability, SCHEMA_VERSION, SOURCE, files
-            )
-            return RevisionRecord(
-                capability_id=capability,
-                schema_version=SCHEMA_VERSION,
-                source=SOURCE,
-                revision_id=digest,
-                files=files,
-                content_digest=digest,
-            )
-
-    return publish_revision(Export(), CAPABILITY, None, destination, receipt_name="receipt.json")

@@ -5,7 +5,7 @@ import pytest
 
 from joseph_dal_ifind.member_series import FIELDS, normalize, verify_table
 
-DAY = "2026-03-18"
+DAY = "2025-01-02"
 
 
 def capture(code, rank):
@@ -25,7 +25,7 @@ def capture(code, rank):
             "inputParams": {"params": params},
             "tables": [
                 {
-                    "thscode": "IH2603.CFE",
+                    "thscode": "IH2501.CFE",
                     "time": [DAY],
                     "table": dict(
                         zip(FIELDS, [[20 - rank], [rank - 1], [rank], [21 - rank]], strict=True)
@@ -40,7 +40,7 @@ def capture(code, rank):
         "sha256": sha256(raw).hexdigest(),
         "request": {
             "functionpara": {"Fill": "Blank", "Days": "Tradedays", "Interval": "D"},
-            "codes": "IH2603.CFE",
+            "codes": "IH2501.CFE",
             "startdate": DAY,
             "enddate": DAY,
             "indipara": [{"indicator": f, "indiparams": ["", code]} for f in FIELDS],
@@ -57,7 +57,7 @@ def test_coverage_and_rank_identity(tmp_path):
         path.write_bytes(raw)
         path.with_suffix(".meta").write_text(json.dumps(receipt))
         paths.append(path)
-    mapping = {DAY: "IH2603"}
+    mapping = {DAY: "IH2501"}
     (report,) = normalize(paths, mapping, "a" * 64)
     assert report["long"]["outcome"] == report["short"]["outcome"] == "top20"
     assert report["long"]["rows"][0]["member"] == "1001"
@@ -69,7 +69,7 @@ def test_coverage_and_rank_identity(tmp_path):
     with pytest.raises(ValueError, match="overlapping"):
         normalize(paths + paths, mapping, "a" * 64)
     with pytest.raises(ValueError, match="missing IH"):
-        normalize(paths, {DAY: "IH2606"}, "a" * 64)
+        normalize(paths, {DAY: "IH2502"}, "a" * 64)
 
 
 @pytest.mark.parametrize("change", ["fill", "code", "date", "digest", "member"])
@@ -79,9 +79,9 @@ def test_reject_unqualified_series(change):
     if change == "fill":
         req["functionpara"]["Fill"] = "Previous"
     if change == "code":
-        req["codes"] = "IH2606.CFE"
+        req["codes"] = "IH2502.CFE"
     if change == "date":
-        req["startdate"] = "2026-03-19"
+        req["startdate"] = "2025-01-03"
     if change == "digest":
         raw += b" "
     if change == "member":
@@ -91,12 +91,12 @@ def test_reject_unqualified_series(change):
         verify_table(raw, receipt)
 
 
-@pytest.mark.parametrize("symbol", ["IHX2603", "IH2613", "IH2603"])
+@pytest.mark.parametrize("symbol", ["IHX2603", "IH2613", "IH2501"])
 def test_reject_wrong_root_month_or_quantity_without_rank(tmp_path, symbol):
     raw, receipt = capture("1010", 10)
     payload = json.loads(raw)
     receipt["request"]["codes"] = payload["tables"][0]["thscode"] = symbol + ".CFE"
-    if symbol == "IH2603":
+    if symbol == "IH2501":
         payload["tables"][0]["table"]["ths_long_vol_rank_future"] = [None]
     raw = json.dumps(payload).encode()
     receipt["sha256"] = sha256(raw).hexdigest()

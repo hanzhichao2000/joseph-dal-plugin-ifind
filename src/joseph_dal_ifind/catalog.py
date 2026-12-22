@@ -1,4 +1,4 @@
-"""Validated contract-catalog samples and DAL publication.
+"""Validated future-contract-catalog samples.
 
 Acquisition proof is an in-process guard against accidental publication outside
 ``IfindClient`` acquisition. Private constants and helpers are not a security
@@ -12,19 +12,13 @@ import math
 import re
 import secrets
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
-from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import SHANGHAI, contract_product, post_eod_availability
 from .model import ContractCode, _Payload
 
-CAPABILITY = "contract-catalog"
-SCHEMA = "ifind-contract-catalog-1"
-SOURCE = "ifind-contract-catalog-window"
 Product = Annotated[str, Field(pattern=r"^CFFEX\.[A-Z]{1,3}$")]
 _FIELDS = ("symbol", "product", "listing_date", "maturity_date")
 _QUOTE_HEADER = (
@@ -234,7 +228,7 @@ class CatalogSample(_Payload):
         complete = {(item.day, item.product): item.known_at for item in self.completeness}
         enumerations = {(item.day, item.product): item for item in self.enumerations}
         if any(not _valid_acquisition_proof(item) for item in self.enumerations):
-            raise ValueError("catalog publication requires content-bound client acquisition proof")
+            raise ValueError("catalog validation requires content-bound client acquisition proof")
         if len(enumerations) != len(self.enumerations) or enumerations.keys() != complete.keys():
             raise ValueError("every catalog cell requires exactly one exchange enumeration")
         for key, item in enumerations.items():
@@ -256,81 +250,3 @@ class CatalogSample(_Payload):
             if row.known_at > complete[key]:
                 raise ValueError("catalog row is later than its completeness evidence")
         return self
-
-    def export(self, capability, window, out_dir):
-        self.validate_sample()
-        days = {item.day for item in self.completeness}
-        if capability != CAPABILITY or window != Window(start=min(days), end=max(days)):
-            raise ValueError("export capability or window does not match the catalog sample")
-        encode = lambda value: json.dumps(
-            value, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-        rows = sorted(
-            (row.model_dump(mode="json") for row in self.rows),
-            key=lambda row: (row["known_at"], row["day"], row["symbol"]),
-        )
-        completeness = sorted(
-            (item.model_dump(mode="json") for item in self.completeness),
-            key=lambda item: (item["day"], item["product"]),
-        )
-        payloads = {
-            "coverage.json": encode({"completeness": completeness}),
-            "publication.json": encode({"closed_through": max(days).isoformat()}),
-        }
-        enumeration_records = []
-        for item in sorted(self.enumerations, key=lambda value: (value.day, value.product)):
-            path = f"enumerations/{item.day.isoformat()}-{item.product}.txt"
-            payloads[path] = item.document.encode(item.document_encoding)
-            enumeration_records.append(
-                {
-                    "source": item.source,
-                    "day": item.day.isoformat(),
-                    "product": item.product,
-                    "source_modified_at": item.source_modified_at.isoformat(),
-                    "observed_at": item.observed_at.isoformat(),
-                    "content_digest": item.content_digest,
-                    "content_length": item.content_length,
-                    "transport_security": item.transport_security,
-                    "document_format": item.document_format,
-                    "document_encoding": item.document_encoding,
-                    "archive_url": item.archive_url,
-                    "archive_sha256": item.archive_sha256,
-                    "csv_name": item.csv_name,
-                    "contracts": item.contracts,
-                    "path": path,
-                }
-            )
-        payloads["enumeration.json"] = encode(enumeration_records)
-        for day in days:
-            payloads[f"days/{day.isoformat()}.json"] = encode(
-                [row for row in rows if row["day"] == day.isoformat()]
-            )
-        files = []
-        for path, data in sorted(payloads.items()):
-            destination = out_dir / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            files.append(
-                RevisionFile(path=path, size=len(data), digest=hashlib.sha256(data).hexdigest())
-            )
-        digest = RevisionRecord.compute_content_digest(capability, SCHEMA, SOURCE, files)
-        return RevisionRecord(
-            capability_id=capability,
-            schema_version=SCHEMA,
-            source=SOURCE,
-            revision_id=digest,
-            content_digest=digest,
-            files=tuple(files),
-            window=RevisionWindow(start=min(days), end=max(days)),
-        )
-
-
-def publish_catalog(sample: CatalogSample, destination: Path) -> RevisionRecord:
-    days = {item.day for item in sample.completeness}
-    return publish_revision(
-        sample,
-        CAPABILITY,
-        Window(start=min(days), end=max(days)),
-        destination,
-        receipt_name="receipt.json",
-    )

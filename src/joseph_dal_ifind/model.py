@@ -1,4 +1,4 @@
-"""Normalized CFFEX sample values stored in verified revision payloads."""
+"""Validated vendor response models and credential declarations for iFinD."""
 
 import hashlib
 from datetime import date, datetime, timedelta
@@ -15,19 +15,12 @@ from pydantic import (
     model_validator,
 )
 
-CONTRACT_LIST = "ifind-cffex-contract-list"
-CONTRACT_BARS = "contract-bars-5m"
-INDEX_BARS = "index-bars-5m"
 SOURCE = "ifind"
 AUTH = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
-SCHEMAS = {
-    CONTRACT_LIST: "ifind-contract-list-1",
-    CONTRACT_BARS: "ifind-contract-bars-5m-1",
-    INDEX_BARS: "ifind-index-bars-5m-1",
-}
 ContractCode = Annotated[str, Field(pattern=r"^[A-Z]{1,3}[0-9]{4}\.CFE$")]
-IndexCode = Annotated[str, Field(pattern=r"^[0-9]{6}\.SH$")]
+IndexCode = Annotated[str, Field(pattern=r"^[0-9]{6}\.(?:SH|SZ|BJ)$")]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+_INDEX_PRODUCTS = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}
 
 
 class _Payload(BaseModel):
@@ -125,7 +118,7 @@ class Bars(_Payload):
 class IndexBars(_Payload):
     trade_date: date
     index: IndexCode
-    product: Literal["IF", "IC", "IM"]
+    product: Literal["IF", "IC", "IM"] | None = None
     start: datetime
     end: datetime
     timestamp_label: Literal["bar-end"] = "bar-end"
@@ -151,8 +144,7 @@ class IndexBars(_Payload):
 
     @model_validator(mode="after")
     def validate_visibility(self) -> Self:
-        expected = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}
-        if self.index != expected[self.product]:
+        if self.product is not None and self.index != _INDEX_PRODUCTS[self.product]:
             raise ValueError("index identity does not match its futures product")
         if self.availability_convention is not None and (
             self.observed_at is None or self.observed_at < max(row.timestamp for row in self.rows)

@@ -9,8 +9,10 @@ from datetime import date
 
 from .client import DAILY_ENDPOINT, IfindClient, IfindError
 from .contract_day import contract_product, validate_closed_trade_date
-from .index_daily_bars import FIELDS
 from .shfe_units import UnitEvidenceRequired, UnitProfile, validate_profile  # noqa: F401
+
+FIELDS = ("open", "high", "low", "close", "volume", "amount")
+INDEX_DAILY_FIELDS = FIELDS
 
 
 def fetch_daily(

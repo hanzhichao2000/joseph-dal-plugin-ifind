@@ -1,32 +1,21 @@
-"""Validated execution-cost samples and row acquisition."""
+"""Validated execution-cost rows and the standard DAL row-provider factory."""
 
 import hashlib
 import json
-from collections.abc import Mapping
 from datetime import date
-from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from joseph_api import RevisionRecord, RevisionWindow
+from joseph_dal.capability_ids import EXECUTION_COSTS as CAPABILITY
 from joseph_dal.coverage import CoverageCell
-from joseph_dal.republication import revision_identity
 from joseph_dal.row_provider import RowProviderFactory, RowProviderSpec
-from joseph_dal.schemas import EXECUTION_COSTS
-from joseph_dal.verify import AdmittedRevision, admit_receipt_file
+from joseph_dal.schemas import EXECUTION_COSTS as EXECUTION_COSTS_SCHEMA
 from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import _normalized_symbol, contract_product, preopen_availability
 from .model import AUTH, ContractCode, Number, _Payload
 
-CAPABILITY = "execution-costs"
-SCHEMA = "1"
-SOURCE = "ifind-execution-costs-window"
 Nonnegative = Annotated[Number, Field(ge=0)]
 Positive = Annotated[Number, Field(gt=0)]
-
-
-def _encode(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
 class ExecutionCostRow(_Payload):
@@ -118,45 +107,6 @@ class ExecutionCostSample(_Payload):
         return self
 
 
-def daily_cost_rows(
-    sources: Mapping[Path, RevisionRecord],
-    *,
-    trading_day: date,
-    expected_products: set[str] | frozenset[str],
-) -> RowProviderSpec:
-    """Project pinned raw receipts into pre-open consumer rows for one day."""
-    if not sources or not expected_products:
-        raise ValueError("daily fees require pinned inputs and expected products")
-    products = set()
-    rows = {}
-    lineage = []
-    for root, pin in sources.items():
-        if not isinstance(pin, RevisionRecord):
-            raise TypeError("a trusted revision record is required for each source")
-        raw = admit_receipt_file(root, "receipt.json", pin)
-        sample = _read_daily_sample(raw, trading_day)
-        evidence = {item.symbol: item.model_dump(mode="json") for item in sample.provenance}
-        original = revision_identity(raw.record)
-        for row in sample.rows:
-            products.add(contract_product(row.symbol))
-            if row.known_at > preopen_availability(trading_day):
-                raise ValueError("execution costs unavailable at pre-open")
-            symbol = _normalized_symbol(row.symbol)
-            if symbol in rows:
-                raise ValueError("duplicate consumer symbol for trading day")
-            rows[symbol] = _cost_row(row, evidence[row.symbol], original)
-        lineage.append(original)
-    if products != expected_products:
-        raise ValueError("execution-cost products differ from expected products")
-
-    def fetch(cells):
-        if cells != {CoverageCell(CAPABILITY, trading_day, None)}:
-            raise ValueError("expected one matching cost day")
-        return [rows[symbol] for symbol in sorted(rows)]
-
-    return _spec(fetch, sorted(lineage, key=lambda r: r["record_digest"]), ("file",))
-
-
 def _cost_row(row, evidence, original=None):
     data = row.model_dump(mode="json")
     provenance = {"acquisition": evidence}
@@ -171,95 +121,106 @@ def _cost_row(row, evidence, original=None):
     return data
 
 
-def _spec(fetch, identity, transports, *, auth_source=None):
-    return RowProviderSpec(
-        provider_id="ifind_execution_costs",
-        capability_id=CAPABILITY,
-        fields=EXECUTION_COSTS.fields,
-        pit_fields=EXECUTION_COSTS.pit_fields,
-        cell_key=lambda row: CoverageCell(CAPABILITY, row["day"], None),
-        source_identity="ifind_execution_costs:" + hashlib.sha256(_encode(identity)).hexdigest(),
-        fetch=fetch,
-        transports=transports,
-        auth_source=auth_source,
-    )
+def _encode_identity(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _create(*, credentials, contracts_by_day, historical_database=False):
-    if (
-        type(historical_database) is not bool
-        or not isinstance(contracts_by_day, dict)
-        or not contracts_by_day
-    ):
-        raise ValueError("expected contracts_by_day and boolean historical_database")
+def _canonical_plan(contracts_by_day):
+    if contracts_by_day is None:
+        return None
+    if not isinstance(contracts_by_day, dict):
+        raise TypeError("contracts_by_day must map ISO dates to contract lists")
+    if not contracts_by_day:
+        return {}
     plan = {}
     for text, codes in contracts_by_day.items():
-        day = date.fromisoformat(text)
+        if not isinstance(text, str):
+            raise TypeError("contracts_by_day keys must be ISO dates")
+        try:
+            day = date.fromisoformat(text)
+        except ValueError:
+            raise TypeError("contracts_by_day keys must be ISO dates") from None
+        if day.isoformat() != text:
+            raise ValueError("contracts_by_day keys must be canonical ISO dates")
         if (
-            day.isoformat() != text
-            or not isinstance(codes, list)
+            not isinstance(codes, (list, tuple))
             or not codes
+            or any(not isinstance(code, str) for code in codes)
             or len(set(codes)) != len(codes)
         ):
             raise ValueError("contracts_by_day requires unique contracts per ISO date")
         for code in codes:
             contract_product(code)
         plan[day] = tuple(sorted(codes))
+    return plan
+
+
+def _plan_identity(plan):
+    if plan is None:
+        return None
+    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
+
+
+def _source_identity(plan, historical_database):
+    identity = {
+        "contracts_by_day": _plan_identity(plan),
+        "historical_database": historical_database,
+    }
+    return "ifind-execution-costs:" + hashlib.sha256(_encode_identity(identity)).hexdigest()
+
+
+def _create(*, credentials, contracts_by_day=None, historical_database=False):
+    if type(historical_database) is not bool:
+        raise ValueError("historical_database must be a bool")
+    plan = _canonical_plan(contracts_by_day)
+    source = _source_identity(plan, historical_database)
+    state = {}
+
+    def resolve_token():
+        if "token" not in state:
+            resolved = credentials()
+            state["auth_source"] = resolved.auth_source.as_dict()
+            state["token"] = resolved.field("refresh_token")
+        return state["token"]
 
     def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return ()
+        if not plan:
+            raise ValueError("ifind_execution_costs is unconfigured: set contracts_by_day")
+        for cell in cells:
+            if (
+                cell.capability_id != CAPABILITY
+                or cell.day is None
+                or cell.symbol is not None
+                or cell.day not in plan
+            ):
+                raise ValueError("unconfigured execution-cost demand")
         from .client import IfindClient
         from .row_fetch import fetch_execution_costs
 
-        if not cells:
-            return ()
-        if any(
-            cell.day not in plan or cell.capability_id != CAPABILITY or cell.symbol is not None
-            for cell in cells
-        ):
-            raise ValueError("unconfigured execution-cost demand")
-        client = IfindClient(credentials().field("refresh_token"))
+        client = IfindClient(resolve_token())
         return fetch_execution_costs(
-            cells, client=client, contracts_by_day=plan, historical_database=historical_database
+            cells,
+            client=client,
+            contracts_by_day=plan,
+            historical_database=historical_database,
         )
 
-    return _spec(
-        fetch,
-        {
-            "contracts": {day.isoformat(): codes for day, codes in plan.items()},
-            "historical_database": historical_database,
-        },
-        ("live", "file"),
-        auth_source=lambda: credentials().auth_source.as_dict(),
+    return RowProviderSpec(
+        provider_id="ifind_execution_costs",
+        capability_id=CAPABILITY,
+        fields=EXECUTION_COSTS_SCHEMA.fields,
+        pit_fields=EXECUTION_COSTS_SCHEMA.pit_fields,
+        cell_key=lambda row: CoverageCell(CAPABILITY, row["day"], None),
+        source_identity=source,
+        fetch=fetch,
+        transports=("live", "file"),
+        auth_source=lambda: state.get("auth_source"),
     )
 
 
 factory = RowProviderFactory(
     "ifind_execution_costs", CAPABILITY, _create, credential_declaration=AUTH
 )
-
-
-def _read_daily_sample(raw: AdmittedRevision, trading_day: date) -> ExecutionCostSample:
-    record = raw.record
-    if (record.capability_id, record.schema_version, record.source) != (CAPABILITY, SCHEMA, SOURCE):
-        raise ValueError("expected a raw execution-cost revision")
-    if record.window != RevisionWindow(start=trading_day, end=trading_day):
-        raise ValueError("execution-cost window differs from trading day")
-    day = trading_day.isoformat()
-    rows = raw.read_bytes("execution-costs.json")
-    provenance = raw.read_bytes("acquisition-provenance.json")
-    # Require the canonical raw publisher format. Duplicate JSON keys or divergent
-    # daily rows must not become a different valid projection after decoding.
-    if (
-        raw.read_bytes(f"days/{day}.json") != rows
-        or raw.read_bytes("coverage.json") != _encode({"days": [day]})
-        or raw.read_bytes("publication.json") != _encode({"closed_through": day})
-        or rows != _encode(json.loads(rows))
-        or provenance != _encode(json.loads(provenance))
-    ):
-        raise ValueError("inconsistent daily fee payload or coverage")
-    sample = ExecutionCostSample.model_validate_json(
-        _encode({"rows": json.loads(rows), "provenance": json.loads(provenance)}), strict=True
-    )
-    if any(row.trading_date != trading_day for row in sample.rows):
-        raise ValueError("execution-cost row differs from trading day")
-    return sample

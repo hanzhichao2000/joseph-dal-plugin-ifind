@@ -8,13 +8,14 @@ from joseph_dal_ifind import member_sample as sample
 
 def test_qualified_requests(tmp_path):
     calls = []
+    pairs = (("IH2501", "2025-01-02"), ("IH2502", "2025-01-03"))
     mapping = {
-        (contract, day.replace("-", ""), side, rank): (
+        (contract, day, side, rank): (
             f"{side}{rank}",
             str((1000 if side == "long" else 2000) + rank),
             20 - rank,
         )
-        for contract, day in sample.DAYS
+        for contract, day in pairs
         for side in sample.SIDES
         for rank in range(1, 21)
     }
@@ -59,11 +60,12 @@ def test_qualified_requests(tmp_path):
             )
         )
 
-    reports = sample.normalize(tmp_path, mapping, capture)
+    reports = sample.normalize(tmp_path, mapping, capture, qualification_digest="a" * 64)
     assert len(calls) == 80
-    assert reports == sample.normalize(tmp_path, mapping)
+    assert reports == sample.normalize(tmp_path, mapping, qualification_digest="a" * 64)
     for report in reports:
         assert "available_at" not in report
+        assert report["evidence_sha256"][0] == "a" * 64
         assert len(report["evidence_sha256"]) == 81
         for side in sample.SIDES:
             assert report[side]["rows"][-1] == {
@@ -87,8 +89,13 @@ def test_qualified_requests(tmp_path):
             sample.normalize(tmp_path, mapping)
 
 
-def test_unknown_reference(tmp_path):
-    path = tmp_path / "unknown"
+def test_reference_requires_independent_digest(tmp_path):
+    path = tmp_path / "mapping.csv"
+    path.write_bytes(b"IH2501,2025-01-02,long,1,name,1001,0\n")
+    digest = sha256(path.read_bytes()).hexdigest()
+    assert sample.reference(path, digest)
     path.write_bytes(b"")
     with pytest.raises(ValueError, match="unqualified"):
-        sample.reference(path)
+        sample.reference(path, digest)
+    with pytest.raises(ValueError, match="64 hexadecimal"):
+        sample.reference(path, "bad")

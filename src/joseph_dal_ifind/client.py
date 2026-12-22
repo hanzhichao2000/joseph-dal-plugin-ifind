@@ -207,7 +207,7 @@ class IfindClient:
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
-        raise IfindError("iFinD returned invalid or mismatched contract-day values")
+        raise IfindError("iFinD returned invalid or mismatched contract day values")
 
     def fetch_contract_days(
         self,
@@ -249,7 +249,7 @@ class IfindClient:
             for code in codes:
                 daily_values = {name: _single_value(daily_tables[code], name) for name in FIELDS}
                 if all(value is None for value in daily_values.values()):
-                    raise ValueError("empty contract-day quotes")
+                    raise ValueError("empty contract day quotes")
                 samples.append(
                     self._parse_contract_day(
                         trade_date,
@@ -262,7 +262,7 @@ class IfindClient:
                 )
             return tuple(samples)
         except (KeyError, TypeError, ValueError, OverflowError):
-            raise IfindError("iFinD returned invalid or incomplete contract-day rows") from None
+            raise IfindError("iFinD returned invalid or incomplete contract day rows") from None
 
     @staticmethod
     def _parse_contract_day(
@@ -324,7 +324,7 @@ class IfindClient:
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
-        raise IfindError("iFinD returned invalid or mismatched contract-day values")
+        raise IfindError("iFinD returned invalid or mismatched contract day values")
 
     def fetch_execution_costs(
         self,

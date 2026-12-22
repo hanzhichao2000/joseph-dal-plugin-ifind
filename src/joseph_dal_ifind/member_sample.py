@@ -1,15 +1,15 @@
-"""Acquire or publish the two qualified QuantAPI contract days."""
+"""Capture and normalize retained QuantAPI member-position contract days."""
 
 import argparse
 import csv
 import json
+import re
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from urllib.request import Request, build_opener
 
-from joseph_api import RevisionFile, RevisionRecord, resolve_auth
-from joseph_dal import publish_revision
+from joseph_api import resolve_auth
 
 from .client import (
     BASE_URL,
@@ -19,19 +19,20 @@ from .client import (
     _NoRedirect,
     _post,
 )
-from .model import SOURCE
-from .provider import IfindProvider
+from .model import AUTH
 
-# Private qualification table binds each source name and member code to the
-# independently checked exchange rank and quantity in contracts.
-REFERENCE = "b5763c8a0a5446d138bdb17fdaf0eedf0047e57e33835e8c0f9808d60e44ead4"
-DAYS = (("IH2603", "2026-03-18"), ("IH2606", "2026-03-19"))
 SIDES = ("long", "short")
 
 
-def reference(path):
+def reference(path, expected_sha256):
+    """Load a caller-qualified member mapping after checking its digest."""
+    if (
+        not isinstance(expected_sha256, str)
+        or re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256) is None
+    ):
+        raise ValueError("expected mapping SHA-256 must be 64 hexadecimal characters")
     raw = path.read_bytes()
-    if sha256(raw).hexdigest() != REFERENCE:
+    if sha256(raw).hexdigest() != expected_sha256.lower():
         raise ValueError("unqualified member mapping")
     return {
         (s, d, side, int(i)): (name, code, int(q))
@@ -41,7 +42,7 @@ def reference(path):
 
 def live_capture(directory):
     directory.mkdir(mode=0o700)
-    secret = resolve_auth(IfindProvider.auth).field("refresh_token")
+    secret = resolve_auth(AUTH).field("refresh_token")
     token = _post("get_access_token", "refresh_token", secret)["data"]["access_token"]
     if not isinstance(token, str) or not token:
         raise IfindError("missing access token")
@@ -114,15 +115,16 @@ def read_response(path, payload, evidence, clocks):
     return values
 
 
-def normalize(directory, mapping, capture=None):
+def normalize(directory, mapping, capture=None, *, qualification_digest=None):
+    pairs = sorted({(contract, day) for contract, day, _side, _rank in mapping})
     reports = []
-    for contract, day in DAYS:
+    for contract, day in pairs:
         symbol = contract + ".CFE"
-        evidence = [REFERENCE]
+        evidence = [qualification_digest] if qualification_digest is not None else []
         clocks = []
         rows = {side: [] for side in SIDES}
         for rank in range(1, 21):
-            expected = {side: mapping[contract, day.replace("-", ""), side, rank] for side in SIDES}
+            expected = {side: mapping[contract, day, side, rank] for side in SIDES}
             names = [("ths_oi_" + side[0] + "name_future", str(rank)) for side in SIDES]
             qty = [
                 (f"ths_{side}_vol{suffix}_future", expected[side][1])
@@ -174,52 +176,17 @@ def normalize(directory, mapping, capture=None):
     return reports
 
 
-def publish(directory, mapping_path, destination):
-    from joseph_dal.futures_member_positions import (
-        CAPABILITY,
-        PAYLOAD,
-        SCHEMA_VERSION,
-        MemberPositionReport,
-    )
-
-    reports = normalize(directory, reference(mapping_path))
-    for report in reports:
-        MemberPositionReport.model_validate_json(json.dumps(report))
-    data = json.dumps(reports, sort_keys=True, allow_nan=False).encode()
-
-    class Export:
-        @staticmethod
-        def export(capability, window, out_dir):
-            (out_dir / PAYLOAD).write_bytes(data)
-            files = (RevisionFile(path=PAYLOAD, digest=sha256(data).hexdigest(), size=len(data)),)
-            digest = RevisionRecord.compute_content_digest(
-                capability, SCHEMA_VERSION, SOURCE, files
-            )
-            return RevisionRecord(
-                capability_id=capability,
-                schema_version=SCHEMA_VERSION,
-                source=SOURCE,
-                revision_id=digest,
-                files=files,
-                content_digest=digest,
-            )
-
-    return publish_revision(Export(), CAPABILITY, None, destination, receipt_name="receipt.json")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mapping", type=Path)
     parser.add_argument("directory", type=Path)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--acquire", action="store_true")
-    mode.add_argument("--publish", type=Path)
+    parser.add_argument("--acquire", action="store_true")
+    parser.add_argument("--mapping-sha256", help="independently verified mapping digest")
     args = parser.parse_args()
-    if args.acquire:
-        mapping = reference(args.mapping)
-        normalize(args.directory, mapping, live_capture(args.directory))
-    else:
-        print(publish(args.directory, args.mapping, args.publish).to_json())
+    if not args.acquire or not args.mapping_sha256:
+        parser.error("--acquire and --mapping-sha256 are required")
+    mapping = reference(args.mapping, args.mapping_sha256)
+    normalize(args.directory, mapping, live_capture(args.directory))
 
 
 if __name__ == "__main__":

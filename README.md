@@ -1,241 +1,202 @@
 # joseph-dal-ifind
 
-## Declared availability clocks
+iFinD provider plugin for the Joseph DAL row-provider contract. The plugin supplies
+canonical rows, field clocks, units, mappings, missing diagnostics and source evidence
+from vendor responses or explicitly authorized retained raw files. DAL owns revision
+directories, partition manifests, receipts, expected records, lineage, version writes
+and migration; this package does not publish, pin or replay revisions and registers no
+legacy adapters.
 
-For daily post-EOD data with unknown source publication time, 17:00
-Asia/Shanghai is a declared backtest assumption, not a measured arrival time.
-Explicit later clocks, including existing 18:00 revisions, are preserved. The
-fee convention remains 09:00 and bar availability remains at bar end. Label
-outputs using this assumption: `database post-EOD convention; not historical real-time arrival proof.`
+## Scope
 
-## Dated index constituents
+This package supports CFFEX futures inputs only (vendor `.CFE` contracts normalized to
+the canonical exchange-qualified daily identity such as `CFFEX.IF2612`). DCE, SHFE,
+CZCE, INE and GFEX commodity daily/contract inputs are not supported by this migration;
+DCE/SHFE commodity daily connectivity is a separate component gap and affected commodity
+strategies remain stopped here.
 
-The bounded `publish-index-constituents` command queries one index and trading date
-through iFinD `data_pool` (`p03291`). It supports SSE 50 (`000016.SH`, block
-`001005260`) and CSI 300 (`000300.SH`, block `001005290`). For CSI 300, the
-observed 2023-12-11 list matches the 2023 year-end ETF holdings; that later
-comparison does not establish historical availability or same-day completeness.
-Other index mappings are not assumed to be supported.
-Use a private destination only where the account terms allow storage:
+## Installation and credentials
+
+Use the repository lock with `uv` and the environment's Python. A normal locked sync
+does not update `uv.lock`:
 
 ```sh
-joseph-ifind publish-index-constituents /private/path/sample \
-  --index 000016.SH --trade-date 2023-12-11
+uv lock --check
+uv sync --locked --no-editable --extra dev --reinstall-package joseph-dal-ifind
 ```
 
-`joseph_dal_ifind.index_constituents.read_published` verifies the stored revision
-and returns its observation for a retrospective lookup. The installed
-`ifind_index_constituents` DAL provider admits that same revision. The provider
-has no verified historical availability clock or independent completeness
-certification for arbitrary dates, so `known_at` is null and `complete` is false.
-The point-in-time DAL reader therefore reports an incomplete-membership gap;
-a retrospective list does not establish what was known at a past decision time.
-No weights are supplied. Invalid, duplicate or empty responses fail rather than
-being treated as a complete empty index. There is one source call per date and
-no automatic retries. Use explicitly pinned revisions; closed-week cache
-reuse is unsupported because the provider cannot establish that boundary.
+Live providers declare the `ifind` credential `refresh_token` through DAL's
+`AuthDeclaration` and resolve it lazily at fetch time through DAL's standard credential
+sources. Credentials never belong in provider settings, and discovery with empty provider
+settings performs no credential lookup and no network access. Settings-dependent fetches
+validate their settings and demand before credential resolution.
 
-## Published daily stock observations
+## Provider inventory
 
-The file-only `ifind_stock_bars` provider reads previously published
-`ifind-stock-daily-1` revisions through the existing DAL `daily_bars` preflight
-and stream interfaces. Use `open_stock_bars_stream(preflight_result.revisions)`
-to order multiple revisions by acquisition time. Coverage contains only returned
-stock/date rows with all seven fields; missing dates and incomplete rows remain
-gaps. Rows include iFinD `preClose`, OHLC,
-volume and amount, with the original `CPS=1` request labelled
-`ifind-CPS-1`; the label does not assert a verified adjustment convention.
-The stream timestamp is the UTC acquisition time, while each row's `known_at`
-is null. A retained observation therefore does not assert that these values
-were visible at an earlier historical decision time. This provider reads local
-revisions only and does not acquire or retry data. Automatic closed-week cache
-reuse is unsupported; supply explicit pinned revisions.
+Provider objects are exposed in `joseph_dal_ifind.providers.DAL_PROVIDERS` and through
+matching `joseph_dal.providers` entry points that resolve the same objects. All use DAL
+`RowProviderFactory`/`RowProviderSpec` discovery and canonical capability IDs from
+`joseph_dal.capability_ids`.
 
-## Published daily index observations
+| Provider ID | Capability | Transport | Optional settings |
+| --- | --- | --- | --- |
+| `ifind_calendar` | `trading-calendar` | live, file | `trusted_cffex_http`, `reuse_history_archive` |
+| `ifind_contract_day` | `future-bar` | live, file | `contracts_by_day`, `historical_database` |
+| `ifind_contract_catalog` | `future-contract-catalog` | live, file | `historical_database`, `trusted_cffex_http`, `reuse_history_archive` |
+| `ifind_contract_observation` | `contract-observation` | live, file | `historical_database` |
+| `ifind_execution_costs` | `execution-costs` | live, file | `contracts_by_day`, `historical_database` |
+| `ifind_contract_bars` | `future-bar-minute` | live, file | `contracts_by_day`, `session_start`, `session_end`, `historical_database` |
+| `ifind_index_bars` | `spot-bar-minute` | live, file | `session_start`, `session_end`, `historical_database` |
+| `ifind_contract_authority` | `future-contract-authority` | file | none |
+| `ifind_index_daily_bars` | `spot-bar` | live, file | none |
+| `ifind_index_constituents` | `index-constituents` | live, file | `index_codes` |
+| `ifind_member_positions` | `future-member-positions` | file | `paths`, `mapping`, `qualification_digest` |
 
-The file-only `ifind_index_daily_bars` provider reads pinned `index_bars`
-revisions with schema `ifind-index-daily-1`. This is distinct from the existing
-five-minute `ifind_index_bars` provider. Use `open_index_daily_stream` for
-multi-revision reads. Coverage requires all six OHLC, volume and amount
-fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
-stream time is a conservative local capture time, not proof of historical
-availability. Automatic closed-week cache reuse is unsupported.
+Minute providers declare `supported_intervals=(5,)` and emit cells with an explicit
+`interval=5`. Missing intervals are rejected by DAL's cell validation, and unsupported
+intervals (for example 3 minutes) are rejected by DAL preflight before any fetch.
 
-## Daily contract and spot batch
+### Entry-point inventory
 
-For an authorized closed interval, call
-`joseph_dal_ifind.daily_quotes.fetch_daily(client, symbols, start, end)`
-with an existing `IfindClient`, physical CFFEX or SHFE codes or SH/SZ spot index codes,
-and inclusive dates. One `cmd_history_quotation` query requests distinct
-symbols with `Interval=D`, `CPS=1` and `Fill=Omit`. The caller sizes each
-batch within the client response limit and checks exact expected coverage.
-Omitted symbols and dates remain gaps. For CFFEX and spot indices, rows with null
-fields remain gaps; SHFE rows with any null field are rejected. Invalid responses
-fail without retries.
+Kept row providers are the eleven IDs in the table above. The independent
+`ifind_futures` universe-filter entry point is unchanged.
 
-Each row contains symbol, ISO day, OHLC, volume, reported amount and
-`known_at=None`. Values retain provider units. Confirm units, price basis,
-listing evidence and publication times independently before using a historical
-snapshot. The helper neither publishes data nor changes file-only providers.
+Dropped provider entry points: `ifind` (legacy DataProvider), `ifind_futures_replay`,
+`ifind_index_constituents_live` and `ifind_stock_bars`. There is no replacement
+stock-daily provider. The console script `joseph-ifind` was also removed. Plugin-side
+pinned revision modules and legacy-adapter registration are absent; DAL owns revisions,
+receipts and lineage.
 
-`fetch_shfe_daily` is the strict physical SHFE adapter. The caller supplies the
-complete, independently established `expected_days` calendar inside the requested
-interval. Missing or unexpected dates, incomplete rows, duplicate dates and malformed
-values fail; `Fill=Omit` does not turn a missing day into a zero. Raw values retain
-unknown units by default. With `normalize=True`, the caller must explicitly supply a
-verified `UnitProfile` covering the same contract, whole requested range and all six
-fields, with nonempty evidence. The currently supported profile specifies price in
-CNY/tonne, volume in lots and amount in CNY 10,000; only then is a separate
-`normalized` amount in CNY calculated, preserving the original value. A profile is a
-caller assertion, not supplier certification. No evidence or calendar is inferred from
-code syntax, and the previously observed RB2505 sample does not establish units for
-other contracts or dates. This helper does not publish observations.
+### Settings contracts
 
-## Offline SHFE daily replay
+Settings are JSON-friendly and optional during discovery. Source identity includes every
+row-affecting setting, so different contract plans, session bounds or mappings do not share
+revisions.
 
-`joseph_dal_ifind.futures_daily_replay.publish_replay` publishes a private,
-content-pinned `ifind` futures-bars revision with Parquet bars and metadata.
-Supply an independent expected trading calendar, the six raw fields, a matching
-unit profile, request and source SHA-256 hashes, and the actual UTC capture time.
-The retained record is the independent pin for `read_replay`. The provider is
-`ifind_futures_replay`. Missing rows and fields are errors; the source unit for
-amount is CNY 10,000 and the stored value is not normalized.
+- `contracts_by_day`: object mapping canonical ISO dates to nonempty unique lists of
+  CFFEX vendor contract codes, for example
+  `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars select the contracts whose product
+  matches the requested product cell. Daily rows accept either a product-batch cell
+  (`IF`) or a canonical physical cell (`CFFEX.IF2501`); raw vendor symbols such as
+  `IF2501.CFE` are rejected as cell identities before credentials are resolved. An absent
+  or empty plan is accepted at discovery and fails at fetch with a readable error naming
+  `contracts_by_day`.
+- `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
+  `Asia/Shanghai` for minute bars. Defaults are `09:30` and `15:00`; both must align to the
+  five-minute grid with start before end.
+- `historical_database`: boolean selecting the vendor historical-database request mode and
+  its declared clock convention where that mode is supported.
+- `index_codes`: object mapping a requested snapshot cell symbol to a supported iFinD
+  data-pool index code for constituent acquisition. Unmapped cells fail at fetch before
+  credentials are resolved.
+- `paths`, `mapping` and `qualification_digest`: retained local raw member-series response
+  paths, a canonical ISO-date-to-physical-contract mapping (for example
+  `{"2025-01-02": "IH2501"}`), and the independently verified qualification manifest
+  digest. Member-position decoding reads only those retained files and never contacts the
+  vendor.
+- `trusted_cffex_http` and `reuse_history_archive`: explicit transport trust and optional
+  in-memory monthly archive reuse for CFFEX calendar and catalog reads.
 
-The synthetic 09:00–15:00 Shanghai replay clock ends at 15:00 and assigns
-`known_at` to that end solely for experiments. `pit.mode=not_applicable` means
-this is **not** evidence that the historical data was available at that time;
-`fetched_at` is retained separately. The clock is not an exchange session
-schedule and must not be used as evidence of tradable opening observations.
-
-## Optional monthly archive reuse
-
-For a sequential historical batch, construct one `IfindClient` with
-`reuse_history_archive=True`. Calendar and historical catalog reads can share
-the last validated CFFEX monthly ZIP in memory. A hit checks the archive URL,
-SHA-256 and the same explicit plaintext transport trust requirement. Each
-catalog request still validates the requested daily CSV and product, and
-retains the original ZIP observation time. This option does not cache iFinD
-metadata requests. It defaults to off and writes nothing to disk.
-
-## Explicit live constituent gaps
-
-`ifind_index_constituents_live` is an opt-in DAL batch provider for a single
-explicitly authorized index/date gap. It calls the same iFinD data-pool source
-once and publishes a private revision. The existing file-only
-`ifind_index_constituents` provider remains available. An exclusive claim in
-the caller's target directory prevents a second dispatch of the same coordinate
-in that directory, including after an uncertain failure; use pinned replay to
-read the retained revision offline. The provider does not retry automatically.
-The raw observation still has `complete=False` and `known_at=None`: acquisition
-can fill a raw-source gap but does not certify a point-in-time constituent set.
-
-## Execution costs
-
-The installed `ifind_execution_costs` entry in `joseph_dal_ifind.capabilities`
-supplies rows to DAL. For an authorized acquisition, configure the exact physical
-contracts for each day in a JSON source-data file. For example,
+For example, a DAL source-data file can configure rows for offline or authorized acquisition:
 
 ```json
-{"dal":{"providers":{"ifind_execution_costs":{
-  "contracts_by_day":{"2026-12-11":["IF2612.CFE","IF2701.CFE"]},
-  "historical_database":true
-}}}}
+{"dal":{"providers":{
+  "ifind_contract_day":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"historical_database":true},
+  "ifind_execution_costs":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"historical_database":true},
+  "ifind_contract_bars":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"session_start":"09:30","session_end":"15:00"},
+  "ifind_index_bars":{"session_start":"09:30","session_end":"15:00"},
+  "ifind_index_constituents":{"index_codes":{"000016.SH":"000016.SH"}},
+  "ifind_member_positions":{"paths":["retained/member.json"],"mapping":{"2025-01-02":"IH2501"},"qualification_digest":"0000000000000000000000000000000000000000000000000000000000000000"}
+}}}
 ```
 
-Use DAL ingest with `--provider ifind_execution_costs --capability execution-costs`,
-`--source-data source.json` and `--cells '[{"day":"2026-12-11","symbol":null}]'`.
-This live request can incur vendor charges. DAL resolves credentials at acquisition.
-Keep credentials out of source settings. The contract list and clock convention
-determine the revision source. Supply all contracts needed for each day.
-
-The default clock is the actual observation time. Historical database mode uses
-09:00 Asia/Shanghai as a convention for effective-day fees. The row's
-`provenance.acquisition` retains the observation time, original contract code,
-fee units and null mappings. Read fees with
-`ExecutionCostInputs(revision).fee("CFFEX.IF2612", day, at)`.
-
-Offline runs require independently verified fee pins. Select only the needed
-provider IDs during batch discovery. For existing JSON revisions use
-`legacy_registration("ifind_execution_costs")` with the expected cost record.
-To combine historical raw receipts, pass
-`daily_cost_rows({if_root: if_pin, ic_root: ic_pin}, trading_day=day,
-expected_products={"IF", "IC"})` to DAL's `register_row_provider` with
-`registry=default_registry()`. The projection verifies source pins, product
-coverage, unique symbols and pre-open visibility. Each row retains its original
-receipt identity and raw acquisition values. A contract-authority pin alone
-cannot establish execution costs.
-
-## Physical futures member positions
-
-The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
-Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
-([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
-The DAL dependency tracks upstream `main` during development. The lock records
-the exact commit used for row discovery and execution-cost reads. DAL provides
-the built-in `futures` filter. The iFinD adapter remains `ifind_futures`. Activate
-only one of them in a configuration: they own the same selectors. New futures
-receipts record the `joseph-dal` distribution version; earlier receipts may
-record the retired provider version and are not rewritten by this migration.
-To actively select the latest DAL main, refresh with:
+DAL ingest publishes the provider's rows through its standard layout:
 
 ```sh
-uv lock --refresh --upgrade-package joseph-dal
+joseph-dal ingest --provider ifind_execution_costs --capability execution-costs \
+  --source-data source.json --cells '[{"day":"2025-01-02","symbol":null}]'
 ```
 
-Confirm the commit resolved in `uv.lock` matches the intended DAL main before
-installing. Install the locked versions with `uv sync --locked --no-editable` and use the
-environment's Python for the commands below. A normal locked sync does not
-update the lock. Installing a wheel with pip does not read `uv.lock`, so a
-`main` declaration alone does not identify the installed commit. Offline replay
-requires no credential.
+Minute cells require the explicit interval:
+`'[{"day":"2025-01-02","symbol":"IF","interval":5}]'` for contract bars or
+`'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for index bars.
 
-For the two qualified IH days use an authorized private capture directory
-and the reviewed mapping CSV. Only `--acquire` loads the refresh token via
-the standard credential provider and calls the data service. It sends at most
-80 data requests with no automatic retry. Keep partial captures for diagnosis.
+## Row semantics
+
+- `future-bar`: daily rows carry the canonical exchange-qualified contract symbol
+  (`CFFEX.IF2612`), product (`IF`), OHLC, volume, open interest, settlement, lifecycle
+  dates, multiplier and optional margin rate. A product-batch cell (`IF`) returns rows
+  for every configured contract of that product/day, with a `subject` marker equal to
+  the product and `row.symbol` set to the canonical physical identity; multiple rows per
+  product cell are supported by DAL row storage. A canonical physical cell
+  (`CFFEX.IF2612`) returns exactly one row with `row.symbol == cell.symbol` and no
+  product-batch marker. Raw vendor symbols (`IF2612.CFE`) are not accepted as demand
+  identities. Turnover is probed separately: a positive vendor amount is
+  `vendor_reported`; an absent amount is estimated only from volume, multiplier and
+  typical price with explicit estimator metadata, otherwise named in `missing`.
+  Historical-database mode uses the declared post-EOD convention; live mode uses the
+  local acquisition clock.
+- `future-contract-catalog`: rows carry product (`CFFEX.IF`), canonical physical
+  `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
+  canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
+  admission project directly to canonical physical cells. A complete empty product cell is
+  attested as covered-empty rather than missing.
+- `contract-observation`: cells require the canonical physical identity (`CFFEX.IF2612`);
+  raw vendor `.CFE` cells are rejected before credentials. The provider maps the canonical
+  cell to the vendor contract only for the internal vendor call, verifies returned
+  contract/day identity, and emits `open_interest`, `volume` and `close` with source field
+  clocks and canonical `symbol`; missing values fail closed.
+- `execution-costs`: rows carry fee components, raw acquisition provenance and either the
+  observed clock or the historical effective-day pre-open convention. Rows are compatible
+  with DAL `ExecutionCostInputs`.
+- `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` and OHLCV for the
+  product cell at explicit interval 5.
+- `spot-bar-minute`: index rows use exchange-qualified index symbols as both cell and
+  instrument identity, with explicit interval 5 and `asset_type="INDEX"`,
+  `tradable=False`. They are distinct from tradable spot identities.
+- `spot-bar`: daily index observations keep exchange-qualified index identity,
+  `asset_type="INDEX"`, `tradable=False`, `price_basis="ifind-CPS-1"`, an acquisition-time
+  clock and named missing diagnostics for absent corporate-action/adjustment fields.
+- `index-constituents`: snapshot cells use the day and canonical index identity. Raw
+  observations retain `membership.complete=False` and `membership.known_at=None`; `weights`
+  is named in `missing`, and the row clock is the local acquisition time. No historical
+  availability or completeness is invented.
+- `future-member-positions`: snapshot cells use the trading date and canonical physical
+  contract identity. Retained series decode long/short sides without fill or derived ranks;
+  absent report/availability fields remain named missing diagnostics.
+- `trading-calendar`: day cells without symbols carry the trading flag and the previous
+  session post-EOD convention clock.
+
+No synthetic fallback is produced when vendor data, retained evidence or a supported
+setting is absent.
+
+## Contract authority
+
+`ifind_contract_authority` is a minimal file-only provider declaring canonical
+`future-contract-authority` with source `ifind-contract-authority`. It performs no
+publication and supplies no revision writer. DAL `resolve_authority` verifies the existing
+DAL-format authority receipt and `lineage.json` before admission; matching
+source/receipt/lineage passes, while mismatched source, capability or lineage fails.
+
+Ordinary non-published row reads remain accepted with no authority when DAL rules do
+not require one. When DAL admission explicitly requires authority (for example
+`authority_binding="futures"` or an index instrument context), a missing authority source
+is rejected, while a matching DAL-format authority source passes and source/capability/
+lineage mismatches fail.
+
+DAL currently exposes `authority_lineage` and `publish_revision` primitives but no
+standard authority publication or host path driven by a provider. Consequently,
+authority-bound strategy use remains dependent on a DAL-created authority revision and is
+blocked on a DAL-owned authority publication path; this plugin does not create or
+reverse-decode revisions and makes no business acceptance claim for those strategies.
+
+## Development checks
 
 ```sh
-umask 077
-python -m joseph_dal_ifind.member_sample "$mapping" "$capture" --acquire
-python -m joseph_dal_ifind.member_sample "$mapping" "$capture" --publish "$revision" > "$pin"
+.venv/bin/ruff check src tests
+.venv/bin/ruff format --check src tests
+.venv/bin/pytest -q
 ```
 
-For historical IH data, `member_series.publish_series` takes captured
-`date_sequence` paths, a date-to-physical-contract mapping, the digest of
-the independently verified qualification manifest and a fresh destination.
-Preserve the returned pin separately. Each raw JSON has a sibling `.meta`
-file binding its digest, request and acquisition clock. Use blank fill and
-verify source ranks for each side independently. Keep the account-specific
-mapping and raw evidence private. A partial list stays unproven. Neither path
-establishes historical publication times.
-
-## Experimental contract-day row fetch
-
-`joseph_dal_ifind.row_fetch.fetch_contract_day` accepts explicitly resolved
-contracts for each requested product/day cell and an existing client. It probes
-`amount` separately before fetching the existing contract-day sample. A returned
-amount is marked `vendor_reported`; an absent amount is estimated from volume,
-multiplier and typical price with explicit estimator metadata. Missing inputs are
-named in `missing`. Probe errors and non-finite amounts fail rather than silently
-selecting an estimate. This experimental function is not yet bound to DAL ingest;
-its vendor indicator, units, live behavior and ranking effects remain unverified.
-
-The experimental row-fetch module also exposes caller-configured calendar,
-five-minute bars, catalog rows, contract observations, daily
-index bars, resolved constituents and captured member positions. These functions
-accept explicit clients or evidence mappings; they do not supply credentials or
-perform publication. `register_fetch` wraps a configured callback in the DAL row
-provider contract, and `legacy_registration` binds existing pinned readers to
-DAL's read-only legacy adapter. The calendar ingest test injects its registration;
-installed CLI discovery is not yet configured for these experimental fetches.
-Catalog rows alone do not establish catalog completeness. Historical clocks and
-membership completeness retain the limitations described above.
-
-For an existing client and explicit index-ID-to-iFinD-code mapping,
-`register_constituents(client, index_codes=...)` creates a preconfigured DAL row
-registration. The mapping is copied and included in the source identity so two
-mappings do not share revisions. The caller supplies the client; the registration
-does not retrieve credentials. Legacy adapter registrations retain supported
-closed-week callbacks and expose the existing contract-day empty evidence through
-the DAL legacy callback. DAL reads this evidence
-through the legacy decoder without requiring a partition manifest.
+Tests use fake clients, monkeypatched vendor queries and synthetic fixtures; they make no
+live vendor calls and write caches/temporary files under the caller's configured workspace.

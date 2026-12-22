@@ -9,8 +9,6 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .model import ContractCode, Number, _Payload
 
-CONTRACT_DAY = "contract-day"
-CONTRACT_DAY_SCHEMA = "ifind-contract-day-offline-1"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_POST_EOD_TIME = time(17, 0)
 DAY_FIELDS = (
@@ -50,6 +48,33 @@ def validate_closed_trade_date(trade_date: date) -> None:
     # The latest regular CFFEX close is 15:15 Shanghai time.
     if trade_date > now.date() or (trade_date == now.date() and now.time() < time(15, 15)):
         raise ValueError("select a closed CFFEX trading date")
+
+
+PHYSICAL_DAILY_SYMBOL = re.compile(r"^CFFEX\.([A-Z]{1,3}[0-9]{4})$")
+
+
+def canonical_physical_symbol(contract: str) -> str:
+    """Normalize an iFinD CFFEX contract code to the canonical physical daily identity."""
+    suffix = contract.removesuffix(".CFE")
+    if suffix == contract or re.fullmatch(r"[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])", suffix) is None:
+        raise ValueError(
+            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
+            "raw vendor symbols are not accepted"
+        )
+    return f"CFFEX.{suffix}"
+
+
+def vendor_contract_from_canonical(symbol: str) -> str:
+    """Map canonical CFFEX.IF2612 to the raw vendor contract IF2612.CFE."""
+    match = PHYSICAL_DAILY_SYMBOL.fullmatch(symbol)
+    if match is None:
+        raise ValueError(
+            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
+            "raw vendor symbols are not accepted"
+        )
+    vendor = f"{match.group(1)}.CFE"
+    contract_product(vendor)
+    return vendor
 
 
 def contract_product(contract: str) -> str:
@@ -100,7 +125,7 @@ class ContractDayRow(_Payload):
             raise ValueError("product differs from the physical contract")
         active = self.active_fields()
         if self.availability.keys() != set(active):
-            raise ValueError("expected an availability entry for every contract-day field")
+            raise ValueError("expected an availability entry for every contract day field")
         present = {name for name in active if getattr(self, name) is not None}
         absent = set(active) - present
         if self.provenance.keys() != present or self.missing.keys() != absent:
@@ -134,16 +159,16 @@ class ContractDaySample(_Payload):
     def validate_coordinates(self) -> Self:
         (row,) = self.rows
         if (row.day, row.symbol) != (self.trade_date, self.contract):
-            raise ValueError("contract-day row does not match the selected contract and trade date")
+            raise ValueError("contract day row does not match the selected contract and trade date")
         if self.availability_convention is not None:
             clock = post_eod_clock(row.day)
             if self.observed_at is None or self.observed_at < clock:
-                raise ValueError("historical contract-day sample requires actual observation")
+                raise ValueError("historical contract day sample requires actual observation")
             for name in row.active_fields():
                 value = row.availability[name]
                 if getattr(row, name) is not None and (value is None or value < clock):
                     raise ValueError(
-                        f"contract-day {name} availability must be at or after {clock.isoformat()}; "
+                        f"contract day {name} availability must be at or after {clock.isoformat()}; "
                         f"got {value.isoformat() if value is not None else value}"
                     )
         return self
