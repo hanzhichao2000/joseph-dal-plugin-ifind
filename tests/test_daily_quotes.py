@@ -61,11 +61,11 @@ def test_shfe_physical_raw_values_and_sample_evidence():
     from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
 
     client = Mock(spec=IfindClient)
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["time"] = ["2025-04-14", "2025-04-15"]
     client._query.return_value = {"tables": [data]}
     days = (date(2025, 4, 14), date(2025, 4, 15))
-    rows = fetch_shfe_daily(client, "RB2505.SHF", days[0], days[-1], expected_days=days)
+    rows = fetch_shfe_daily(client, "XX2505.SHF", days[0], days[-1], expected_days=days)
     assert rows[0]["amount"] == 120123456
     assert rows[0]["units"] is None
     assert rows[0]["unit_evidence"] is None
@@ -76,25 +76,25 @@ def test_shfe_missing_expected_day_is_error():
     from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
 
     client = Mock(spec=IfindClient)
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["time"] = ["2025-04-14", "2025-04-16"]
     client._query.return_value = {"tables": [data]}
     days = tuple(date(2025, 4, d) for d in (14, 15, 16))
     with pytest.raises(IfindError, match="missing"):
-        fetch_shfe_daily(client, "RB2505.SHF", days[0], days[-1], expected_days=days)
+        fetch_shfe_daily(client, "XX2505.SHF", days[0], days[-1], expected_days=days)
 
 
 def test_shfe_normalization_requires_explicit_matching_profile():
     from joseph_dal_ifind.daily_quotes import UnitEvidenceRequired, fetch_shfe_daily
 
     client = Mock(spec=IfindClient)
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["time"] = ["2025-04-14", "2025-04-15"]
     client._query.return_value = {"tables": [data]}
     days = (date(2025, 4, 14), date(2025, 4, 15))
     with pytest.raises(UnitEvidenceRequired):
         fetch_shfe_daily(
-            client, "RB2505.SHF", days[0], days[-1], expected_days=days, normalize=True
+            client, "XX2505.SHF", days[0], days[-1], expected_days=days, normalize=True
         )
 
 
@@ -164,7 +164,7 @@ def test_shfe_profile_must_match(change):
         "amount": "CNY_10000",
     }
     options = {
-        "contract": "RB2505.SHF",
+        "contract": "XX2505.SHF",
         "start": days[0],
         "end": days[1],
         "units": units,
@@ -185,7 +185,7 @@ def test_shfe_profile_must_match(change):
     with pytest.raises(UnitEvidenceRequired):
         fetch_shfe_daily(
             client,
-            "RB2505.SHF",
+            "XX2505.SHF",
             *days,
             expected_days=days,
             normalize=True,
@@ -206,13 +206,13 @@ def test_shfe_explicit_profile_normalizes_without_overwriting_raw():
         "volume": "lot",
         "amount": "CNY_10000",
     }
-    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
+    profile = UnitProfile("XX2505.SHF", *days, units, "synthetic evidence", True)
     client = Mock(spec=IfindClient)
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["time"] = [d.isoformat() for d in days]
     client._query.return_value = {"tables": [data]}
     row = fetch_shfe_daily(
-        client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+        client, "XX2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
     )[0]
     assert row["amount"] == 120123456
     assert row["normalized"]["amount"] == 1201234560000
@@ -226,7 +226,7 @@ def test_shfe_invalid_response_fails(mutation):
     from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
 
     days = (date(2025, 4, 14), date(2025, 4, 15))
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["time"] = [d.isoformat() for d in days]
     if mutation == "wrong_contract":
         data["thscode"] = "AL2505.SHF"
@@ -243,10 +243,10 @@ def test_shfe_invalid_response_fails(mutation):
     client = Mock(spec=IfindClient)
     client._query.return_value = {"tables": [data]}
     with pytest.raises(IfindError):
-        fetch_shfe_daily(client, "RB2505.SHF", *days, expected_days=days)
+        fetch_shfe_daily(client, "XX2505.SHF", *days, expected_days=days)
 
 
-@pytest.mark.parametrize("code", ["RB2500.SHF", "RB2513.SHF", "rb2505.SHF", "RB2505.DCE", "RB.SHF"])
+@pytest.mark.parametrize("code", ["RB2500.SHF", "RB2513.SHF", "rb2505.SHF", "XX2505.DCE", "RB.SHF"])
 def test_shfe_invalid_contract_before_query(code):
     from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
 
@@ -259,11 +259,11 @@ def test_shfe_invalid_contract_before_query(code):
 
 def test_shfe_generic_helper_does_not_silently_drop_missing_rows():
     client = Mock(spec=IfindClient)
-    data = sample("RB2505.SHF")
+    data = sample("XX2505.SHF")
     data["table"]["amount"][0] = None
     client._query.return_value = {"tables": [data]}
     with pytest.raises(IfindError):
-        fetch_daily(client, ("RB2505.SHF",), START, END)
+        fetch_daily(client, ("XX2505.SHF",), START, END)
 
 
 @pytest.mark.parametrize("amount,overflow", [(1e308, True), (1e304, False)])
@@ -273,8 +273,8 @@ def test_shfe_normalized_amount_must_remain_finite(amount, overflow):
     days = (date(2025, 4, 14), date(2025, 4, 15))
     units = dict.fromkeys(("open", "high", "low", "close"), "CNY/tonne")
     units.update(volume="lot", amount="CNY_10000")
-    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
-    data = sample("RB2505.SHF")
+    profile = UnitProfile("XX2505.SHF", *days, units, "synthetic evidence", True)
+    data = sample("XX2505.SHF")
     data["time"] = [d.isoformat() for d in days]
     data["table"]["amount"][0] = amount
     client = Mock(spec=IfindClient)
@@ -283,7 +283,7 @@ def test_shfe_normalized_amount_must_remain_finite(amount, overflow):
         with pytest.raises(IfindError, match="normalized amount"):
             fetch_shfe_daily(
                 client,
-                "RB2505.SHF",
+                "XX2505.SHF",
                 *days,
                 expected_days=days,
                 normalize=True,
@@ -291,7 +291,7 @@ def test_shfe_normalized_amount_must_remain_finite(amount, overflow):
             )
     else:
         rows = fetch_shfe_daily(
-            client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+            client, "XX2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
         )
         assert rows[0]["normalized"]["amount"] == amount * 10000
 
@@ -302,8 +302,8 @@ def test_shfe_profile_snapshot_survives_mutation_during_query():
     days = (date(2025, 4, 14), date(2025, 4, 15))
     units = dict.fromkeys(("open", "high", "low", "close"), "CNY/tonne")
     units.update(volume="lot", amount="CNY_10000")
-    profile = UnitProfile("RB2505.SHF", *days, units, "synthetic evidence", True)
-    data = sample("RB2505.SHF")
+    profile = UnitProfile("XX2505.SHF", *days, units, "synthetic evidence", True)
+    data = sample("XX2505.SHF")
     data["time"] = [d.isoformat() for d in days]
     client = Mock(spec=IfindClient)
 
@@ -313,7 +313,7 @@ def test_shfe_profile_snapshot_survives_mutation_during_query():
 
     client._query.side_effect = query
     rows = fetch_shfe_daily(
-        client, "RB2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
+        client, "XX2505.SHF", *days, expected_days=days, normalize=True, unit_profile=profile
     )
     assert rows[0]["units"]["amount"] == "CNY_10000"
     assert rows[0]["normalized"]["amount"] == rows[0]["amount"] * 10000

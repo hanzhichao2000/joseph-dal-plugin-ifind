@@ -1,0 +1,807 @@
+"""Standard DAL row-provider factories for iFinD inputs.
+
+Every entry point in ``DAL_PROVIDERS`` is the same object exposed through the
+``joseph_dal.providers`` entry-point group. Discovery constructs specifications
+without resolving credentials or contacting iFinD; settings-dependent fetches
+validate their demand before credentials are resolved.
+"""
+
+import hashlib
+import json
+import re
+from datetime import date, datetime, time
+from pathlib import Path
+
+from joseph_dal.capability_ids import (
+    CONTRACT_OBSERVATION,
+    FUTURE_BAR,
+    FUTURE_BAR_MINUTE,
+    FUTURE_CONTRACT_AUTHORITY,
+    FUTURE_CONTRACT_CATALOG,
+    FUTURE_MEMBER_POSITIONS,
+    INDEX_CONSTITUENTS,
+    SPOT_BAR,
+    SPOT_BAR_MINUTE,
+    TRADING_CALENDAR,
+)
+from joseph_dal.coverage import CoverageCell
+from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProviderSpec
+from joseph_dal.schemas import default_registry
+
+from . import costs
+from .client import IfindClient
+from .contract_day import SHANGHAI, contract_product
+from .index_constituents import BLOCKS
+from .model import AUTH, validate_interval
+from .row_fetch import (
+    INDEX_CODE,
+    fetch_bars,
+    fetch_calendar,
+    fetch_catalog_result,
+    fetch_contract_day,
+    fetch_index_constituents,
+    fetch_index_daily,
+    fetch_member_positions,
+    fetch_observations,
+)
+
+_PRODUCT = re.compile(r"^[A-Z]{1,3}$")
+_CATALOG_PRODUCT = re.compile(r"^CFFEX\.[A-Z]{1,3}$")
+_SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
+
+
+def _schema(capability):
+    return default_registry().for_capability(capability)
+
+
+def _encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _digest_identity(provider_id, settings):
+    return f"{provider_id}:" + hashlib.sha256(_encode(settings)).hexdigest()
+
+
+def _require_bool(value, name):
+    if type(value) is not bool:
+        raise ValueError(f"{name} must be a bool")
+    return value
+
+
+def _parse_plan(contracts_by_day):
+    if contracts_by_day is None:
+        return None
+    if not isinstance(contracts_by_day, dict):
+        raise TypeError("contracts_by_day must map ISO dates to contract lists")
+    if not contracts_by_day:
+        return {}
+    plan = {}
+    for text, codes in contracts_by_day.items():
+        if not isinstance(text, str):
+            raise TypeError("contracts_by_day keys must be ISO dates")
+        try:
+            day = date.fromisoformat(text)
+        except ValueError:
+            raise ValueError("contracts_by_day keys must be ISO dates") from None
+        if day.isoformat() != text:
+            raise ValueError("contracts_by_day keys must be canonical ISO dates")
+        if (
+            not isinstance(codes, (list, tuple))
+            or not codes
+            or any(not isinstance(code, str) for code in codes)
+            or len(set(codes)) != len(codes)
+        ):
+            raise ValueError("contracts_by_day requires unique contracts per ISO date")
+        for code in codes:
+            contract_product(code)
+        plan[day] = tuple(sorted(codes))
+    return plan
+
+
+def _plan_identity(plan):
+    if plan is None:
+        return None
+    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
+
+
+def _parse_time(value, name):
+    if not isinstance(value, str) or _SESSION_TIME.fullmatch(value) is None:
+        raise ValueError(f"{name} must be an HH:MM or HH:MM:SS string")
+    parsed = time.fromisoformat(value)
+    if parsed.tzinfo is not None or parsed.second or parsed.microsecond:
+        raise ValueError(f"{name} must be a local whole-minute time")
+    return parsed
+
+
+def _session_bounds(day, start, end):
+    start_at = datetime.combine(day, start, SHANGHAI)
+    end_at = datetime.combine(day, end, SHANGHAI)
+    validate_interval(day, start_at, end_at)
+    return start_at, end_at
+
+
+def _lazy_credentials(credentials):
+    state = {}
+
+    def resolve_token():
+        if "token" not in state:
+            resolved = credentials()
+            state["auth_source"] = resolved.auth_source.as_dict()
+            state["token"] = resolved.field("refresh_token")
+        return state["token"]
+
+    return resolve_token, lambda: state.get("auth_source")
+
+
+def _spec(
+    provider_id,
+    capability,
+    fetch,
+    *,
+    source,
+    cell_key,
+    supported_intervals=(),
+    transports=("live", "file"),
+    auth_source=None,
+):
+    schema = _schema(capability)
+    return RowProviderSpec(
+        provider_id=provider_id,
+        capability_id=capability,
+        fields=schema.fields,
+        pit_fields=schema.pit_fields,
+        cell_key=cell_key,
+        source_identity=source,
+        fetch=fetch,
+        transports=transports,
+        supported_intervals=tuple(supported_intervals),
+        auth_source=auth_source,
+    )
+
+
+def _day_only_key(capability):
+    def key(row):
+        day = row["day"]
+        day = day.date() if isinstance(day, datetime) else day
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(capability, day, None)
+
+    return key
+
+
+def _create_calendar(
+    *,
+    credentials,
+    trusted_cffex_http=False,
+    reuse_history_archive=False,
+):
+    _require_bool(trusted_cffex_http, "trusted_cffex_http")
+    _require_bool(reuse_history_archive, "reuse_history_archive")
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != TRADING_CALENDAR
+                or cell.day is None
+                or cell.symbol is not None
+            ):
+                raise ValueError("expected dated trading-calendar cells without symbols")
+        client = IfindClient(
+            resolve_token(),
+            trusted_cffex_http=trusted_cffex_http,
+            reuse_history_archive=reuse_history_archive,
+        )
+        return RowFetchResult(fetch_calendar(cells, client=client))
+
+    return _spec(
+        "ifind_calendar",
+        TRADING_CALENDAR,
+        fetch,
+        source="ifind-calendar",
+        cell_key=_day_only_key(TRADING_CALENDAR),
+        auth_source=auth_source,
+    )
+
+
+def _create_contract_day(
+    *,
+    credentials,
+    contracts_by_day=None,
+    historical_database=False,
+):
+    _require_bool(historical_database, "historical_database")
+    plan = _parse_plan(contracts_by_day)
+    source = _digest_identity(
+        "ifind_contract_day",
+        {
+            "contracts_by_day": _plan_identity(plan),
+            "historical_database": historical_database,
+        },
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        if not plan:
+            raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
+        contracts_by_cell = {}
+        for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+            if (
+                cell.capability_id != FUTURE_BAR
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or _PRODUCT.fullmatch(cell.symbol) is None
+            ):
+                raise ValueError("expected dated future-bar product cells")
+            day_contracts = plan.get(cell.day)
+            if day_contracts is None:
+                raise ValueError(f"ifind_contract_day is unconfigured for {cell.day.isoformat()}")
+            matching = tuple(
+                code for code in day_contracts if contract_product(code) == cell.symbol
+            )
+            if not matching:
+                raise ValueError(
+                    f"ifind_contract_day has no configured contract for {cell.symbol} "
+                    f"on {cell.day.isoformat()}"
+                )
+            contracts_by_cell[cell] = matching
+        client = IfindClient(resolve_token())
+        return RowFetchResult(
+            fetch_contract_day(
+                cells,
+                client=client,
+                contracts_by_cell=contracts_by_cell,
+                historical_database=historical_database,
+            )
+        )
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(FUTURE_BAR, day, row["product"])
+
+    return _spec(
+        "ifind_contract_day",
+        FUTURE_BAR,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        auth_source=auth_source,
+    )
+
+
+def _create_contract_catalog(
+    *,
+    credentials,
+    historical_database=False,
+    trusted_cffex_http=False,
+    reuse_history_archive=False,
+):
+    _require_bool(historical_database, "historical_database")
+    _require_bool(trusted_cffex_http, "trusted_cffex_http")
+    _require_bool(reuse_history_archive, "reuse_history_archive")
+    source = _digest_identity(
+        "ifind_contract_catalog", {"historical_database": historical_database}
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != FUTURE_CONTRACT_CATALOG
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or _CATALOG_PRODUCT.fullmatch(cell.symbol) is None
+            ):
+                raise ValueError("expected dated catalog product cells such as CFFEX.IF")
+        client = IfindClient(
+            resolve_token(),
+            trusted_cffex_http=trusted_cffex_http,
+            reuse_history_archive=reuse_history_archive,
+        )
+        return fetch_catalog_result(cells, client=client, historical_database=historical_database)
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(FUTURE_CONTRACT_CATALOG, day, row["product"])
+
+    return _spec(
+        "ifind_contract_catalog",
+        FUTURE_CONTRACT_CATALOG,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        auth_source=auth_source,
+    )
+
+
+def _create_contract_observation(*, credentials, historical_database=False):
+    _require_bool(historical_database, "historical_database")
+    source = _digest_identity(
+        "ifind_contract_observation", {"historical_database": historical_database}
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != CONTRACT_OBSERVATION
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or not cell.symbol.endswith(".CFE")
+            ):
+                raise ValueError("expected dated contract-observation cells")
+            contract_product(cell.symbol)
+        client = IfindClient(resolve_token())
+        return RowFetchResult(
+            fetch_observations(cells, client=client, historical_database=historical_database)
+        )
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(CONTRACT_OBSERVATION, day, row["symbol"])
+
+    return _spec(
+        "ifind_contract_observation",
+        CONTRACT_OBSERVATION,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        auth_source=auth_source,
+    )
+
+
+def _create_contract_bars(
+    *,
+    credentials,
+    contracts_by_day=None,
+    session_start="09:30",
+    session_end="15:00",
+    historical_database=False,
+):
+    _require_bool(historical_database, "historical_database")
+    plan = _parse_plan(contracts_by_day)
+    start = _parse_time(session_start, "session_start")
+    end = _parse_time(session_end, "session_end")
+    _session_bounds(date(2000, 1, 3), start, end)
+    source = _digest_identity(
+        "ifind_contract_bars",
+        {
+            "contracts_by_day": _plan_identity(plan),
+            "session_start": start.isoformat(timespec="minutes"),
+            "session_end": end.isoformat(timespec="minutes"),
+            "historical_database": historical_database,
+        },
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        if not plan:
+            raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
+        demands = []
+        for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
+            if (
+                cell.capability_id != FUTURE_BAR_MINUTE
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or _PRODUCT.fullmatch(cell.symbol) is None
+                or cell.interval != 5
+            ):
+                raise ValueError("ifind_contract_bars requires five-minute product cells")
+            day_contracts = plan.get(cell.day)
+            if day_contracts is None:
+                raise ValueError(f"ifind_contract_bars is unconfigured for {cell.day.isoformat()}")
+            matching = tuple(
+                code for code in day_contracts if contract_product(code) == cell.symbol
+            )
+            if not matching:
+                raise ValueError(
+                    f"ifind_contract_bars has no configured contract for {cell.symbol} "
+                    f"on {cell.day.isoformat()}"
+                )
+            bounds = _session_bounds(cell.day, start, end)
+            demands.append((cell, matching, bounds))
+        client = IfindClient(resolve_token())
+        rows = []
+        for cell, contracts, bounds in demands:
+            for contract in contracts:
+                rows.extend(
+                    fetch_bars(
+                        frozenset({cell}),
+                        client=client,
+                        instruments={cell: contract},
+                        intervals={cell: bounds},
+                        historical_database=historical_database,
+                    )
+                )
+        return RowFetchResult(rows)
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(FUTURE_BAR_MINUTE, day, row["subject"], row["interval"])
+
+    return _spec(
+        "ifind_contract_bars",
+        FUTURE_BAR_MINUTE,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        supported_intervals=(5,),
+        auth_source=auth_source,
+    )
+
+
+def _create_index_bars(
+    *,
+    credentials,
+    session_start="09:30",
+    session_end="15:00",
+    historical_database=False,
+):
+    _require_bool(historical_database, "historical_database")
+    start = _parse_time(session_start, "session_start")
+    end = _parse_time(session_end, "session_end")
+    _session_bounds(date(2000, 1, 3), start, end)
+    source = _digest_identity(
+        "ifind_index_bars",
+        {
+            "session_start": start.isoformat(timespec="minutes"),
+            "session_end": end.isoformat(timespec="minutes"),
+            "historical_database": historical_database,
+        },
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        demands = []
+        for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
+            if (
+                cell.capability_id != SPOT_BAR_MINUTE
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or INDEX_CODE.fullmatch(cell.symbol) is None
+                or cell.interval != 5
+            ):
+                raise ValueError(
+                    "ifind_index_bars requires exchange-qualified index symbols and interval 5"
+                )
+            bounds = _session_bounds(cell.day, start, end)
+            demands.append((cell, bounds))
+        client = IfindClient(resolve_token())
+        rows = []
+        for cell, bounds in demands:
+            rows.extend(
+                fetch_bars(
+                    frozenset({cell}),
+                    client=client,
+                    instruments={cell: cell.symbol},
+                    intervals={cell: bounds},
+                    historical_database=historical_database,
+                )
+            )
+        return RowFetchResult(rows)
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(SPOT_BAR_MINUTE, day, row["instrument"], row["interval"])
+
+    return _spec(
+        "ifind_index_bars",
+        SPOT_BAR_MINUTE,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        supported_intervals=(5,),
+        auth_source=auth_source,
+    )
+
+
+def _create_index_daily(
+    *,
+    credentials,
+    trusted_cffex_http=False,
+    reuse_history_archive=False,
+):
+    _require_bool(trusted_cffex_http, "trusted_cffex_http")
+    _require_bool(reuse_history_archive, "reuse_history_archive")
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != SPOT_BAR
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or INDEX_CODE.fullmatch(cell.symbol) is None
+            ):
+                raise ValueError("spot-bar index observations require exchange-qualified symbols")
+        client = IfindClient(
+            resolve_token(),
+            trusted_cffex_http=trusted_cffex_http,
+            reuse_history_archive=reuse_history_archive,
+        )
+        return RowFetchResult(fetch_index_daily(cells, client=client))
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(SPOT_BAR, day, row["symbol"])
+
+    return _spec(
+        "ifind_index_daily_bars",
+        SPOT_BAR,
+        fetch,
+        source="ifind-index-daily",
+        cell_key=cell_key,
+        auth_source=auth_source,
+    )
+
+
+def _parse_index_codes(index_codes):
+    if index_codes is None:
+        return None
+    if not isinstance(index_codes, dict):
+        raise TypeError("index_codes must map requested symbols to supported iFinD index codes")
+    if not index_codes:
+        return {}
+    mapping = {}
+    for key, value in index_codes.items():
+        if not isinstance(key, str) or not key or not isinstance(value, str):
+            raise ValueError("index_codes keys and values must be nonempty strings")
+        if value not in BLOCKS:
+            raise ValueError(f"unsupported iFinD index code in index_codes: {value!r}")
+        mapping[key] = value
+    return mapping
+
+
+def _create_index_constituents(*, credentials, index_codes=None):
+    mapping = _parse_index_codes(index_codes)
+    source = _digest_identity(
+        "ifind_index_constituents", {"index_codes": mapping if mapping is not None else None}
+    )
+    resolve_token, auth_source = _lazy_credentials(credentials)
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != INDEX_CONSTITUENTS
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or not cell.symbol
+            ):
+                raise ValueError("expected dated index-constituents snapshot cells")
+        if not mapping:
+            raise ValueError("ifind_index_constituents is unconfigured: set index_codes")
+        for cell in cells:
+            if cell.symbol not in mapping:
+                raise ValueError(
+                    f"ifind_index_constituents has no configured mapping for {cell.symbol!r}"
+                )
+        client = IfindClient(resolve_token())
+        return RowFetchResult(fetch_index_constituents(cells, client=client, index_codes=mapping))
+
+    def cell_key(row):
+        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(INDEX_CONSTITUENTS, day, row["symbol"])
+
+    return _spec(
+        "ifind_index_constituents",
+        INDEX_CONSTITUENTS,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        auth_source=auth_source,
+    )
+
+
+def _parse_paths(paths):
+    if paths is None:
+        return None
+    if not isinstance(paths, (list, tuple)):
+        raise TypeError("paths must be a list of retained raw response paths")
+    normalized = []
+    for item in paths:
+        if not isinstance(item, (str, Path)) or not str(item):
+            raise ValueError("paths must contain nonempty filesystem paths")
+        normalized.append(str(item))
+    return tuple(normalized)
+
+
+def _parse_member_mapping(mapping):
+    if mapping is None:
+        return None
+    if not isinstance(mapping, dict):
+        raise TypeError("mapping must map ISO trading dates to physical contract codes")
+    normalized = {}
+    for text, contract in mapping.items():
+        if not isinstance(text, str) or not isinstance(contract, str) or not contract:
+            raise ValueError("mapping must map ISO trading dates to contract codes")
+        try:
+            day = date.fromisoformat(text)
+        except ValueError:
+            raise ValueError("mapping dates must be ISO dates") from None
+        if day.isoformat() != text:
+            raise ValueError("mapping dates must be canonical ISO dates")
+        normalized[text] = contract
+    return normalized
+
+
+def _create_member_positions(*, paths=None, mapping=None, qualification_digest=None):
+    normalized_paths = _parse_paths(paths)
+    normalized_mapping = _parse_member_mapping(mapping)
+    if qualification_digest is not None and (
+        not isinstance(qualification_digest, str) or not qualification_digest.strip()
+    ):
+        raise ValueError("qualification_digest must be a nonempty string")
+    source = _digest_identity(
+        "ifind_member_positions",
+        {
+            "paths": list(normalized_paths) if normalized_paths is not None else None,
+            "mapping": normalized_mapping,
+            "qualification_digest": qualification_digest,
+        },
+    )
+
+    def fetch(cells):
+        cells = frozenset(cells)
+        if not cells:
+            return RowFetchResult(())
+        for cell in cells:
+            if (
+                cell.capability_id != FUTURE_MEMBER_POSITIONS
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or not cell.symbol
+            ):
+                raise ValueError("expected dated member-position snapshot cells")
+        if normalized_paths is None or normalized_mapping is None or not qualification_digest:
+            raise ValueError(
+                "ifind_member_positions is unconfigured: set paths, mapping and qualification_digest"
+            )
+        if not normalized_paths:
+            raise ValueError("ifind_member_positions paths must not be empty")
+        return RowFetchResult(
+            fetch_member_positions(
+                cells,
+                paths=[Path(item) for item in normalized_paths],
+                mapping=normalized_mapping,
+                qualification_digest=qualification_digest,
+            )
+        )
+
+    def cell_key(row):
+        day = row.get("day", row.get("trading_date"))
+        day = day.date() if isinstance(day, datetime) else day
+        if isinstance(day, str):
+            day = date.fromisoformat(day)
+        return CoverageCell(FUTURE_MEMBER_POSITIONS, day, row["symbol"])
+
+    return _spec(
+        "ifind_member_positions",
+        FUTURE_MEMBER_POSITIONS,
+        fetch,
+        source=source,
+        cell_key=cell_key,
+        transports=("file",),
+    )
+
+
+def _create_authority():
+    def fetch(cells):
+        raise ValueError("ifind_contract_authority is a file-only authority provider")
+
+    return _spec(
+        "ifind_contract_authority",
+        FUTURE_CONTRACT_AUTHORITY,
+        fetch,
+        source="ifind-contract-authority",
+        cell_key=_day_only_key(FUTURE_CONTRACT_AUTHORITY),
+        transports=("file",),
+    )
+
+
+ifind_calendar = RowProviderFactory(
+    "ifind_calendar", TRADING_CALENDAR, _create_calendar, credential_declaration=AUTH
+)
+ifind_contract_day = RowProviderFactory(
+    "ifind_contract_day", FUTURE_BAR, _create_contract_day, credential_declaration=AUTH
+)
+ifind_contract_catalog = RowProviderFactory(
+    "ifind_contract_catalog",
+    FUTURE_CONTRACT_CATALOG,
+    _create_contract_catalog,
+    credential_declaration=AUTH,
+)
+ifind_contract_observation = RowProviderFactory(
+    "ifind_contract_observation",
+    CONTRACT_OBSERVATION,
+    _create_contract_observation,
+    credential_declaration=AUTH,
+)
+ifind_execution_costs = costs.factory
+ifind_contract_bars = RowProviderFactory(
+    "ifind_contract_bars",
+    FUTURE_BAR_MINUTE,
+    _create_contract_bars,
+    credential_declaration=AUTH,
+)
+ifind_index_bars = RowProviderFactory(
+    "ifind_index_bars",
+    SPOT_BAR_MINUTE,
+    _create_index_bars,
+    credential_declaration=AUTH,
+)
+ifind_contract_authority = RowProviderFactory(
+    "ifind_contract_authority", FUTURE_CONTRACT_AUTHORITY, _create_authority
+)
+ifind_index_daily_bars = RowProviderFactory(
+    "ifind_index_daily_bars",
+    SPOT_BAR,
+    _create_index_daily,
+    credential_declaration=AUTH,
+)
+ifind_index_constituents = RowProviderFactory(
+    "ifind_index_constituents",
+    INDEX_CONSTITUENTS,
+    _create_index_constituents,
+    credential_declaration=AUTH,
+)
+ifind_member_positions = RowProviderFactory(
+    "ifind_member_positions",
+    FUTURE_MEMBER_POSITIONS,
+    _create_member_positions,
+)
+
+DAL_PROVIDERS = {
+    provider.provider_id: provider
+    for provider in (
+        ifind_calendar,
+        ifind_contract_day,
+        ifind_contract_catalog,
+        ifind_contract_observation,
+        ifind_execution_costs,
+        ifind_contract_bars,
+        ifind_index_bars,
+        ifind_contract_authority,
+        ifind_index_daily_bars,
+        ifind_index_constituents,
+        ifind_member_positions,
+    )
+}

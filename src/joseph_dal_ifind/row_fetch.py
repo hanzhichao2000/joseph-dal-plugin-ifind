@@ -1,16 +1,69 @@
-"""Row fetches under development; legacy readers remain the compatibility surface."""
+"""Canonical iFinD row decoders and DAL row-provider helpers."""
 
 import math
-from datetime import UTC, datetime
+import re
+from datetime import UTC, date, datetime
 
+from joseph_dal.capability_ids import (
+    CONTRACT_OBSERVATION,
+    EXECUTION_COSTS,
+    FUTURE_BAR,
+    FUTURE_BAR_MINUTE,
+    FUTURE_CONTRACT_CATALOG,
+    FUTURE_MEMBER_POSITIONS,
+    INDEX_CONSTITUENTS,
+    SPOT_BAR,
+    SPOT_BAR_MINUTE,
+    TRADING_CALENDAR,
+)
+from joseph_dal.coverage import CoverageCell
+from joseph_dal.row_provider import RowFetchResult, RowProviderSpec
+from joseph_dal.row_registration import register_row_provider
 from joseph_dal.schemas import (
     AMOUNT_ESTIMATOR_ID,
     AMOUNT_ESTIMATOR_INPUTS,
     AMOUNT_ESTIMATOR_VERSION,
+    default_registry,
+    validate_capability_id,
 )
 
 from .client import DAILY_ENDPOINT, IfindError, _daily_tables, _single_value
 from .contract_day import DAY_FIELDS, contract_product
+
+INDEX_CODE = re.compile(r"^\d{6}\.(?:SH|SZ|BJ)$")
+INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}
+_DAILY_MISSING = ("adj_close", "dividend", "split", "payment")
+
+
+def _as_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() != value:
+            raise ValueError("expected a canonical ISO date")
+        return parsed
+    raise ValueError("row requires a canonical date")
+
+
+def _lookup_day(mapping, day):
+    if day in mapping:
+        return mapping[day]
+    if day.isoformat() in mapping:
+        return mapping[day.isoformat()]
+    return None
+
+
+def _row_clock(value, default):
+    if value is None:
+        return default
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("row clock must be timezone-aware")
+    return value
 
 
 def probe_turnover(client, day, contracts):
@@ -42,11 +95,11 @@ def probe_turnover(client, day, contracts):
 
 
 def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=False):
-    """Fetch contract-day rows for explicit product cells and caller-resolved contracts."""
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "contract-day" or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated contract-day product cells")
-        contracts = tuple(sorted(set(contracts_by_cell[cell])))
+    """Fetch future-bar rows for explicit product cells and caller-resolved contracts."""
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != FUTURE_BAR or cell.day is None or not cell.symbol:
+            raise ValueError("expected dated future-bar product cells")
+        contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
         if not contracts or any(contract_product(code) != cell.symbol for code in contracts):
             raise ValueError("contracts must match the requested product")
         turnover = probe_turnover(client, cell.day, contracts)
@@ -56,22 +109,49 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
         if {sample.contract for sample in samples} != set(contracts) or len(samples) != len(
             contracts
         ):
-            raise ValueError("contract-day response does not match requested contracts")
+            raise ValueError("contract day response does not match requested contracts")
         for sample in samples:
             source = sample.rows[0]
             if source.day != cell.day or source.symbol != sample.contract:
-                raise ValueError("contract-day response has mismatched coordinates")
+                raise ValueError("contract day response has mismatched coordinates")
             row = {name: getattr(source, name) for name in DAY_FIELDS}
+            active = [*DAY_FIELDS, "margin_rate"]
+            if historical_database:
+                clocks = {
+                    name: source.availability.get(name)
+                    for name in active
+                    if getattr(source, name) is not None
+                }
+                if any(clock is None or clock.utcoffset() is None for clock in clocks.values()):
+                    raise ValueError("contract day visibility is unavailable")
+            else:
+                observed = _row_clock(sample.observed_at, datetime.now(UTC))
+                clocks = {
+                    name: _row_clock(source.availability.get(name), observed)
+                    for name in active
+                    if getattr(source, name) is not None
+                }
+            known_at = max(
+                clocks.values(), default=_row_clock(sample.observed_at, datetime.now(UTC))
+            )
             row.update(
                 day=cell.day,
                 symbol=f"CFFEX.{source.symbol.removesuffix('.CFE')}",
                 product=source.product,
                 margin_rate=source.margin_rate,
-                known_at=max(
-                    (v for v in source.availability.values() if v is not None), default=None
+                known_at=known_at,
+                timestamp=known_at,
+                field_known_at=clocks,
+                provenance={
+                    name: value.model_dump(mode="json") for name, value in source.provenance.items()
+                },
+                observed_at=(
+                    sample.observed_at.astimezone(UTC).isoformat()
+                    if sample.observed_at is not None
+                    else None
                 ),
+                availability_convention=sample.availability_convention,
             )
-            row["timestamp"] = row["known_at"] or datetime.now(UTC)
             amount = turnover[source.symbol]
             basis = "vendor_reported" if amount is not None else None
             metadata = dict.fromkeys(
@@ -101,6 +181,8 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                     amount_exact=False,
                 )
             row.update(amount=amount, amount_basis=basis, **metadata)
+            if amount is not None:
+                row["field_known_at"] = {**row["field_known_at"], "amount": known_at}
             missing = [name for name in (*DAY_FIELDS, "margin_rate", "amount") if row[name] is None]
             if missing:
                 row["missing"] = missing
@@ -110,7 +192,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
 def fetch_calendar(cells, *, client):
     """Return only requested calendar days from a validated archive-backed sample."""
     for cell in sorted(cells, key=lambda c: c.day):
-        if cell.capability_id != "trading_calendar" or cell.day is None or cell.symbol is not None:
+        if cell.capability_id != TRADING_CALENDAR or cell.day is None or cell.symbol is not None:
             raise ValueError("expected dated calendar cells without symbols")
         sample = client.fetch_calendar(cell.day, cell.day)
         for source in sample.rows:
@@ -121,6 +203,7 @@ def fetch_calendar(cells, *, client):
                 "symbol": None,
                 "timestamp": source.timestamp,
                 "known_at": source.known_at,
+                "field_known_at": {"is_trading": source.known_at},
                 "is_trading": source.is_trading,
                 "observed_at": sample.observed_at,
                 "availability_convention": sample.availability_convention,
@@ -128,63 +211,86 @@ def fetch_calendar(cells, *, client):
 
 
 def fetch_bars(cells, *, client, instruments, intervals, historical_database=False):
-    """Fetch explicit instrument and interval mappings for five-minute product cells."""
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
+    """Fetch explicit instrument and five-minute interval mappings for minute cells."""
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
         if (
-            cell.capability_id not in ("contract-bars-5m", "index-bars-5m")
+            cell.capability_id not in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE)
             or not cell.symbol
             or not cell.day
+            or cell.interval != 5
         ):
-            raise ValueError("expected dated five-minute product cells")
+            raise ValueError("expected dated five-minute product cells with explicit interval 5")
         instrument = instruments[cell]
         start, end = intervals[cell]
-        if cell.capability_id == "contract-bars-5m":
+        if cell.capability_id == FUTURE_BAR_MINUTE:
             if contract_product(instrument) != cell.symbol:
                 raise ValueError("contract does not match product")
             sample = client.fetch_bars(
                 cell.day, instrument, start, end, historical_database=historical_database
             )
             symbol = f"CFFEX.{instrument.removesuffix('.CFE')}"
+            subject = cell.symbol
         else:
+            if INDEX_CODE.fullmatch(instrument) is None or cell.symbol != instrument:
+                raise ValueError("index bars require an exchange-qualified index symbol")
+            product = INDEX_PRODUCTS.get(instrument)
             sample = client.fetch_index_bars(
                 cell.day,
                 instrument,
-                cell.symbol,
+                product,
                 start,
                 end,
                 historical_database=historical_database,
             )
             symbol = instrument
+            subject = None
         if sample.trade_date != cell.day:
             raise ValueError("bar response does not match requested day")
-        if sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival":
-            raise ValueError("bar-end visibility convention is required")
-        if cell.capability_id == "contract-bars-5m" and sample.contract != instrument:
-            raise ValueError("bar response has mismatched instrument")
-        if cell.capability_id == "index-bars-5m" and (sample.index, sample.product) != (
-            instrument,
-            cell.symbol,
+        if historical_database and (
+            sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival"
         ):
+            raise ValueError("bar-end visibility convention is required")
+        if cell.capability_id == FUTURE_BAR_MINUTE and sample.contract != instrument:
+            raise ValueError("bar response has mismatched instrument")
+        if cell.capability_id == SPOT_BAR_MINUTE and sample.index != instrument:
             raise ValueError("index-bar response has mismatched coordinates")
         for bar in sample.rows:
-            yield {
+            if (
+                sample.availability_convention
+                == "historical-viewpoint-bar-end-not-real-time-arrival"
+            ):
+                clock = bar.timestamp
+            else:
+                observed = _row_clock(sample.observed_at, datetime.now(UTC))
+                clock = max(observed, bar.timestamp)
+            row = {
                 "day": cell.day,
-                "subject": cell.symbol,
                 "symbol": symbol,
-                "timestamp": bar.timestamp,
-                "known_at": bar.timestamp,
-                "bar_timestamp": bar.timestamp,
                 "instrument": symbol,
-                "observed_at": sample.observed_at,
+                "bar_timestamp": bar.timestamp,
+                "timestamp": clock,
+                "known_at": clock,
+                "interval": cell.interval,
+                "observed_at": (
+                    sample.observed_at.astimezone(UTC).isoformat()
+                    if sample.observed_at is not None
+                    else None
+                ),
                 "availability_convention": sample.availability_convention,
                 **{name: getattr(bar, name) for name in ("open", "high", "low", "close", "volume")},
             }
+            if subject is not None:
+                row["subject"] = subject
+            else:
+                row["asset_type"] = "INDEX"
+                row["tradable"] = False
+            yield row
 
 
 def fetch_catalog(cells, *, client, historical_database=False):
-    """Fetch contract rows without claiming completeness in the row-store protocol."""
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "contract-catalog" or cell.day is None or not cell.symbol:
+    """Yield future-contract-catalog rows without claiming completeness in row storage."""
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None or not cell.symbol:
             raise ValueError("expected dated catalog product cells")
         sample = client.fetch_catalog(
             cell.day, cell.symbol, historical_database=historical_database
@@ -195,14 +301,36 @@ def fetch_catalog(cells, *, client, historical_database=False):
             yield {**source.model_dump(), "timestamp": source.known_at}
 
 
+def fetch_catalog_result(cells, *, client, historical_database=False):
+    """Return rows and explicitly covered empty catalog cells."""
+    cells = frozenset(cells)
+    rows = []
+    covered = set()
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None or not cell.symbol:
+            raise ValueError("expected dated catalog product cells")
+        sample = client.fetch_catalog(
+            cell.day, cell.symbol, historical_database=historical_database
+        )
+        for source in sample.rows:
+            if (source.day, source.product) != (cell.day, cell.symbol):
+                raise ValueError("catalog response contains an unrequested cell")
+            covered.add(cell)
+            rows.append({**source.model_dump(), "timestamp": source.known_at})
+    return RowFetchResult(rows, frozenset(cells - covered))
+
+
 def fetch_execution_costs(cells, *, client, contracts_by_day, historical_database=False):
     """Fetch execution costs only for explicitly resolved contracts on requested days."""
     from .costs import _cost_row
 
     for cell in sorted(cells, key=lambda c: c.day):
-        if cell.capability_id != "execution-costs" or cell.day is None or cell.symbol is not None:
+        if cell.capability_id != EXECUTION_COSTS or cell.day is None or cell.symbol is not None:
             raise ValueError("expected dated execution-cost cells without symbols")
-        contracts = tuple(sorted(set(contracts_by_day[cell.day])))
+        configured = _lookup_day(contracts_by_day, cell.day)
+        if configured is None:
+            raise ValueError("unconfigured execution-cost demand")
+        contracts = tuple(sorted(set(configured)))
         if not contracts:
             raise ValueError("expected explicit contracts")
         sample = client.fetch_execution_costs(
@@ -221,51 +349,51 @@ def fetch_execution_costs(cells, *, client, contracts_by_day, historical_databas
 
 def fetch_index_constituents(cells, *, client, index_codes):
     """Resolve index coordinates before invoking the existing dated acquisition."""
+    import json
+
+    from joseph_dal.index_constituents import IndexConstituentObservation
+
     from .index_constituents import BLOCKS, acquire
 
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "index_constituents" or cell.day is None or not cell.symbol:
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != INDEX_CONSTITUENTS or cell.day is None or not cell.symbol:
             raise ValueError("expected dated constituent index cells")
+        if cell.symbol not in index_codes:
+            raise ValueError("unconfigured constituent index mapping")
         index = index_codes[cell.symbol]
         if BLOCKS.get(index) is None:
             raise ValueError("unsupported resolved index")
         sample = acquire(client, index, cell.day)
-        observation = sample["observation"]
-        yield {
+        observation = IndexConstituentObservation.model_validate_json(
+            json.dumps(sample["observation"])
+        )
+        acquired_at = datetime.fromisoformat(sample["receipt"]["acquired_at"])
+        membership = observation.membership.model_dump(mode="python")
+        weights = (
+            observation.weights.model_dump(mode="python")
+            if observation.weights is not None
+            else None
+        )
+        row = {
             "day": cell.day,
             "symbol": cell.symbol,
-            "timestamp": sample["receipt"]["acquired_at"],
-            "known_at": None,
-            "provider_code": observation["provider_code"],
-            "membership": observation["membership"],
-            "weights": None,
-            "missing": ["weights"],
-            "acquisition_receipt": sample["receipt"],
+            "timestamp": acquired_at,
+            "known_at": acquired_at,
+            "field_known_at": {"membership": acquired_at},
+            "provider_code": observation.provider_code,
+            "membership": membership,
+            "weights": weights,
+            "field_evidence": {"acquisition_receipt": sample["receipt"]},
         }
-
-
-def register_calendar(client):
-    """Create a DAL row registration for an explicitly supplied calendar client."""
-    from joseph_dal.coverage import CoverageCell
-    from joseph_dal.row_provider import RowFetchResult, RowProviderSpec
-    from joseph_dal.row_registration import register_row_provider
-    from joseph_dal.schemas import TRADING_CALENDAR, default_registry
-
-    spec = RowProviderSpec(
-        provider_id="ifind_calendar_rows",
-        capability_id=TRADING_CALENDAR.capability_id,
-        fields=TRADING_CALENDAR.fields,
-        pit_fields=TRADING_CALENDAR.pit_fields,
-        cell_key=lambda row: CoverageCell("trading_calendar", row["day"], None),
-        fetch=lambda cells: RowFetchResult(fetch_calendar(cells, client=client)),
-    )
-    return register_row_provider(spec, registry=default_registry())
+        if weights is None:
+            row["missing"] = ["weights"]
+        yield row
 
 
 def fetch_observations(cells, *, client, historical_database=False):
     """Fetch contract observations while preserving the source field clocks."""
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "contract-observation" or cell.day is None or not cell.symbol:
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
             raise ValueError("expected dated contract observation cells")
         contract_product(cell.symbol)
         sample = client.fetch_contract_day(
@@ -275,90 +403,58 @@ def fetch_observations(cells, *, client, historical_database=False):
         if (source.day, source.symbol) != (cell.day, cell.symbol):
             raise ValueError("observation response contains an unrequested cell")
         names = ("open_interest", "volume", "close")
-        if any(
-            getattr(source, name) is None or source.availability[name] is None for name in names
-        ):
-            raise ValueError("observation requires values and source visibility clocks")
-        clock = max(source.availability[name] for name in names)
+        if any(getattr(source, name) is None for name in names):
+            raise ValueError("observation requires values")
+        if historical_database:
+            clocks = {name: source.availability.get(name) for name in names}
+            if any(clock is None or clock.utcoffset() is None for clock in clocks.values()):
+                raise ValueError("observation requires source visibility clocks")
+        else:
+            observed = _row_clock(sample.observed_at, datetime.now(UTC))
+            clocks = {name: _row_clock(source.availability.get(name), observed) for name in names}
+        clock = max(clocks.values())
         yield {
             "day": cell.day,
             "symbol": cell.symbol,
             "timestamp": clock,
             "known_at": clock,
             **{name: getattr(source, name) for name in names},
-            "field_known_at": {name: source.availability[name] for name in names},
+            "field_known_at": clocks,
         }
 
 
 def fetch_index_daily(cells, *, client):
-    """Fetch bounded daily index quotations with the acquisition time as event time."""
+    """Fetch bounded daily index quotations using their local acquisition time."""
     from .daily_quotes import fetch_daily
 
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "index_bars" or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated index bars cells")
+    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+        if cell.capability_id != SPOT_BAR or cell.day is None or not cell.symbol:
+            raise ValueError("expected dated spot-bar index cells")
+        if INDEX_CODE.fullmatch(cell.symbol) is None:
+            raise ValueError("index daily observations require an exchange-qualified symbol")
         rows = fetch_daily(client, (cell.symbol,), cell.day, cell.day)
         observed_at = datetime.now(UTC)
         for row in rows:
             if (row["day"], row["symbol"]) != (cell.day.isoformat(), cell.symbol):
                 raise ValueError("index quotation contains an unrequested cell")
             yield {
-                **row,
+                **{
+                    name: row[name] for name in ("open", "high", "low", "close", "volume", "amount")
+                },
                 "day": cell.day,
+                "symbol": cell.symbol,
                 "timestamp": observed_at,
-                "known_at": None,
+                "known_at": observed_at,
+                "field_known_at": {
+                    name: observed_at
+                    for name in ("open", "high", "low", "close", "volume", "amount")
+                },
+                "asset_type": "INDEX",
+                "tradable": False,
                 "price_basis": "ifind-CPS-1",
+                "source": "iFinD cmd_history_quotation; Interval=D; CPS=1; Fill=Omit",
+                "missing": list(_DAILY_MISSING),
             }
-
-
-def register_fetch(capability, fetch, *, source_identity=None):
-    """Bind a caller-configured fetch to the DAL-owned schema and cell mapping."""
-    from joseph_dal.coverage import CoverageCell
-    from joseph_dal.row_provider import RowFetchResult, RowProviderSpec
-    from joseph_dal.row_registration import register_row_provider
-    from joseph_dal.schemas import default_registry
-
-    registry = default_registry()
-    schema = registry.for_capability(capability)
-    supported = {
-        "contract-day",
-        "contract-catalog",
-        "contract-bars-5m",
-        "index-bars-5m",
-        "contract-observation",
-        "index_bars",
-        "index_constituents",
-        "trading_calendar",
-        "futures-member-positions",
-    }
-    if capability not in supported:
-        raise ValueError("unsupported iFinD row fetch capability")
-
-    def cell_key(row):
-        if capability == "trading_calendar":
-            symbol = None
-        elif capability in {"contract-day", "contract-catalog"}:
-            symbol = row["product"]
-        elif capability in {"contract-bars-5m", "index-bars-5m"}:
-            symbol = row["subject"]
-        else:
-            symbol = row["symbol"]
-        return CoverageCell(capability, row["day"], symbol)
-
-    def fetch_result(cells):
-        result = fetch(cells)
-        return result if isinstance(result, RowFetchResult) else RowFetchResult(result)
-
-    spec = RowProviderSpec(
-        provider_id=f"ifind_rows_{capability.replace('-', '_')}",
-        capability_id=capability,
-        fields=schema.fields,
-        pit_fields=schema.pit_fields,
-        cell_key=cell_key,
-        source_identity=source_identity,
-        fetch=fetch_result,
-    )
-    return register_row_provider(spec, registry=registry)
 
 
 def fetch_member_positions(cells, *, paths, mapping, qualification_digest):
@@ -371,19 +467,26 @@ def fetch_member_positions(cells, *, paths, mapping, qualification_digest):
 
     requested = {}
     for cell in cells:
-        if cell.capability_id != "futures-member-positions" or cell.day is None or not cell.symbol:
+        if cell.capability_id != FUTURE_MEMBER_POSITIONS or cell.day is None or not cell.symbol:
             raise ValueError("expected dated member-position cells")
         symbol = mapping[cell.day.isoformat()]
-        if cell.symbol != f"CFFEX.{symbol}":
+        expected = symbol if symbol.startswith("CFFEX.") else f"CFFEX.{symbol}"
+        if cell.symbol != expected:
             raise ValueError("member mapping differs from requested cell")
-        requested[cell.day.isoformat()] = symbol
+        requested[cell.day.isoformat()] = expected.removeprefix("CFFEX.")
     for raw in normalize(paths, requested, qualification_digest):
         report = MemberPositionReport.model_validate_json(json.dumps(raw), strict=True)
         if report.cell not in cells:
             raise ValueError("member report contains an unrequested cell")
         row = report.model_dump(mode="json")
         row.update(
-            day=report.trading_date, timestamp=report.observed_at, known_at=report.available_at
+            day=report.trading_date,
+            timestamp=report.observed_at,
+            known_at=report.observed_at,
+            field_known_at={
+                name: report.observed_at
+                for name in ("observed_at", "evidence_sha256", "long", "short")
+            },
         )
         missing = [
             name
@@ -395,8 +498,92 @@ def fetch_member_positions(cells, *, paths, mapping, qualification_digest):
         yield row
 
 
+def _cell_key(capability):
+    def cell_key(row):
+        day = _as_date(row.get("day", row.get("trading_date")))
+        if capability in (TRADING_CALENDAR, EXECUTION_COSTS):
+            if row.get("symbol") not in (None, ""):
+                raise ValueError(f"{capability} rows require a day-only cell")
+            return CoverageCell(capability, day, None)
+        if capability == FUTURE_CONTRACT_CATALOG:
+            symbol = row.get("product") or row.get("cell_symbol")
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError("catalog rows require product identity")
+            return CoverageCell(capability, day, symbol)
+        if capability == FUTURE_BAR:
+            symbol = row.get("product") or row.get("subject") or row.get("cell_symbol")
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError("future-bar rows require product identity")
+            return CoverageCell(capability, day, symbol)
+        if capability in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE):
+            if capability == FUTURE_BAR_MINUTE:
+                symbol = (
+                    row.get("subject")
+                    or row.get("product")
+                    or row.get("cell_symbol")
+                    or row.get("symbol")
+                )
+            else:
+                symbol = row.get("instrument") or row.get("symbol") or row.get("cell_symbol")
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError("minute rows require symbol identity")
+            interval = row.get("interval")
+            if type(interval) is not int or interval <= 0:
+                raise ValueError("minute rows require an explicit positive interval")
+            return CoverageCell(capability, day, symbol, interval)
+        if capability == SPOT_BAR:
+            symbol = row.get("symbol") or row.get("instrument")
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError("spot-bar rows require symbol identity")
+            return CoverageCell(capability, day, symbol)
+        symbol = row.get("symbol") or row.get("cell_symbol")
+        if capability == CONTRACT_OBSERVATION and (not isinstance(symbol, str) or not symbol):
+            raise ValueError("observation rows require symbol identity")
+        if capability == INDEX_CONSTITUENTS and (not isinstance(symbol, str) or not symbol):
+            raise ValueError("constituent rows require snapshot symbol identity")
+        if capability == FUTURE_MEMBER_POSITIONS and (not isinstance(symbol, str) or not symbol):
+            raise ValueError("member-position rows require snapshot symbol identity")
+        return CoverageCell(capability, day, symbol)
+
+    return cell_key
+
+
+def register_fetch(capability, fetch, *, source_identity=None, supported_intervals=()):
+    """Bind a caller-configured fetch to the DAL-owned canonical schema and cell mapping."""
+    canonical = validate_capability_id(capability)
+    registry = default_registry()
+    schema = registry.for_capability(canonical)
+
+    def fetch_result(cells):
+        result = fetch(cells)
+        return result if isinstance(result, RowFetchResult) else RowFetchResult(result)
+
+    spec = RowProviderSpec(
+        provider_id=f"ifind_rows_{canonical.replace('-', '_')}",
+        capability_id=canonical,
+        fields=schema.fields,
+        pit_fields=schema.pit_fields,
+        cell_key=_cell_key(canonical),
+        source_identity=source_identity,
+        fetch=fetch_result,
+        supported_intervals=tuple(supported_intervals),
+    )
+    return register_row_provider(spec, registry=registry)
+
+
+def register_calendar(client):
+    """Create a DAL row registration for an explicitly supplied calendar client."""
+    from functools import partial
+
+    return register_fetch(
+        TRADING_CALENDAR,
+        partial(fetch_calendar, client=client),
+        source_identity="ifind-calendar-rows",
+    )
+
+
 def register_constituents(client, *, index_codes):
-    """Preconfigure a resolved constituent provider without loading credentials."""
+    """Preconfigure a resolved constituent row provider without loading credentials."""
     import hashlib
     import json
     from functools import partial
@@ -412,7 +599,7 @@ def register_constituents(client, *, index_codes):
         json.dumps(mapping, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     return register_fetch(
-        "index_constituents",
+        INDEX_CONSTITUENTS,
         partial(fetch_index_constituents, client=client, index_codes=mapping),
         source_identity=f"ifind-index-constituents-{digest}",
     )

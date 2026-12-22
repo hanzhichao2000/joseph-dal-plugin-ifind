@@ -1,17 +1,11 @@
-import hashlib
-import json
 from datetime import date, datetime
 from http.client import BadStatusLine, IncompleteRead
 from traceback import format_exception
 
 import pytest
-from joseph_api import resolve_auth
 
 from joseph_dal_ifind import client
-from joseph_dal_ifind.cli import main
 from joseph_dal_ifind.model import CandidateSet
-from joseph_dal_ifind.provider import IfindProvider
-from joseph_dal_ifind.revision import Sample, SamplePins
 
 DAY = date(2026, 12, 4)
 CODE = "IF2612.CFE"
@@ -78,6 +72,14 @@ def test_historical_index_bar_convention(monkeypatch):
     assert result.product == "IF"
     assert result.availability_convention == ("historical-viewpoint-bar-end-not-real-time-arrival")
     assert result.observed_at is not None and result.observed_at >= result.rows[-1].timestamp
+
+
+def test_index_bar_accepts_exchange_qualified_index_without_futures_product(monkeypatch):
+    response = fake_response()
+    response["tables"][0]["thscode"] = "399001.SZ"
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
+    result = client.IfindClient(SECRET).fetch_index_bars(DAY, "399001.SZ", None, START, END)
+    assert result.index == "399001.SZ" and result.product is None
 
 
 @pytest.mark.parametrize("problem", ["identity", "clock", "length", "price", "duplicate", "empty"])
@@ -157,7 +159,7 @@ def test_daily_volume_with_explicit_candidate_scope(monkeypatch):
 @pytest.mark.parametrize(
     "problem", ["missing", "null", "negative", "duplicate", "wrong-day", "foreign", "zero", "nan"]
 )
-def test_rejects_invalid_daily_volume_without_publishing(monkeypatch, tmp_path, problem):
+def test_rejects_invalid_daily_volume(monkeypatch, problem):
     result = daily_response()
     series = result["tables"]
     if problem == "missing":
@@ -173,63 +175,5 @@ def test_rejects_invalid_daily_volume_without_publishing(monkeypatch, tmp_path, 
             {"null": None, "negative": -1, "zero": 0, "nan": float("nan")}[problem]
         ]
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: result)
-    provider = IfindProvider(
-        resolve_auth(IfindProvider.auth, explicit={"refresh_token": SECRET}, home=tmp_path)
-    )
     with pytest.raises(client.IfindError):
-        provider.acquire(DAY, START, END, candidates=candidates())
-    root = tmp_path / "sample"
-    with pytest.raises(ValueError, match="acquire a scoped iFinD sample"):
-        provider.publish(root)
-    assert not root.exists()
-
-
-def test_cli_publish_and_pinned_replay(monkeypatch, tmp_path, capsys):
-    query = {"cmd_history_quotation": daily_response(), "high_frequency": fake_response()}
-    monkeypatch.setattr(
-        client.IfindClient, "_query", lambda self, endpoint, payload: query[endpoint]
-    )
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("JOSEPH_IFIND_REFRESH_TOKEN", SECRET)
-    scope = candidates()
-    input_file = tmp_path / "candidates.json"
-    input_file.write_text(scope.model_dump_json())
-    root = tmp_path / "sample"
-    assert (
-        main(
-            [
-                "publish",
-                str(root),
-                "--trade-date",
-                DAY.isoformat(),
-                "--start",
-                "10:00",
-                "--end",
-                "10:20",
-                "--candidates",
-                str(input_file),
-                "--contract",
-                CODE,
-            ]
-        )
-        == 0
-    )
-    pins_json = capsys.readouterr().out
-    assert SECRET not in pins_json
-    published = json.loads(pins_json)
-    assert SamplePins.model_validate(published["pins"]).contract == CODE
-    expected_digest = published["pins_sha256"]
-    assert expected_digest == hashlib.sha256((root / "pins.json").read_bytes()).hexdigest()
-    for path in root.rglob("*.json"):
-        assert SECRET.encode() not in path.read_bytes()
-    monkeypatch.delenv("JOSEPH_IFIND_REFRESH_TOKEN")
-    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: pytest.fail("queried iFinD"))
-    with pytest.raises(SystemExit) as missing:
-        main(["replay", str(root)])
-    assert missing.value.code == 2
-    assert main(["replay", str(root), "--expected-pins-sha256", expected_digest]) == 0
-    replayed = Sample.model_validate_json(capsys.readouterr().out)
-    assert replayed.contracts.contracts == (CODE,)
-    assert replayed.contracts.candidates == scope
-    assert replayed.bars.contract == CODE
-    assert replayed.bars.rows[0].close == 201
+        client.IfindClient(SECRET).fetch_contracts(candidates())

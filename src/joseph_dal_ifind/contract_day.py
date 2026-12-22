@@ -9,8 +9,6 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .model import ContractCode, Number, _Payload
 
-CONTRACT_DAY = "contract-day"
-CONTRACT_DAY_SCHEMA = "ifind-contract-day-offline-1"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_POST_EOD_TIME = time(17, 0)
 DAY_FIELDS = (
@@ -100,7 +98,7 @@ class ContractDayRow(_Payload):
             raise ValueError("product differs from the physical contract")
         active = self.active_fields()
         if self.availability.keys() != set(active):
-            raise ValueError("expected an availability entry for every contract-day field")
+            raise ValueError("expected an availability entry for every contract day field")
         present = {name for name in active if getattr(self, name) is not None}
         absent = set(active) - present
         if self.provenance.keys() != present or self.missing.keys() != absent:
@@ -134,16 +132,16 @@ class ContractDaySample(_Payload):
     def validate_coordinates(self) -> Self:
         (row,) = self.rows
         if (row.day, row.symbol) != (self.trade_date, self.contract):
-            raise ValueError("contract-day row does not match the selected contract and trade date")
+            raise ValueError("contract day row does not match the selected contract and trade date")
         if self.availability_convention is not None:
             clock = post_eod_clock(row.day)
             if self.observed_at is None or self.observed_at < clock:
-                raise ValueError("historical contract-day sample requires actual observation")
+                raise ValueError("historical contract day sample requires actual observation")
             for name in row.active_fields():
                 value = row.availability[name]
                 if getattr(row, name) is not None and (value is None or value < clock):
                     raise ValueError(
-                        f"contract-day {name} availability must be at or after {clock.isoformat()}; "
+                        f"contract day {name} availability must be at or after {clock.isoformat()}; "
                         f"got {value.isoformat() if value is not None else value}"
                     )
         return self

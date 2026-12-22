@@ -4,17 +4,14 @@ import zipfile
 from datetime import UTC, date, datetime, time, timedelta, timezone
 
 import pytest
-from joseph_dal import discover_batch_providers, select_preflight
-from joseph_dal.coverage import CoverageCell
 
-from joseph_dal_ifind import capabilities, client
+from joseph_dal_ifind import client
 from joseph_dal_ifind.calendar import (
     CalendarArchive,
     CalendarArchiveEntry,
     CalendarRow,
     CalendarSample,
     _directory_digest,
-    publish_calendar,
 )
 
 DAY = date(2022, 7, 20)
@@ -93,36 +90,11 @@ def sample():
     )
 
 
-def select(tmp_path, day=DAY):
-    return select_preflight(
-        [CoverageCell("trading_calendar", day, None)],
-        ["ifind_calendar"],
-        discover_batch_providers([capabilities], provider_ids={"ifind_calendar"}),
-        work_dir=tmp_path / "work",
-        revisions=(tmp_path / "calendar",),
-    )
-
-
-def test_calendar_publishes_all_civil_days_and_offline_events(tmp_path):
-    publish_calendar(sample(), tmp_path / "calendar")
-
-    provider_id, result = select(tmp_path, END)
-
-    assert provider_id == "ifind_calendar"
-    events = list(
-        capabilities.CalendarProvider.iter_events(result.revisions[0].revision, "trading_calendar")
-    )
-    assert len(events) == 7
-    assert [row["is_trading"] for _, _, row in events] == [
-        True,
-        True,
-        True,
-        False,
-        False,
-        True,
-        True,
-    ]
-    assert all(row["observed_at"] == "2026-12-13T00:00:00+00:00" for _, _, row in events)
+def test_calendar_sample_validation_and_civil_days():
+    value = sample()
+    value.validate_sample()
+    assert len(value.rows) == 7
+    assert [row.is_trading for row in value.rows] == [True, True, True, False, False, True, True]
 
 
 def test_calendar_trading_day_mismatch_fails_closed():

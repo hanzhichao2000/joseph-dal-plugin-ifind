@@ -6,19 +6,12 @@ import json
 import re
 import zipfile
 from datetime import date, datetime, time
-from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
-from joseph_dal import Window, publish_revision
 from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import SHANGHAI
 from .model import _Payload
-
-CAPABILITY = "trading_calendar"
-SCHEMA = "ifind-calendar-1"
-SOURCE = "ifind-calendar"
 
 
 class CalendarRow(_Payload):
@@ -176,54 +169,3 @@ class CalendarSample(_Payload):
         if self.observed_at < max(value.source_modified_at for value in self.archives):
             raise ValueError("calendar observation precedes archive evidence")
         return self
-
-    def export(self, capability, window, out_dir):
-        self.validate_sample()
-        days = [row.day for row in self.rows]
-        if capability != CAPABILITY or window != Window(start=min(days), end=max(days)):
-            raise ValueError("export capability or window does not match the calendar sample")
-        encode = lambda value: json.dumps(
-            value, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode()
-        payloads = {
-            "calendar.json": encode([row.model_dump(mode="json") for row in self.rows]),
-            "archives.json": encode([item.model_dump(mode="json") for item in self.archives]),
-            "publication.json": encode(
-                {
-                    "closed_through": max(days).isoformat(),
-                    "observed_at": self.observed_at.isoformat(),
-                    "availability_convention": self.availability_convention,
-                }
-            ),
-        }
-        for archive in self.archives:
-            payloads[f"archives/{archive.month:%Y%m}.zip"] = archive.zip_bytes
-        files = []
-        for path, data in sorted(payloads.items()):
-            destination = out_dir / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            files.append(
-                RevisionFile(path=path, size=len(data), digest=hashlib.sha256(data).hexdigest())
-            )
-        digest = RevisionRecord.compute_content_digest(capability, SCHEMA, SOURCE, files)
-        return RevisionRecord(
-            capability_id=capability,
-            schema_version=SCHEMA,
-            source=SOURCE,
-            revision_id=digest,
-            content_digest=digest,
-            files=tuple(files),
-            window=RevisionWindow(start=min(days), end=max(days)),
-        )
-
-
-def publish_calendar(sample: CalendarSample, destination: Path) -> RevisionRecord:
-    days = [row.day for row in sample.rows]
-    return publish_revision(
-        sample,
-        CAPABILITY,
-        Window(start=min(days), end=max(days)),
-        destination,
-        receipt_name="receipt.json",
-    )

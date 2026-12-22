@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "joseph-dal-ifind"
 version = "0.1.0"
-description = "Private iFinD provider for bounded CFFEX samples."
+description = "iFinD provider plugin for the Joseph DAL row-provider contract."
 requires-python = ">=3.11"
 dependencies = [
     "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@10596353c07b4ec1813d3d3f4fb40db817553645",
@@ -20,25 +20,18 @@ dev = [
     "ruff>=0.17.6",
 ]
 
-[project.scripts]
-joseph-ifind = "joseph_dal_ifind.cli:main"
-
 [project.entry-points."joseph_dal.providers"]
-ifind = "joseph_dal_ifind.provider:IfindProvider"
-ifind_member_positions = "joseph_dal_ifind.member_positions_provider:MemberPositionsProvider"
-ifind_contract_authority = "joseph_dal_ifind.capabilities:ContractAuthorityProvider"
-ifind_calendar = "joseph_dal_ifind.capabilities:CalendarProvider"
-ifind_contract_bars = "joseph_dal_ifind.capabilities:ContractBarProvider"
-ifind_stock_bars = "joseph_dal_ifind.stock_bars:StockBarsProvider"
-ifind_index_constituents_live = "joseph_dal_ifind.index_constituents_live:LiveIndexConstituentsProvider"
-ifind_index_constituents = "joseph_dal_ifind.index_constituents:IndexConstituentsProvider"
-ifind_index_daily_bars = "joseph_dal_ifind.index_daily_bars:IndexDailyBarsProvider"
-ifind_futures_replay = "joseph_dal_ifind.futures_daily_replay:IfindFuturesReplayProvider"
-ifind_index_bars = "joseph_dal_ifind.capabilities:IndexBarProvider"
-ifind_contract_day = "joseph_dal_ifind.capabilities:ContractDayProvider"
-ifind_execution_costs = "joseph_dal_ifind.capabilities:execution_costs"
-ifind_contract_catalog = "joseph_dal_ifind.capabilities:ContractCatalogProvider"
-ifind_contract_observation = "joseph_dal_ifind.capabilities:ContractObservationProvider"
+ifind_calendar = "joseph_dal_ifind.providers:ifind_calendar"
+ifind_contract_authority = "joseph_dal_ifind.providers:ifind_contract_authority"
+ifind_contract_bars = "joseph_dal_ifind.providers:ifind_contract_bars"
+ifind_contract_catalog = "joseph_dal_ifind.providers:ifind_contract_catalog"
+ifind_contract_day = "joseph_dal_ifind.providers:ifind_contract_day"
+ifind_contract_observation = "joseph_dal_ifind.providers:ifind_contract_observation"
+ifind_execution_costs = "joseph_dal_ifind.providers:ifind_execution_costs"
+ifind_index_bars = "joseph_dal_ifind.providers:ifind_index_bars"
+ifind_index_constituents = "joseph_dal_ifind.providers:ifind_index_constituents"
+ifind_index_daily_bars = "joseph_dal_ifind.providers:ifind_index_daily_bars"
+ifind_member_positions = "joseph_dal_ifind.providers:ifind_member_positions"
 
 [project.entry-points."joseph_dal.universe_filters"]
 ifind_futures = "joseph_dal_ifind.universe:IfindFuturesUniverseFilter"
