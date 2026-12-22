@@ -74,34 +74,44 @@ class StockBarsProvider:
     )
     locate = staticmethod(locate)
 
-    @staticmethod
-    def compatible(revision):
-        record = revision.record
-        return (record.capability_id, record.source, record.schema_version) == (
-            CAPABILITY,
-            SOURCE,
-            SCHEMA,
+    @classmethod
+    def _sample(cls, revision):
+        return _sample(
+            revision,
+            capability=cls.capability_id,
+            source=cls.source,
+            schema=cls.schema_version,
+            fields=FIELDS,
         )
 
-    @staticmethod
-    def coverage(revision):
-        symbol, dates, _, table = _sample(revision)
+    @classmethod
+    def compatible(cls, revision):
+        record = revision.record
+        return (record.capability_id, record.source, record.schema_version) == (
+            cls.capability_id,
+            cls.source,
+            cls.schema_version,
+        )
+
+    @classmethod
+    def coverage(cls, revision):
+        symbol, dates, _, table = cls._sample(revision)
         return Coverage(
-            SOURCE,
-            SCHEMA,
+            cls.source,
+            cls.schema_version,
             frozenset(
-                CoverageCell(CAPABILITY, day, symbol)
+                CoverageCell(cls.capability_id, day, symbol)
                 for i, day in enumerate(dates)
                 if all(table[field][i] is not None for field in FIELDS)
             ),
             True,
         )
 
-    @staticmethod
-    def iter_events(revision, capability):
-        if capability != CAPABILITY:
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability_id:
             raise ValueError("unsupported capability")
-        symbol, dates, acquired, table = _sample(revision)
+        symbol, dates, acquired, table = cls._sample(revision)
         for i, day in enumerate(dates):
             if any(table[field][i] is None for field in FIELDS):
                 continue
@@ -110,12 +120,12 @@ class StockBarsProvider:
                 {
                     "symbol": symbol,
                     "date": day.isoformat(),
-                    "source": SOURCE,
+                    "source": cls.source,
                     "price_basis": "ifind-CPS-1",
                     "known_at": None,
                 }
             )
-            yield CoverageCell(CAPABILITY, day, symbol), acquired, row
+            yield CoverageCell(cls.capability_id, day, symbol), acquired, row
 
     def export(self, capability, window, out_dir):
         raise NotImplementedError("published-only provider")

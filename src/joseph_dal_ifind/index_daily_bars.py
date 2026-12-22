@@ -33,44 +33,64 @@ class IndexDailyBarsProvider:
     )
     locate = staticmethod(locate)
 
-    @staticmethod
-    def compatible(revision):
-        r = revision.record
-        return (r.capability_id, r.source, r.schema_version) == (CAPABILITY, SOURCE, SCHEMA)
+    @classmethod
+    def _sample(cls, revision):
+        return _sample(
+            revision,
+            capability=cls.capability_id,
+            source=cls.source,
+            schema=cls.schema_version,
+            fields=FIELDS,
+        )
 
-    @staticmethod
-    def coverage(revision):
-        symbol, dates, _, table = _index_sample(revision)
+    @classmethod
+    def compatible(cls, revision):
+        r = revision.record
+        return (r.capability_id, r.source, r.schema_version) == (
+            cls.capability_id,
+            cls.source,
+            cls.schema_version,
+        )
+
+    @classmethod
+    def coverage(cls, revision):
+        symbol, dates, _, table = cls._sample(revision)
         return Coverage(
-            SOURCE,
-            SCHEMA,
+            cls.source,
+            cls.schema_version,
             frozenset(
-                CoverageCell(CAPABILITY, day, symbol)
+                CoverageCell(cls.capability_id, day, symbol)
                 for i, day in enumerate(dates)
                 if all(table[field][i] is not None for field in FIELDS)
             ),
             True,
         )
 
-    @staticmethod
-    def iter_events(revision, capability):
-        if capability != CAPABILITY:
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability_id:
             raise ValueError("unsupported capability")
-        symbol, dates, acquired, table = _index_sample(revision)
+        symbol, dates, acquired, table = cls._sample(revision)
         for i, day in enumerate(dates):
             if any(table[field][i] is None for field in FIELDS):
                 continue
+            availability = {
+                field: acquired.isoformat() for field in FIELDS if table[field][i] is not None
+            }
             row = {name: table[name][i] for name in FIELDS}
             row.update(
                 {
                     "symbol": symbol,
                     "date": day.isoformat(),
-                    "source": SOURCE,
+                    "source": cls.source,
                     "price_basis": "ifind-CPS-1",
                     "known_at": None,
+                    "availability": availability,
+                    "asset_type": "INDEX",
+                    "tradable": False,
                 }
             )
-            yield CoverageCell(CAPABILITY, day, symbol), acquired, row
+            yield CoverageCell(cls.capability_id, day, symbol), acquired, row
 
     def export(self, capability, window, out_dir):
         raise NotImplementedError("published-only provider")

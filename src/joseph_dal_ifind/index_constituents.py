@@ -145,6 +145,9 @@ def _sample(revision):
 
 class IndexConstituentsProvider:
     provider_id = "ifind_index_constituents"
+    source = SOURCE
+    schema_version = SCHEMA
+    capability_id = CAPABILITY
     transports = ("file",)
     published_only = True
     replay_policy = "never_replay_dispatched"
@@ -155,29 +158,33 @@ class IndexConstituentsProvider:
     )
     locate = staticmethod(locate)
 
-    @staticmethod
-    def compatible(revision):
+    @classmethod
+    def compatible(cls, revision):
         r = revision.record
-        return (r.capability_id, r.source, r.schema_version) == (CAPABILITY, SOURCE, SCHEMA)
+        return (r.capability_id, r.source, r.schema_version) == (
+            cls.capability_id,
+            cls.source,
+            cls.schema_version,
+        )
 
-    @staticmethod
-    def coverage(revision):
+    @classmethod
+    def coverage(cls, revision):
         s = _sample(revision)
         return Coverage(
-            SOURCE,
-            SCHEMA,
-            frozenset({CoverageCell(CAPABILITY, date.fromisoformat(s["day"]), s["index"])}),
+            cls.source,
+            cls.schema_version,
+            frozenset({CoverageCell(cls.capability_id, date.fromisoformat(s["day"]), s["index"])}),
             True,
         )
 
-    @staticmethod
-    def iter_events(revision, capability):
-        if capability != CAPABILITY:
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability_id:
             raise ValueError("unsupported capability")
         s = _sample(revision)
         obs = IndexConstituentObservation.model_validate_json(json.dumps(s["observation"]))
         yield (
-            CoverageCell(CAPABILITY, date.fromisoformat(s["day"]), s["index"]),
+            CoverageCell(cls.capability_id, date.fromisoformat(s["day"]), s["index"]),
             obs.membership.acquired_at,
             obs,
         )

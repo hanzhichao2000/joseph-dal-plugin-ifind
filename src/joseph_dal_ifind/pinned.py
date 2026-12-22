@@ -99,7 +99,17 @@ def _verify_calendar_declarations(rev, rows):
     paths = {entry.path for entry in rev.record.files}
     window = _window(rev)
     expected = [row["day"] for row in rows]
-    if "coverage.json" in paths:
+    has_coverage = "coverage.json" in paths
+    has_publication = "publication.json" in paths
+    research = (
+        rev.record.source == "ifind-research-calendar"
+        or rev.record.schema_version == "ifind-research-calendar-1"
+    )
+    if research and not (has_coverage and has_publication):
+        raise ValueError("incomplete calendar coverage/publication")
+    if has_coverage != has_publication:
+        raise ValueError("inconsistent calendar coverage/publication")
+    if has_coverage:
         coverage = json.loads(rev.read_bytes("coverage.json"))
         if (
             not isinstance(coverage, dict)
@@ -109,7 +119,7 @@ def _verify_calendar_declarations(rev, rows):
             or coverage.get("days") != expected
         ):
             raise ValueError("invalid calendar coverage")
-    if "publication.json" in paths:
+    if has_publication:
         _publication(rev)
 
 
@@ -294,19 +304,36 @@ def _window_events(rev, cells):
     ):
         raise ValueError("uncovered study-window cells")
     by_day = sorted({cell.day for cell in requested})
+    decoded = []
     for day in by_day:
         rows = json.loads(rev.read_bytes(f"{day.isoformat()}.json"))
         covered_day = {cell for cell in covered.cells if cell.day == day}
+        observed = set()
         seen_keys = set()
+        day_events = []
         for cell, stamp, row in _require_day(rows, day, capability):
             if cell not in covered_day:
-                raise ValueError("row outside study-window coverage")
+                raise ValueError(
+                    f"row outside study-window coverage: {capability}/{day.isoformat()}/{cell.symbol}"
+                )
+            observed.add(cell)
             key = (cell, row.get("timestamp"), row.get("symbol"), row.get("trading_date"))
             if key in seen_keys:
-                raise ValueError("duplicate study-window row")
+                raise ValueError(
+                    f"duplicate study-window row: {capability}/{day.isoformat()}/{cell.symbol}"
+                )
             seen_keys.add(key)
             if cell in requested:
-                yield cell, stamp, row
+                day_events.append((cell, stamp, row))
+        missing = sorted(
+            covered_day - observed,
+            key=lambda cell: (cell.day, cell.symbol or ""),
+        )
+        if missing:
+            names = ", ".join(f"{capability}/{day.isoformat()}/{cell.symbol}" for cell in missing)
+            raise ValueError(f"missing study-window rows for covered cell/day: {names}")
+        decoded.extend(day_events)
+    yield from decoded
 
 
 class _Catalog(ContractCatalogProvider):
@@ -318,9 +345,9 @@ class _Catalog(ContractCatalogProvider):
     def coverage(cls, rev):
         if not cls.compatible(rev) or rev.record.window is None:
             raise ValueError("incompatible catalog")
-        paths = {entry.path for entry in rev.record.files}
-        if "publication.json" in paths:
-            _publication(rev)
+        if "publication.json" not in {entry.path for entry in rev.record.files}:
+            raise ValueError("missing catalog publication")
+        _publication(rev)
         return cls._verified(rev, rev.read_bytes("coverage.json"))
 
     @classmethod
@@ -403,8 +430,6 @@ class _Catalog(ContractCatalogProvider):
                 if key in seen:
                     raise ValueError("duplicate catalog row")
                 seen.add(key)
-                if cell not in requested:
-                    continue
                 listing = date.fromisoformat(row["listing_date"])
                 maturity = date.fromisoformat(row["maturity_date"])
                 if listing > maturity:
@@ -432,6 +457,8 @@ class _Catalog(ContractCatalogProvider):
                     "known_at": known_at,
                     "field_known_at": field_clocks,
                 }
+                if cell not in requested:
+                    continue
                 events.append((known_at, cell, decoded))
         events.sort(key=lambda item: (item[0], item[1].day, item[1].symbol, item[2]["symbol"]))
         for clock, cell, row in events:
@@ -452,7 +479,13 @@ def _register(name, source, schema, cap, coverage, decode, boundary):
     return register_legacy_adapter(adapter).provider
 
 
-DAL_PROVIDERS = {name: legacy_registration(name).provider for name in READERS}
+_PINNED_READERS = ["ifind_pinned_" + name.removeprefix("ifind_") for name in READERS] + [
+    "ifind_pinned_stock_bars",
+    "ifind_pinned_index_daily_bars",
+    "ifind_pinned_index_constituents",
+    "ifind_pinned_member_positions",
+]
+DAL_PROVIDERS = {name: legacy_registration(name).provider for name in _PINNED_READERS}
 DAL_PROVIDERS["ifind_research_calendar"] = _register(
     "ifind_research_calendar",
     "ifind-research-calendar",
@@ -485,14 +518,18 @@ for capability in (
     )
 
 # Entry points resolve these exact provider objects.
-ifind_execution_costs = DAL_PROVIDERS["ifind_execution_costs"]
-ifind_contract_authority = DAL_PROVIDERS["ifind_contract_authority"]
-ifind_calendar = DAL_PROVIDERS["ifind_calendar"]
-ifind_contract_bars = DAL_PROVIDERS["ifind_contract_bars"]
-ifind_index_bars = DAL_PROVIDERS["ifind_index_bars"]
-ifind_contract_day = DAL_PROVIDERS["ifind_contract_day"]
-ifind_contract_catalog = DAL_PROVIDERS["ifind_contract_catalog"]
-ifind_contract_observation = DAL_PROVIDERS["ifind_contract_observation"]
+ifind_pinned_execution_costs = DAL_PROVIDERS["ifind_pinned_execution_costs"]
+ifind_pinned_contract_authority = DAL_PROVIDERS["ifind_pinned_contract_authority"]
+ifind_pinned_calendar = DAL_PROVIDERS["ifind_pinned_calendar"]
+ifind_pinned_contract_bars = DAL_PROVIDERS["ifind_pinned_contract_bars"]
+ifind_pinned_index_bars = DAL_PROVIDERS["ifind_pinned_index_bars"]
+ifind_pinned_contract_day = DAL_PROVIDERS["ifind_pinned_contract_day"]
+ifind_pinned_contract_catalog = DAL_PROVIDERS["ifind_pinned_contract_catalog"]
+ifind_pinned_contract_observation = DAL_PROVIDERS["ifind_pinned_contract_observation"]
+ifind_pinned_stock_bars = DAL_PROVIDERS["ifind_pinned_stock_bars"]
+ifind_pinned_index_daily_bars = DAL_PROVIDERS["ifind_pinned_index_daily_bars"]
+ifind_pinned_index_constituents = DAL_PROVIDERS["ifind_pinned_index_constituents"]
+ifind_pinned_member_positions = DAL_PROVIDERS["ifind_pinned_member_positions"]
 ifind_research_calendar = DAL_PROVIDERS["ifind_research_calendar"]
 ifind_research_contract_catalog = DAL_PROVIDERS["ifind_research_contract_catalog"]
 ifind_study_index_bars_5m = DAL_PROVIDERS["ifind_study_index_bars_5m"]

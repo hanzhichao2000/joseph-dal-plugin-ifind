@@ -13,6 +13,7 @@ from test_index_constituents import Client
 from test_index_daily_bars import _revision as index_daily_fixture
 from test_member_series import DAY as MEMBER_DAY
 from test_member_series import capture
+from test_stock_bars import _revision as stock_bars_fixture
 from test_stream_providers import historical_bars, historical_day, historical_index_bars
 
 from joseph_dal_ifind import (
@@ -20,6 +21,7 @@ from joseph_dal_ifind import (
     index_constituents,
     index_daily_bars,
     member_positions_provider,
+    stock_bars,
 )
 from joseph_dal_ifind.authority import publish_contract_authority
 from joseph_dal_ifind.capabilities import publish_observation
@@ -36,7 +38,12 @@ from joseph_dal_ifind.revision import (
 def _canonical_provider(name):
     if name in capabilities.DAL_PROVIDERS and name != "ifind_execution_costs":
         return capabilities.DAL_PROVIDERS[name]
-    for module in (index_daily_bars, index_constituents, member_positions_provider):
+    for module in (
+        index_daily_bars,
+        index_constituents,
+        member_positions_provider,
+        stock_bars,
+    ):
         if name in module.DAL_PROVIDERS:
             return module.DAL_PROVIDERS[name]
     raise KeyError(name)
@@ -48,20 +55,21 @@ def assert_parity(
     canonical_pin,
     tmp_path,
     *,
-    legacy_capability=None,
+    legacy_capability,
 ):
     canonical = admit_receipt_file(canonical_root, "receipt.json", canonical_pin)
-    if legacy_capability is None:
-        legacy_root, legacy_pin = canonical_root, canonical_pin
-    else:
-        legacy_root, legacy_pin = legacy_revision(
-            canonical_root,
-            tmp_path / f"legacy-{name}-{canonical_root.name}",
-            legacy_capability,
-        )
+    legacy_root, legacy_pin = legacy_revision(
+        canonical_root,
+        tmp_path / f"legacy-{name}-{canonical_root.name}",
+        legacy_capability,
+    )
     revision = admit_receipt_file(legacy_root, "receipt.json", legacy_pin)
     original = _canonical_provider(name)
-    adapter = legacy_registration(name).provider
+    pinned_name = "ifind_pinned_" + name.removeprefix("ifind_")
+    adapter = legacy_registration(pinned_name).provider
+    assert adapter.provider_id == pinned_name
+    assert adapter.legacy_capability_id == legacy_capability
+    assert adapter.legacy_adapter == {"id": f"{pinned_name}-legacy"}
     capability = adapter.capability_id
     canonical_coverage = original.coverage(canonical)
     coverage = adapter.coverage(revision)
@@ -112,10 +120,19 @@ def test_contract_and_observation_pins(tmp_path):
         tmp_path / "day",
         legacy_capability="contract-day",
     )
-    assert legacy_registration("ifind_contract_day").provider.covered_empty(revision) == frozenset()
+    assert (
+        legacy_registration("ifind_pinned_contract_day").provider.covered_empty(revision)
+        == frozenset()
+    )
     canonical = admit_receipt_file(root, "receipt.json", pins.contract_day)
     record = publish_observation(canonical, tmp_path / "observation")
-    assert_parity("ifind_contract_observation", tmp_path / "observation", record, tmp_path)
+    assert_parity(
+        "ifind_contract_observation",
+        tmp_path / "observation",
+        record,
+        tmp_path,
+        legacy_capability="contract-observation",
+    )
 
 
 def test_catalog_cost_daily_index_and_membership_pins(tmp_path):
@@ -128,7 +145,7 @@ def test_catalog_cost_daily_index_and_membership_pins(tmp_path):
         legacy_capability="contract-catalog",
     )
     root, record = costs_fixture(tmp_path)
-    cost_provider = legacy_registration("ifind_execution_costs").provider
+    cost_provider = legacy_registration("ifind_pinned_execution_costs").provider
     cost_revision = admit_receipt_file(root, "receipt.json", record)
     [(cell, clock, row)] = cost_provider.iter_events(cost_revision, "execution-costs")
     assert cell.day.isoformat() == row["trading_date"]
@@ -136,12 +153,36 @@ def test_catalog_cost_daily_index_and_membership_pins(tmp_path):
     assert cost_provider.closed_week_before_for_revision(cost_revision) > cell.day
     root = index_daily_fixture(tmp_path)
     pin = admit_receipt_file(root, "receipt.json").record
-    assert_parity("ifind_index_daily_bars", root, pin, tmp_path)
+    assert_parity(
+        "ifind_index_daily_bars",
+        root,
+        pin,
+        tmp_path,
+        legacy_capability="index_bars",
+    )
     day = date(2023, 12, 11)
     raw = index_constituents.acquire(Client(["600000.SH"]), "000016.SH", day)
     root = tmp_path / "membership"
     pin = index_constituents.publish(raw, root)
-    assert_parity("ifind_index_constituents", root, pin, tmp_path)
+    assert_parity(
+        "ifind_index_constituents",
+        root,
+        pin,
+        tmp_path,
+        legacy_capability="index_constituents",
+    )
+
+
+def test_stock_bars_pin(tmp_path):
+    root = stock_bars_fixture(tmp_path)
+    pin = admit_receipt_file(root, "receipt.json").record
+    assert_parity(
+        "ifind_stock_bars",
+        root,
+        pin,
+        tmp_path,
+        legacy_capability="daily_bars",
+    )
 
 
 def test_member_positions_pin(tmp_path):
@@ -151,7 +192,13 @@ def test_member_positions_pin(tmp_path):
     path.with_suffix(".meta").write_text(json.dumps(receipt))
     root = tmp_path / "positions"
     record = publish_series([path], {MEMBER_DAY: "IH2603"}, "a" * 64, root)
-    assert_parity("ifind_member_positions", root, record, tmp_path)
+    assert_parity(
+        "ifind_member_positions",
+        root,
+        record,
+        tmp_path,
+        legacy_capability="futures-member-positions",
+    )
 
 
 def test_authority_preserves_metadata_only_coverage(tmp_path):
@@ -167,7 +214,7 @@ def test_authority_preserves_metadata_only_coverage(tmp_path):
     )
     assert (
         list(
-            legacy_registration("ifind_contract_authority").provider.iter_events(
+            legacy_registration("ifind_pinned_contract_authority").provider.iter_events(
                 revision, "future-contract-authority"
             )
         )
@@ -197,7 +244,7 @@ def test_contract_day_empty_callback(tmp_path):
         legacy_capability="contract-day",
     )
     cell = CoverageCell("future-bar", date(2026, 12, 11), "IM")
-    registration = legacy_registration("ifind_contract_day")
+    registration = legacy_registration("ifind_pinned_contract_day")
     assert registration.provider.covered_empty(revision) == frozenset({cell})
 
 
@@ -244,7 +291,7 @@ def test_legacy_empty_host_proof(tmp_path):
     legacy_root, legacy_pin = legacy_revision(root, tmp_path / "legacy", "contract-day")
     revision = admit_receipt_file(legacy_root, "receipt.json", legacy_pin)
     cell = CoverageCell("future-bar", date(2026, 12, 11), "IM")
-    registration = legacy_registration("ifind_contract_day")
+    registration = legacy_registration("ifind_pinned_contract_day")
     source = _BatchSource(
         registration,
         registration.capabilities[cell.capability_id],
@@ -264,4 +311,4 @@ def test_legacy_empty_host_proof(tmp_path):
     assert (
         list(source.iter_events_scoped(admitted, cell.capability_id, cells=frozenset({cell}))) == []
     )
-    assert result.manifest["legacy_adapter"] == {"id": "ifind_contract_day-legacy"}
+    assert result.manifest["legacy_adapter"] == {"id": "ifind_pinned_contract_day-legacy"}

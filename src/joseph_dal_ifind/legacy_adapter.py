@@ -9,7 +9,9 @@ import json
 from datetime import UTC, date, datetime, timedelta
 
 from joseph_dal.coverage import Coverage, CoverageCell
+from joseph_dal.futures_member_positions import MemberPositionReport
 from joseph_dal.legacy_adapter import LegacyAdapter, register_legacy_adapter
+from pydantic import TypeAdapter
 
 from .capabilities import (
     CalendarProvider,
@@ -22,7 +24,7 @@ from .capabilities import (
 )
 from .index_constituents import IndexConstituentsProvider
 from .index_daily_bars import IndexDailyBarsProvider
-from .member_positions_provider import MemberPositionsProvider
+from .stock_bars import StockBarsProvider
 
 
 class _LegacyContractBars(ContractBarProvider):
@@ -50,6 +52,78 @@ class _LegacyContractCatalog(ContractCatalogProvider):
     capability = "contract-catalog"
 
 
+class _LegacyStockBars(StockBarsProvider):
+    capability_id = "daily_bars"
+
+
+class _LegacyIndexDailyBars(IndexDailyBarsProvider):
+    capability_id = "index_bars"
+
+
+class _LegacyIndexConstituents(IndexConstituentsProvider):
+    capability_id = "index_constituents"
+
+
+_MEMBER_REPORTS = TypeAdapter(tuple[MemberPositionReport, ...])
+
+
+def _unique_fields(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate field in member-position payload")
+        result[name] = value
+    return result
+
+
+class _LegacyMemberPositions:
+    provider_id = "ifind_member_positions"
+    source = "ifind"
+    schema = "1"
+    capability = "futures-member-positions"
+
+    @classmethod
+    def compatible(cls, revision):
+        record = revision.record
+        return (record.capability_id, record.source, record.schema_version) == (
+            cls.capability,
+            cls.source,
+            cls.schema,
+        )
+
+    @classmethod
+    def _reports(cls, revision):
+        if not cls.compatible(revision):
+            raise ValueError("incompatible member-position revision")
+        payload = revision.read_bytes("futures-member-positions.json")
+        json.loads(payload, object_pairs_hook=_unique_fields)
+        reports = {}
+        record = revision.record
+        for report in _MEMBER_REPORTS.validate_json(payload):
+            cell = CoverageCell(cls.capability, report.trading_date, report.symbol)
+            if cell in reports:
+                raise ValueError(f"duplicate member-position coordinate: {cell!r}")
+            if record.window is not None and not (
+                record.window.start <= report.trading_date <= record.window.end
+            ):
+                raise ValueError(f"member-position coordinate outside pin window: {cell!r}")
+            reports[cell] = report
+        return reports
+
+    @classmethod
+    def coverage(cls, revision):
+        return Coverage(cls.source, cls.schema, frozenset(cls._reports(revision)), True)
+
+    @classmethod
+    def iter_events(cls, revision, capability):
+        if capability != cls.capability:
+            raise ValueError(f"unsupported member-position capability: {capability!r}")
+        reports = sorted(cls._reports(revision).values(), key=lambda report: report.observed_at)
+        for report in reports:
+            cell = CoverageCell(cls.capability, report.trading_date, report.symbol)
+            yield cell, report.observed_at.astimezone(UTC), report
+
+
 PROVIDERS = {
     cls.provider_id: cls
     for cls in (
@@ -60,16 +134,20 @@ PROVIDERS = {
         _LegacyContractDay,
         ContractObservationProvider,
         _LegacyIndexBars,
-        IndexConstituentsProvider,
-        IndexDailyBarsProvider,
-        MemberPositionsProvider,
+        _LegacyIndexConstituents,
+        _LegacyIndexDailyBars,
+        _LegacyMemberPositions,
+        _LegacyStockBars,
     )
 }
 
 
 def legacy_registration(provider_id):
     """Bind existing pinned-layout decoders to DAL's read-only legacy adapter SPI."""
-    if provider_id == "ifind_execution_costs":
+    base = provider_id.removeprefix("ifind_pinned_")
+    if not base.startswith("ifind_"):
+        base = "ifind_" + base
+    if base == "ifind_execution_costs":
         from .costs import CAPABILITY, SCHEMA, SOURCE
 
         return register_legacy_adapter(
@@ -84,11 +162,21 @@ def legacy_registration(provider_id):
                 closed_week_before_for_revision=_cost_cutoff,
             )
         )
-    provider = PROVIDERS[provider_id]
-    declaration = provider.capabilities[0]
-    capability = getattr(provider, "capability", declaration.capability_id)
-    source = getattr(provider, "source", declaration.source)
-    schema = getattr(provider, "schema", declaration.schema_version)
+    provider = PROVIDERS[base]
+    declaration = provider.capabilities[0] if getattr(provider, "capabilities", None) else None
+    capability = getattr(
+        provider,
+        "capability",
+        getattr(provider, "capability_id", None),
+    )
+    if capability is None and declaration is not None:
+        capability = declaration.capability_id
+    source = getattr(provider, "source", None)
+    if source is None and declaration is not None:
+        source = declaration.source
+    schema = getattr(provider, "schema", getattr(provider, "schema_version", None))
+    if schema is None and declaration is not None:
+        schema = declaration.schema_version
 
     def decode(revision, cells):
         scoped = getattr(provider, "iter_events_scoped", None)

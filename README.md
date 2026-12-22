@@ -34,11 +34,13 @@ No weights are supplied. Invalid, duplicate or empty responses fail rather than
 being treated as a complete empty index. There is one source call per date and
 no automatic retries. Use explicitly pinned revisions; closed-week cache
 reuse is unsupported because the provider cannot establish that boundary.
+Historical `index_constituents` receipts remain readable through the installed
+read-only `ifind_pinned_index_constituents` provider.
 
 ## Published daily stock observations
 
 The file-only `ifind_stock_bars` provider reads previously published
-`ifind-stock-daily-1` revisions through the existing DAL `daily_bars` preflight
+`ifind-stock-daily-1` revisions through the existing DAL `spot-bar` preflight
 and stream interfaces. Use `open_stock_bars_stream(preflight_result.revisions)`
 to order multiple revisions by acquisition time. Coverage contains only returned
 stock/date rows with all seven fields; missing dates and incomplete rows remain
@@ -50,16 +52,20 @@ is null. A retained observation therefore does not assert that these values
 were visible at an earlier historical decision time. This provider reads local
 revisions only and does not acquire or retry data. Automatic closed-week cache
 reuse is unsupported; supply explicit pinned revisions.
+Historical `daily_bars` receipts remain readable through the installed
+read-only `ifind_pinned_stock_bars` provider.
 
 ## Published daily index observations
 
-The file-only `ifind_index_daily_bars` provider reads pinned `index_bars`
+The file-only `ifind_index_daily_bars` provider reads pinned `spot-bar`
 revisions with schema `ifind-index-daily-1`. This is distinct from the existing
 five-minute `ifind_index_bars` provider. Use `open_index_daily_stream` for
 multi-revision reads. Coverage requires all six OHLC, volume and amount
 fields. Rows preserve iFinD's `CPS=1` request label and `known_at=None`; the
 stream time is a conservative local capture time, not proof of historical
 availability. Automatic closed-week cache reuse is unsupported.
+Historical `index_bars` receipts remain readable through the installed
+read-only `ifind_pinned_index_daily_bars` provider.
 
 ## Daily contract and spot batch
 
@@ -156,7 +162,11 @@ fee units and null mappings. Read fees with
 
 Offline runs require independently verified fee pins. Select only the needed
 provider IDs during batch discovery. For existing JSON revisions use
-`legacy_registration("ifind_execution_costs")` with the expected cost record.
+the installed read-only `ifind_pinned_execution_costs` provider (or
+`legacy_registration("ifind_pinned_execution_costs")`) with the expected cost
+record. The installed `ifind_execution_costs` entry remains the row-capable
+provider used by DAL ingest above; the pinned entry is a separate read-only
+historical reader.
 To combine historical raw receipts, pass
 `daily_cost_rows({if_root: if_pin, ic_root: ic_pin}, trading_day=day,
 expected_products={"IF", "IC"})` to DAL's `register_row_provider` with
@@ -167,7 +177,10 @@ cannot establish execution costs.
 
 ## Physical futures member positions
 
-The file-only `ifind_member_positions` provider reads pinned schema 1 revisions.
+The file-only `ifind_member_positions` provider reads pinned schema 1
+`future-member-positions` revisions. Historical `futures-member-positions`
+receipts remain readable through the installed read-only
+`ifind_pinned_member_positions` provider.
 Publication and replay need a DAL build with `joseph_dal.futures_member_positions`
 ([upstream change](https://github.com/hanzhichao2000/joseph-dal/pull/85)).
 The DAL dependency tracks upstream `main` during development. The lock records
@@ -239,3 +252,18 @@ does not retrieve credentials. Legacy adapter registrations retain supported
 closed-week callbacks and expose the existing contract-day empty evidence through
 the DAL legacy callback. DAL reads this evidence
 through the legacy decoder without requiring a partition manifest.
+
+## Pinned read-only historical providers
+
+The canonical installed provider IDs (`ifind_calendar`,
+`ifind_contract_authority`, `ifind_contract_bars`, `ifind_index_bars`,
+`ifind_contract_day`, `ifind_contract_catalog`, `ifind_contract_observation`,
+`ifind_execution_costs`, `ifind_stock_bars`, `ifind_index_daily_bars`,
+`ifind_index_constituents`, and `ifind_member_positions`) read and admit
+current canonical revisions. Retained revisions with retired capability
+identities are exposed through distinct `ifind_pinned_*` read-only legacy
+adapters, together with the research calendar, research contract catalog, and
+study-window providers. Every pinned provider resolves the same object through
+its module `DAL_PROVIDERS` declaration and its `joseph_dal.providers` entry
+point, and reads retain the original receipt capability, schema, and source
+without network access or credentials.
