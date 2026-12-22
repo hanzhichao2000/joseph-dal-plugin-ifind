@@ -21,11 +21,15 @@ from .calendar import (
 )
 from .catalog import (
     _ACQUISITION_KEY,
+    SECTOR_BLOCKS,
+    SECTOR_FIELDS,
+    SECTOR_OUTPUTPARA,
     CatalogEnumeration,
     CatalogRow,
     CatalogSample,
     CompletenessRow,
     _acquisition_payload,
+    sector_contract_code,
 )
 from .contract_day import (
     DAY_FIELDS,
@@ -682,47 +686,13 @@ class IfindClient:
             raise ValueError("exchange enumeration coordinates differ from the catalog request")
         day = trade_date.isoformat()
         codes = enumeration.contracts
-        response = (
-            self._query(
-                BASIC_ENDPOINT,
-                {
-                    "codes": ",".join(codes),
-                    "indipara": [
-                        {"indicator": "ths_contract_listed_date_future", "indiparams": []},
-                        {"indicator": "ths_last_td_date_future", "indiparams": [day]},
-                    ],
-                },
-            )
-            if codes
-            else {"tables": []}
-        )
+        response = self._query_catalog_lifecycle(codes, day)
         observed_at = datetime.now(UTC)
         declared = (
             post_eod_availability(trade_date)["close"] if historical_database else observed_at
         )
         try:
-            tables = _basic_tables(response, codes) if codes else {}
-            rows = []
-            for code in codes:
-                table = tables[code]
-                listing = _single_value(table, "ths_contract_listed_date_future")
-                maturity = _single_value(table, "ths_last_td_date_future")
-                if not isinstance(listing, str) or not isinstance(maturity, str):
-                    raise TypeError("missing catalog dates")
-                rows.append(
-                    CatalogRow(
-                        day=trade_date,
-                        symbol=code,
-                        product=product,
-                        listing_date=date.fromisoformat(listing),
-                        maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
-                        known_at=declared,
-                        field_known_at=dict.fromkeys(
-                            ("symbol", "product", "listing_date", "maturity_date"),
-                            declared,
-                        ),
-                    )
-                )
+            rows = self._parse_catalog_rows(response, codes, trade_date, product, declared)
             completeness = CompletenessRow(
                 day=trade_date,
                 product=product,
@@ -734,6 +704,75 @@ class IfindClient:
             )
             return CatalogSample(
                 rows=tuple(rows), completeness=(completeness,), enumerations=(enumeration,)
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
+
+    def _query_catalog_lifecycle(self, codes, day):
+        if not codes:
+            return {"tables": []}
+        return self._query(
+            BASIC_ENDPOINT,
+            {
+                "codes": ",".join(codes),
+                "indipara": [
+                    {"indicator": "ths_contract_listed_date_future", "indiparams": []},
+                    {"indicator": "ths_last_td_date_future", "indiparams": [day]},
+                ],
+            },
+        )
+
+    def _parse_catalog_rows(self, response, codes, trade_date, product, declared):
+        tables = _basic_tables(response, codes) if codes else {}
+        rows = []
+        for code in codes:
+            table = tables[code]
+            listing = _single_value(table, "ths_contract_listed_date_future")
+            maturity = _single_value(table, "ths_last_td_date_future")
+            if not isinstance(listing, str) or not isinstance(maturity, str):
+                raise TypeError("missing catalog dates")
+            rows.append(
+                CatalogRow(
+                    day=trade_date,
+                    symbol=code,
+                    product=product,
+                    listing_date=date.fromisoformat(listing),
+                    maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
+                    known_at=declared,
+                    field_known_at=dict.fromkeys(
+                        ("symbol", "product", "listing_date", "maturity_date"),
+                        declared,
+                    ),
+                )
+            )
+        return tuple(rows)
+
+    def fetch_sector_catalog(self, trade_date: date, product: str) -> tuple[CatalogRow, ...]:
+        if type(trade_date) is not date:
+            raise TypeError("sector catalog trade date must be a date")
+        if product not in SECTOR_BLOCKS:
+            raise ValueError("unsupported iFinD sector catalog product")
+        if trade_date >= datetime.now(SHANGHAI).date():
+            raise ValueError("iFinD sector catalog requires a historical date")
+        blockname = SECTOR_BLOCKS[product]
+        response = self._query(
+            "data_pool",
+            {
+                "reportname": "p03291",
+                "functionpara": {
+                    "date": trade_date.strftime("%Y%m%d"),
+                    "blockname": blockname,
+                    "iv_type": "allcontract",
+                },
+                "outputpara": SECTOR_OUTPUTPARA,
+            },
+        )
+        try:
+            contracts = _parse_sector_table(response, trade_date, product)
+            basic_response = self._query_catalog_lifecycle(contracts, trade_date.isoformat())
+            observed_at = datetime.now(UTC)
+            return self._parse_catalog_rows(
+                basic_response, contracts, trade_date, product, observed_at
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
@@ -971,6 +1010,37 @@ def _basic_tables(
     if result.keys() != set(contracts):
         raise ValueError("incomplete basic-data candidate coverage")
     return result
+
+
+def _parse_sector_table(response: dict, trade_date: date, product: str) -> tuple[str, ...]:
+    tables = response["tables"]
+    if not isinstance(tables, list) or len(tables) != 1:
+        raise ValueError("expected one sector table")
+    table = tables[0]["table"]
+    if not isinstance(table, dict) or set(table) != set(SECTOR_FIELDS):
+        raise ValueError("invalid sector table fields")
+    if (
+        any(not isinstance(table[name], list) for name in SECTOR_FIELDS)
+        or len({len(table[name]) for name in SECTOR_FIELDS}) != 1
+    ):
+        raise ValueError("invalid sector table columns")
+    raw_codes = table[SECTOR_FIELDS[1]]
+    dates = table[SECTOR_FIELDS[0]]
+    if not raw_codes:
+        raise ValueError("empty sector contract list")
+    day_text = trade_date.strftime("%Y/%m/%d")
+    if any(not isinstance(value, str) or value != day_text for value in dates):
+        raise ValueError("sector constituent date differs from the requested date")
+    if len(set(raw_codes)) != len(raw_codes):
+        raise ValueError("duplicate sector contract code")
+    contracts = []
+    for code in raw_codes:
+        parsed = sector_contract_code(code, product)
+        if parsed is not None:
+            contracts.append(parsed)
+    if not contracts:
+        raise ValueError("empty sector contract list after mixed exclusion")
+    return tuple(sorted(contracts))
 
 
 def _optional_native_number(table: dict, field: str) -> float | None:

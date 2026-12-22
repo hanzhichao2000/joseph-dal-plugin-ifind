@@ -14,9 +14,10 @@ single-day physical-contract slice for SHFE `rb`/`ag` and DCE `m`/`cs`. Commodit
 use canonical identities such as `SHFE.rb2503` and `DCE.m2503`, mapped to uppercase vendor
 codes with the correct suffix. The trade date must be strictly before the Shanghai current
 date, `historical_database` must be false, and each physical cell must select exactly its
-configured contract. Other products, product-batch commodity cells, catalog, execution
-costs and minute commodity paths remain rejected. CFFEX product-batch and physical
-behavior is unchanged, including CFFEX-only requests with unused multi-market settings.
+  configured contract. Other products, product-batch commodity cells, commodity catalog
+  paths outside the explicit iFinD sector mode, execution costs and minute commodity paths
+  remain rejected. CFFEX product-batch and physical behavior is unchanged, including
+  CFFEX-only requests with unused multi-market settings.
 
 The commodity path uses one `cmd_history_quotation` request with daily interval, `CPS=1`,
 `Fill=Omit` and `open,high,low,close,volume,amount,openInterest,settlement`. It preserves
@@ -30,10 +31,11 @@ acquisition timestamp as evidence.
 
 Production daily, observation and catalog providers validate the entire request before
 credentials, real clients or transport. Unsupported or mixed-invalid requests fail without
-partial acquisition. Acquisition-time visibility does not prove historical publication,
-close time or replay visibility. Production catalog enumeration/admission, lifecycle
-fields, historical-database clocks and other exchanges/products remain unverified and fail
-closed. CZCE, INE and GFEX remain separate gaps.
+  partial acquisition. Acquisition-time visibility does not prove historical publication,
+  close time or replay visibility. Complete exchange catalog admission, lifecycle fields
+  outside the explicit exchange or sector catalog modes, historical-database clocks and
+  other exchanges/products remain unverified and fail closed. CZCE, INE and GFEX remain
+  separate gaps.
 
 ## Installation and credentials
 
@@ -62,7 +64,7 @@ matching `joseph_dal.providers` entry points that resolve the same objects. All 
 | --- | --- | --- | --- |
 | `ifind_calendar` | `trading-calendar` | live, file | `marketcode` |
 | `ifind_contract_day` | `future-bar` | live, file | `contracts_by_day`, `historical_database` |
-| `ifind_contract_catalog` | `future-contract-catalog` | live, file | `historical_database`, `trusted_cffex_http`, `reuse_history_archive` |
+| `ifind_contract_catalog` | `future-contract-catalog` | live, file | `source`, `historical_database`, `trusted_cffex_http`, `reuse_history_archive` |
 | `ifind_contract_observation` | `contract-observation` | live, file | `historical_database` |
 | `ifind_execution_costs` | `execution-costs` | live, file | `contracts_by_day`, `historical_database` |
 | `ifind_contract_bars` | `future-bar-minute` | live, file | `contracts_by_day`, `session_start`, `session_end`, `historical_database` |
@@ -108,7 +110,23 @@ revisions.
   five-minute grid with start before end.
 - `historical_database`: boolean selecting the vendor historical-database request mode and
   its declared clock convention where that mode is supported. Commodity daily and
-  observation cells require `false` and use actual acquisition clocks.
+  observation cells require `false` and use actual acquisition clocks; sector catalog mode
+  also requires `false` and uses observed acquisition clocks.
+- `source`: `exchange` (default) preserves the explicit CFFEX exchange catalog. Only an
+  explicit `ifind_sector` selection uses iFinD `data_pool` `p03291` with
+  `iv_type=allcontract`, request date `YYYYMMDD`, and fields `p03291_f001` (date
+  `YYYY/MM/DD`) through `p03291_f004` without colon aliases; `p03291_f002` must be an
+  uppercase product plus year-month with a `.SHF`, `.DCE` or `.CFE` suffix. Supported
+  products are `CFFEX.IC` (`091004004`), `SHFE.rb` (`091002006`), `SHFE.ag`
+  (`091002010`), `DCE.m` (`091001006`) and `DCE.cs` (`091001016`) only. IF/IM and other
+  commodity sector mappings are not guessed. There is no implicit fallback. Recognized
+  same-product/same-suffix mixed items with tokens `00`, `01`, `02`, `03`, `8888`, `ZL`,
+  `ZL1` or `ZL2` are omitted; foreign products, unknown codes, empty lists or mismatched
+  dates fail closed. Sector rows are partial sector constituents, not a complete exchange
+  historical catalog; they use no exchange enumeration credentials and make no
+  covered-empty claim. Sector source identity includes the source selector and block
+  mapping and is cache-isolated from exchange mode. Sector mode accepts only historical
+  trade dates; `historical_database=true` is rejected to prevent backdating clocks.
 - `index_codes`: object mapping a requested snapshot cell symbol to a supported iFinD
   data-pool index code for constituent acquisition. Unmapped cells fail at fetch before
   credentials are resolved.
@@ -170,7 +188,12 @@ Minute cells require the explicit interval:
   `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
   canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
   admission project directly to canonical physical cells. A complete empty product cell is
-  attested as covered-empty rather than missing.
+  attested as covered-empty rather than missing in exchange mode. Explicit
+  `source="ifind_sector"` rows use p03291 sector constituents for the five supported
+  products, per-contract listing/maturity dates queried for the requested target day,
+  canonical physical symbols and the observed acquisition clock after both vendor
+  responses; they do not attest exchange completeness or empty coverage, and unsupported
+  sector cells or responses fail closed without fallback.
 - `contract-observation`: cells require the canonical physical identity (`CFFEX.IF2612`);
   raw vendor `.CFE` cells are rejected before credentials. The provider maps the canonical
   cell to the vendor contract only for the internal vendor call, verifies returned

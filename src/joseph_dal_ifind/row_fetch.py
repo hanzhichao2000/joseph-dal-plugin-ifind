@@ -27,9 +27,11 @@ from joseph_dal.schemas import (
     validate_capability_id,
 )
 
+from .catalog import SECTOR_BLOCKS
 from .client import DAILY_ENDPOINT, IfindError, _daily_tables, _single_value
 from .contract_day import (
     DAY_FIELDS,
+    SHANGHAI,
     canonical_physical_symbol,
     contract_product,
     validate_daily_contract,
@@ -384,50 +386,67 @@ def _catalog_row(source):
     return row
 
 
-def _validate_catalog_cells(cells):
+def validate_catalog_cells(cells, *, source="exchange"):
     cells = frozenset(cells)
-    for cell in cells:
-        if (
-            cell.capability_id != FUTURE_CONTRACT_CATALOG
-            or cell.day is None
-            or not isinstance(cell.symbol, str)
-            or re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) is None
-        ):
-            raise ValueError("expected dated CFFEX catalog product cells")
+    if source == "exchange":
+        for cell in cells:
+            if (
+                cell.capability_id != FUTURE_CONTRACT_CATALOG
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) is None
+            ):
+                raise ValueError("expected dated CFFEX catalog product cells")
+    elif source == "ifind_sector":
+        for cell in cells:
+            if (
+                cell.capability_id != FUTURE_CONTRACT_CATALOG
+                or cell.day is None
+                or not isinstance(cell.symbol, str)
+                or cell.symbol not in SECTOR_BLOCKS
+                or cell.day >= datetime.now(SHANGHAI).date()
+            ):
+                raise ValueError("expected dated historical iFinD sector catalog cells")
+    else:
+        raise ValueError("unsupported catalog source")
     return cells
 
 
-def fetch_catalog(cells, *, client, historical_database=False):
-    """Yield future-contract-catalog rows without claiming completeness in row storage."""
-    cells = _validate_catalog_cells(cells)
+def _catalog_samples(cells, *, client, historical_database, source):
+    cells = validate_catalog_cells(cells, source=source)
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-        if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated catalog product cells")
-        sample = client.fetch_catalog(
-            cell.day, cell.symbol, historical_database=historical_database
-        )
-        for source in sample.rows:
-            if (source.day, source.product) != (cell.day, cell.symbol):
+        if source == "ifind_sector":
+            rows = client.fetch_sector_catalog(cell.day, cell.symbol)
+        else:
+            rows = client.fetch_catalog(
+                cell.day, cell.symbol, historical_database=historical_database
+            ).rows
+        for row in rows:
+            if (row.day, row.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
-            yield _catalog_row(source)
+            yield cell, row
 
 
-def fetch_catalog_result(cells, *, client, historical_database=False):
+def fetch_catalog(cells, *, client, historical_database=False, source="exchange"):
+    """Yield future-contract-catalog rows without claiming completeness in row storage."""
+    for _, row in _catalog_samples(
+        cells, client=client, historical_database=historical_database, source=source
+    ):
+        yield _catalog_row(row)
+
+
+def fetch_catalog_result(cells, *, client, historical_database=False, source="exchange"):
     """Return rows and explicitly covered empty catalog cells."""
-    cells = _validate_catalog_cells(cells)
+    cells = validate_catalog_cells(cells, source=source)
     rows = []
     covered = set()
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-        if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated catalog product cells")
-        sample = client.fetch_catalog(
-            cell.day, cell.symbol, historical_database=historical_database
-        )
-        for source in sample.rows:
-            if (source.day, source.product) != (cell.day, cell.symbol):
-                raise ValueError("catalog response contains an unrequested cell")
-            covered.add(cell)
-            rows.append(_catalog_row(source))
+    for cell, row in _catalog_samples(
+        cells, client=client, historical_database=historical_database, source=source
+    ):
+        covered.add(cell)
+        rows.append(_catalog_row(row))
+    if source == "ifind_sector":
+        return RowFetchResult(rows)
     return RowFetchResult(rows, frozenset(cells - covered))
 
 
