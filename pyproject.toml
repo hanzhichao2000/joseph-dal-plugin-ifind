@@ -58,6 +58,10 @@ ifind_study_contract_bars_5m = "joseph_dal_ifind.pinned:ifind_study_contract_bar
 ifind_study_contract_day = "joseph_dal_ifind.pinned:ifind_study_contract_day"
 ifind_study_contract_observation = "joseph_dal_ifind.pinned:ifind_study_contract_observation"
 ifind_study_execution_costs = "joseph_dal_ifind.pinned:ifind_study_execution_costs"
+ifind_archive_day = "joseph_dal_ifind.commodity_archive:ifind_archive_day"
+ifind_archive_catalog = "joseph_dal_ifind.commodity_archive:ifind_archive_catalog"
+ifind_archive_calendar = "joseph_dal_ifind.commodity_archive:ifind_archive_calendar"
+ifind_archive_zero_cost_model = "joseph_dal_ifind.commodity_archive:ifind_archive_zero_cost_model"
 
 [project.entry-points."joseph_dal.universe_filters"]
 ifind_futures = "joseph_dal_ifind.universe:IfindFuturesUniverseFilter"
