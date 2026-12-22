@@ -30,7 +30,7 @@ from joseph_dal.schemas import default_registry
 
 from . import costs
 from .client import IfindClient
-from .contract_day import SHANGHAI, contract_product
+from .contract_day import SHANGHAI, contract_product, vendor_contract_from_canonical
 from .index_constituents import BLOCKS
 from .model import AUTH, validate_interval
 from .row_fetch import (
@@ -237,21 +237,33 @@ def _create_contract_day(
                 cell.capability_id != FUTURE_BAR
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or _PRODUCT.fullmatch(cell.symbol) is None
+                or not cell.symbol
             ):
-                raise ValueError("expected dated future-bar product cells")
+                raise ValueError(
+                    "expected dated future-bar product or canonical physical cells "
+                    "such as CFFEX.IF2612"
+                )
             day_contracts = plan.get(cell.day)
             if day_contracts is None:
                 raise ValueError(f"ifind_contract_day is unconfigured for {cell.day.isoformat()}")
-            matching = tuple(
-                code for code in day_contracts if contract_product(code) == cell.symbol
-            )
-            if not matching:
-                raise ValueError(
-                    f"ifind_contract_day has no configured contract for {cell.symbol} "
-                    f"on {cell.day.isoformat()}"
+            if _PRODUCT.fullmatch(cell.symbol):
+                matching = tuple(
+                    code for code in day_contracts if contract_product(code) == cell.symbol
                 )
-            contracts_by_cell[cell] = matching
+                if not matching:
+                    raise ValueError(
+                        f"ifind_contract_day has no configured contract for {cell.symbol} "
+                        f"on {cell.day.isoformat()}"
+                    )
+                contracts_by_cell[cell] = matching
+            else:
+                vendor = vendor_contract_from_canonical(cell.symbol)
+                if vendor not in day_contracts:
+                    raise ValueError(
+                        f"ifind_contract_day has no configured contract {cell.symbol} "
+                        f"on {cell.day.isoformat()}"
+                    )
+                contracts_by_cell[cell] = (vendor,)
         client = IfindClient(resolve_token())
         return RowFetchResult(
             fetch_contract_day(
@@ -266,7 +278,8 @@ def _create_contract_day(
         day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
         if isinstance(day, str):
             day = date.fromisoformat(day)
-        return CoverageCell(FUTURE_BAR, day, row["product"])
+        symbol = row.get("subject") if row.get("subject") is not None else row["symbol"]
+        return CoverageCell(FUTURE_BAR, day, symbol)
 
     return _spec(
         "ifind_contract_day",

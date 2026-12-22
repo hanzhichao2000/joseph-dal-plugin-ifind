@@ -7,6 +7,14 @@ directories, partition manifests, receipts, expected records, lineage, version w
 and migration; this package does not publish, pin or replay revisions and registers no
 legacy adapters.
 
+## Scope
+
+This package supports CFFEX futures inputs only (vendor `.CFE` contracts normalized to
+the canonical exchange-qualified daily identity such as `CFFEX.IF2612`). DCE, SHFE,
+CZCE, INE and GFEX commodity daily/contract inputs are not supported by this migration;
+DCE/SHFE commodity daily connectivity is a separate component gap and affected commodity
+strategies remain stopped here.
+
 ## Installation and credentials
 
 Use the repository lock with `uv` and the environment's Python. A normal locked sync
@@ -66,10 +74,13 @@ row-affecting setting, so different contract plans, session bounds or mappings d
 revisions.
 
 - `contracts_by_day`: object mapping canonical ISO dates to nonempty unique lists of
-  physical CFFEX contracts, for example
-  `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars and daily rows select the contracts whose
-  product matches the requested product cell. An absent or empty plan is accepted at
-  discovery and fails at fetch with a readable error naming `contracts_by_day`.
+  CFFEX vendor contract codes, for example
+  `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars select the contracts whose product
+  matches the requested product cell. Daily rows accept either a product-batch cell
+  (`IF`) or a canonical physical cell (`CFFEX.IF2501`); raw vendor symbols such as
+  `IF2501.CFE` are rejected as cell identities before credentials are resolved. An absent
+  or empty plan is accepted at discovery and fails at fetch with a readable error naming
+  `contracts_by_day`.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars. Defaults are `09:30` and `15:00`; both must align to the
   five-minute grid with start before end.
@@ -112,14 +123,24 @@ Minute cells require the explicit interval:
 
 ## Row semantics
 
-- `future-bar`: rows carry the product cell, normalized contract symbol, OHLC, volume,
-  open interest, settlement, lifecycle dates, multiplier and optional margin rate.
-  Turnover is probed separately: a positive vendor amount is `vendor_reported`; an absent
-  amount is estimated only from volume, multiplier and typical price with explicit
-  estimator metadata, otherwise named in `missing`. Historical-database mode uses the
-  declared post-EOD convention; live mode uses the local acquisition clock.
-- `future-contract-catalog`: rows carry product and lifecycle dates with independent field
-  clocks. A complete empty product cell is attested as covered-empty rather than missing.
+- `future-bar`: daily rows carry the canonical exchange-qualified contract symbol
+  (`CFFEX.IF2612`), product (`IF`), OHLC, volume, open interest, settlement, lifecycle
+  dates, multiplier and optional margin rate. A product-batch cell (`IF`) returns rows
+  for every configured contract of that product/day, with a `subject` marker equal to
+  the product and `row.symbol` set to the canonical physical identity; multiple rows per
+  product cell are supported by DAL row storage. A canonical physical cell
+  (`CFFEX.IF2612`) returns exactly one row with `row.symbol == cell.symbol` and no
+  product-batch marker. Raw vendor symbols (`IF2612.CFE`) are not accepted as demand
+  identities. Turnover is probed separately: a positive vendor amount is
+  `vendor_reported`; an absent amount is estimated only from volume, multiplier and
+  typical price with explicit estimator metadata, otherwise named in `missing`.
+  Historical-database mode uses the declared post-EOD convention; live mode uses the
+  local acquisition clock.
+- `future-contract-catalog`: rows carry product (`CFFEX.IF`), canonical physical
+  `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
+  canonical row symbol lets DAL catalog-to-future-bar admission project directly to
+  canonical physical daily cells. A complete empty product cell is attested as
+  covered-empty rather than missing.
 - `contract-observation`: rows carry `open_interest`, `volume` and `close` with source field
   clocks; missing values fail closed.
 - `execution-costs`: rows carry fee components, raw acquisition provenance and either the
@@ -153,6 +174,12 @@ setting is absent.
 publication and supplies no revision writer. DAL `resolve_authority` verifies the existing
 DAL-format authority receipt and `lineage.json` before admission; matching
 source/receipt/lineage passes, while mismatched source, capability or lineage fails.
+
+Ordinary non-published row reads remain accepted with no authority when DAL rules do
+not require one. When DAL admission explicitly requires authority (for example
+`authority_binding="futures"` or an index instrument context), a missing authority source
+is rejected, while a matching DAL-format authority source passes and source/capability/
+lineage mismatches fail.
 
 DAL currently exposes `authority_lineage` and `publish_revision` primitives but no
 standard authority publication or host path driven by a provider. Consequently,

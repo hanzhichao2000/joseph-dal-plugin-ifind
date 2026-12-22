@@ -14,6 +14,7 @@ from joseph_dal import (
     publish_revision,
 )
 from joseph_dal.admission import (
+    AdmissionContext,
     AdmissionError,
     AdmissionRequest,
     admit_capabilities,
@@ -151,14 +152,16 @@ class Vendor:
             }
         if endpoint == "cmd_history_quotation":
             indicators = payload["indicators"]
+            codes = payload["codes"].split(",")
             if indicators == "amount":
                 return {
                     "tables": [
                         {
-                            "thscode": CODE,
+                            "thscode": code,
                             "time": [DAY.isoformat()],
                             "table": {"amount": [1234]},
                         }
+                        for code in codes
                     ]
                 }
             if indicators == "open,high,low,close,volume,amount":
@@ -182,7 +185,7 @@ class Vendor:
             return {
                 "tables": [
                     {
-                        "thscode": CODE,
+                        "thscode": code,
                         "time": [DAY.isoformat()],
                         "table": {
                             "open": [200],
@@ -192,14 +195,15 @@ class Vendor:
                             "volume": [0],
                         },
                     }
+                    for code in codes
                 ]
             }
         if endpoint == "basic_data_service":
             indicators = [item["indicator"] for item in payload["indipara"]]
+            codes = payload["codes"].split(",")
             if "ths_transaction_procedure_rate_future" in indicators:
                 return economic_response(fixed=None)
             if "ths_open_interest_future" not in indicators:
-                codes = payload["codes"].split(",")
                 return {
                     "tables": [
                         {
@@ -215,7 +219,7 @@ class Vendor:
             return {
                 "tables": [
                     {
-                        "thscode": CODE,
+                        "thscode": code,
                         "table": {
                             "ths_open_interest_future": [0],
                             "ths_settle_adj_future": [202],
@@ -224,6 +228,7 @@ class Vendor:
                             "ths_contract_multiplier": [300],
                         },
                     }
+                    for code in codes
                 ]
             }
         raise AssertionError((endpoint, payload))
@@ -452,7 +457,7 @@ def test_contract_catalog_provider_and_complete_empty_cell(monkeypatch, tmp_path
     cell = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IF")
     _, events = ingest_and_stream(registration, FUTURE_CONTRACT_CATALOG, {cell}, tmp_path)
     row = events[0]
-    assert row["product"] == "CFFEX.IF" and row["symbol"] == CODE
+    assert row["product"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612"
     assert row["listing_date"] == date(2026, 4, 20)
     assert row["maturity_date"] == date(2026, 12, 18)
     assert row["known_at"].tzinfo is not None
@@ -834,3 +839,160 @@ def test_index_constituents_pinned_dal_reader_decodes_standard_rows(monkeypatch,
     )
     assert result.cells[0].gap == "incomplete_membership"
     assert result.cells[0].members == ()
+
+
+def test_contract_day_rejects_raw_vendor_symbol_before_credentials(monkeypatch):
+    monkeypatch.setattr(
+        "joseph_api.resolve_auth",
+        lambda *a, **k: pytest.fail("raw vendor symbol resolution read credentials"),
+    )
+    settings = {
+        "ifind_contract_day": {
+            "contracts_by_day": {DAY.isoformat(): [CODE]},
+            "historical_database": True,
+        }
+    }
+    registration = discover("ifind_contract_day", settings)
+    with pytest.raises(ValueError, match="canonical physical|raw vendor"):
+        registration.provider.row_spec.fetch(frozenset({CoverageCell(FUTURE_BAR, DAY, CODE)}))
+
+
+def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
+    monkeypatch, tmp_path
+):
+    codes = (CODE, "IF2701.CFE")
+    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
+    monkeypatch.setattr(
+        IfindClient,
+        "_fetch_exchange_enumeration",
+        lambda self, day, product: make_enumeration(
+            day, product, list(codes) if product == "CFFEX.IF" else []
+        ),
+    )
+    settings = {
+        "ifind_contract_catalog": {"trusted_cffex_http": True},
+        "ifind_contract_day": {
+            "contracts_by_day": {DAY.isoformat(): list(codes)},
+            "historical_database": True,
+        },
+    }
+    registrations = discover_batch_providers(
+        [providers],
+        schemas=default_registry(),
+        provider_settings=settings,
+        explicit={"refresh_token": "fake"},
+        controlled=True,
+    )
+    catalog_cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IF")
+    request = AdmissionRequest(
+        demands={FUTURE_CONTRACT_CATALOG: {catalog_cell}},
+        sources={
+            FUTURE_CONTRACT_CATALOG: ["ifind_contract_catalog"],
+            FUTURE_BAR: ["ifind_contract_day"],
+        },
+        providers=registrations,
+        work_dir=tmp_path / "admission",
+        cache_dir=tmp_path / "cache",
+        context=AdmissionContext(
+            project_catalog_to_future_bar=True,
+            session_days=frozenset({DAY}),
+        ),
+    )
+    admitted = admit_capabilities(request)
+    physical_cells = frozenset(
+        CoverageCell(FUTURE_BAR, DAY, symbol) for symbol in ("CFFEX.IF2612", "CFFEX.IF2701")
+    )
+    assert admitted.derived_demands[FUTURE_BAR] == physical_cells
+    assert admitted.capability(FUTURE_BAR).scope == physical_cells
+    stream = admitted.stream(FUTURE_BAR)
+    physical_rows = []
+    while stream.peek() is not None:
+        physical_rows.append(stream.next())
+    assert len(physical_rows) == 2
+    assert {row["symbol"] for row in physical_rows} == {cell.symbol for cell in physical_cells}
+    assert {row["product"] for row in physical_rows} == {"IF"}
+    assert all("subject" not in row for row in physical_rows)
+
+    reg = registrations["ifind_contract_day"]
+    source = _BatchSource(
+        reg,
+        reg.capabilities[FUTURE_BAR],
+        "local_first",
+        tmp_path / "physical-work",
+        tmp_path / "physical-target",
+        on_gap="reject",
+    )
+    (root,) = tuple(source.acquire(physical_cells))
+    revision = admit_receipt_file(root, "receipt.json")
+    for cell in physical_cells:
+        scoped = list(
+            reg.provider.iter_events_scoped(revision, FUTURE_BAR, cells=frozenset({cell}))
+        )
+        assert len(scoped) == 1
+        emitted_cell, _, row = scoped[0]
+        assert emitted_cell == cell
+        assert row["symbol"] == cell.symbol
+        assert row["product"] == "IF"
+        assert "subject" not in row
+        assert reg.provider.row_spec.cell_key(row) == cell
+
+    product_cell = CoverageCell(FUTURE_BAR, DAY, "IF")
+    _, product_rows = ingest_and_stream(
+        reg, FUTURE_BAR, {product_cell}, tmp_path / "product", expected_events=2
+    )
+    assert {row["symbol"] for row in product_rows} == {"CFFEX.IF2612", "CFFEX.IF2701"}
+    assert all(row["product"] == "IF" and row["subject"] == "IF" for row in product_rows)
+    for row in product_rows:
+        assert reg.provider.row_spec.cell_key(row) == product_cell
+
+
+def test_authority_required_context_rejects_missing_authority_but_ordinary_read_accepts(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
+    settings = {
+        "ifind_contract_day": {
+            "contracts_by_day": {DAY.isoformat(): [CODE]},
+            "historical_database": True,
+        }
+    }
+    registration = discover("ifind_contract_day", settings)
+    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
+    source = _BatchSource(
+        registration,
+        registration.capabilities[FUTURE_BAR],
+        "local_first",
+        tmp_path / "work",
+        tmp_path / "target",
+        on_gap="reject",
+    )
+    (root,) = tuple(source.acquire(frozenset({cell})))
+    registrations = discover_batch_providers(
+        [providers],
+        schemas=default_registry(),
+        provider_settings=settings,
+        explicit={"refresh_token": "fake"},
+        controlled=True,
+    )
+    ordinary = admit_capabilities(
+        AdmissionRequest(
+            demands={FUTURE_BAR: {cell}},
+            sources={FUTURE_BAR: ["ifind_contract_day"]},
+            providers=registrations,
+            work_dir=tmp_path / "ordinary",
+            revisions={FUTURE_BAR: [root]},
+        )
+    )
+    assert ordinary.authority is None
+    assert ordinary.capability(FUTURE_BAR).scope == frozenset({cell})
+    with pytest.raises(AdmissionError, match="configure dal.sources.future-contract-authority"):
+        admit_capabilities(
+            AdmissionRequest(
+                demands={FUTURE_BAR: {cell}},
+                sources={FUTURE_BAR: ["ifind_contract_day"]},
+                providers=registrations,
+                work_dir=tmp_path / "required",
+                revisions={FUTURE_BAR: [root]},
+                context=AdmissionContext(authority_binding="futures"),
+            )
+        )

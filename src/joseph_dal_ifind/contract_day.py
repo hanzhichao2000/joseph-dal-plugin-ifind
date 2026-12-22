@@ -50,6 +50,33 @@ def validate_closed_trade_date(trade_date: date) -> None:
         raise ValueError("select a closed CFFEX trading date")
 
 
+PHYSICAL_DAILY_SYMBOL = re.compile(r"^CFFEX\.([A-Z]{1,3}[0-9]{4})$")
+
+
+def canonical_physical_symbol(contract: str) -> str:
+    """Normalize an iFinD CFFEX contract code to the canonical physical daily identity."""
+    suffix = contract.removesuffix(".CFE")
+    if suffix == contract or re.fullmatch(r"[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])", suffix) is None:
+        raise ValueError(
+            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
+            "raw vendor symbols are not accepted"
+        )
+    return f"CFFEX.{suffix}"
+
+
+def vendor_contract_from_canonical(symbol: str) -> str:
+    """Map canonical CFFEX.IF2612 to the raw vendor contract IF2612.CFE."""
+    match = PHYSICAL_DAILY_SYMBOL.fullmatch(symbol)
+    if match is None:
+        raise ValueError(
+            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
+            "raw vendor symbols are not accepted"
+        )
+    vendor = f"{match.group(1)}.CFE"
+    contract_product(vendor)
+    return vendor
+
+
 def contract_product(contract: str) -> str:
     match = re.fullmatch(r"([A-Z]{1,3})[0-9]{2}(?:0[1-9]|1[0-2])\.CFE", contract)
     if match is None:

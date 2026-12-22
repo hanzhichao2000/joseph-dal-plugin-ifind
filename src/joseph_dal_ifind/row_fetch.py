@@ -28,11 +28,17 @@ from joseph_dal.schemas import (
 )
 
 from .client import DAILY_ENDPOINT, IfindError, _daily_tables, _single_value
-from .contract_day import DAY_FIELDS, contract_product
+from .contract_day import (
+    DAY_FIELDS,
+    canonical_physical_symbol,
+    contract_product,
+    vendor_contract_from_canonical,
+)
 
 INDEX_CODE = re.compile(r"^\d{6}\.(?:SH|SZ|BJ)$")
 INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}
 _DAILY_MISSING = ("adj_close", "dividend", "split", "payment")
+_FUTURE_BAR_PRODUCT = re.compile(r"^[A-Z]{1,3}$")
 
 
 def _as_date(value):
@@ -95,13 +101,29 @@ def probe_turnover(client, day, contracts):
 
 
 def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=False):
-    """Fetch future-bar rows for explicit product cells and caller-resolved contracts."""
+    """Fetch future-bar rows for product-batch or canonical physical daily cells."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-        if cell.capability_id != FUTURE_BAR or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated future-bar product cells")
+        if (
+            cell.capability_id != FUTURE_BAR
+            or cell.day is None
+            or not isinstance(cell.symbol, str)
+            or not cell.symbol
+        ):
+            raise ValueError(
+                "expected dated future-bar product or canonical physical cells such as CFFEX.IF2612"
+            )
         contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
-        if not contracts or any(contract_product(code) != cell.symbol for code in contracts):
-            raise ValueError("contracts must match the requested product")
+        if _FUTURE_BAR_PRODUCT.fullmatch(cell.symbol):
+            binding = "product"
+            product = cell.symbol
+            if not contracts or any(contract_product(code) != product for code in contracts):
+                raise ValueError("contracts must match the requested product")
+        else:
+            vendor = vendor_contract_from_canonical(cell.symbol)
+            binding = "physical"
+            product = contract_product(vendor)
+            if contracts != (vendor,):
+                raise ValueError("physical daily cell requires exactly its configured contract")
         turnover = probe_turnover(client, cell.day, contracts)
         samples = client.fetch_contract_days(
             cell.day, contracts, historical_database=historical_database
@@ -114,6 +136,11 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             source = sample.rows[0]
             if source.day != cell.day or source.symbol != sample.contract:
                 raise ValueError("contract day response has mismatched coordinates")
+            symbol = canonical_physical_symbol(sample.contract)
+            if binding == "physical" and symbol != cell.symbol:
+                raise ValueError("physical daily response differs from the requested contract")
+            if source.product != product:
+                raise ValueError("contract day response product mismatch")
             row = {name: getattr(source, name) for name in DAY_FIELDS}
             active = [*DAY_FIELDS, "margin_rate"]
             if historical_database:
@@ -136,7 +163,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             )
             row.update(
                 day=cell.day,
-                symbol=f"CFFEX.{source.symbol.removesuffix('.CFE')}",
+                symbol=symbol,
                 product=source.product,
                 margin_rate=source.margin_rate,
                 known_at=known_at,
@@ -184,6 +211,8 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             if amount is not None:
                 row["field_known_at"] = {**row["field_known_at"], "amount": known_at}
             missing = [name for name in (*DAY_FIELDS, "margin_rate", "amount") if row[name] is None]
+            if binding == "product":
+                row["subject"] = product
             if missing:
                 row["missing"] = missing
             yield row
@@ -287,6 +316,12 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             yield row
 
 
+def _catalog_row(source):
+    row = {**source.model_dump(), "timestamp": source.known_at}
+    row["symbol"] = canonical_physical_symbol(source.symbol)
+    return row
+
+
 def fetch_catalog(cells, *, client, historical_database=False):
     """Yield future-contract-catalog rows without claiming completeness in row storage."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
@@ -298,7 +333,7 @@ def fetch_catalog(cells, *, client, historical_database=False):
         for source in sample.rows:
             if (source.day, source.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
-            yield {**source.model_dump(), "timestamp": source.known_at}
+            yield _catalog_row(source)
 
 
 def fetch_catalog_result(cells, *, client, historical_database=False):
@@ -316,7 +351,7 @@ def fetch_catalog_result(cells, *, client, historical_database=False):
             if (source.day, source.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
             covered.add(cell)
-            rows.append({**source.model_dump(), "timestamp": source.known_at})
+            rows.append(_catalog_row(source))
     return RowFetchResult(rows, frozenset(cells - covered))
 
 
