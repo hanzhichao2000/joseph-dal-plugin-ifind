@@ -6,7 +6,13 @@ import pytest
 from joseph_dal.universe import build_bundle
 
 from joseph_dal_ifind import client
-from joseph_dal_ifind.contract_day import DAY_FIELDS, ContractDaySample, post_eod_availability
+from joseph_dal_ifind.contract_day import (
+    DAY_FIELDS,
+    ContractDaySample,
+    canonical_physical_symbol,
+    post_eod_availability,
+    vendor_contract_from_canonical,
+)
 
 DAY = date(2026, 12, 4)
 CODE = "IF2612.CFE"
@@ -242,3 +248,22 @@ def test_dal_keeps_early_fields_and_excludes_unknown_or_late_settle(vendor, sett
         (observation,) = bundle.observations
         assert observation.open_interest == 0
         assert observation.settle == settle
+
+
+@pytest.mark.parametrize(
+    ("vendor", "canonical"), [("I2503.DCE", "DCE.i2503"), ("CU2503.SHF", "SHFE.cu2503")]
+)
+def test_production_identity_rejects_unverified_commodity(vendor, canonical):
+    with pytest.raises(ValueError):
+        canonical_physical_symbol(vendor)
+    with pytest.raises(ValueError):
+        vendor_contract_from_canonical(canonical)
+
+
+def test_contract_day_sample_rejects_unverified_commodity(sample):
+    raw = sample.model_dump(mode="json")
+    raw["contract"] = "I2503.DCE"
+    raw["rows"][0]["symbol"] = "I2503.DCE"
+    raw["rows"][0]["product"] = "i"
+    with pytest.raises(ValueError):
+        ContractDaySample.model_validate(raw)

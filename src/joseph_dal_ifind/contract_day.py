@@ -1,4 +1,4 @@
-"""Verified offline row model for a single physical CFFEX contract and day."""
+"""Validated row model for a single supported physical futures contract and day."""
 
 import re
 from datetime import date, datetime, time
@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from .model import ContractCode, Number, _Payload
+from .model import Number, PhysicalContractCode, _Payload
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_POST_EOD_TIME = time(17, 0)
@@ -50,38 +50,62 @@ def validate_closed_trade_date(trade_date: date) -> None:
         raise ValueError("select a closed CFFEX trading date")
 
 
-PHYSICAL_DAILY_SYMBOL = re.compile(r"^CFFEX\.([A-Z]{1,3}[0-9]{4})$")
+PHYSICAL_DAILY_SYMBOL = re.compile(
+    r"^(CFFEX|DCE|SHFE)\.([A-Za-z]{1,3})([0-9]{2}(?:0[1-9]|1[0-2]))$"
+)
+VENDOR_DAILY_SYMBOL = re.compile(r"^([A-Z]{1,3})([0-9]{2}(?:0[1-9]|1[0-2]))\.(CFE|DCE|SHF)$")
+_EXCHANGE_SUFFIX = {"CFE": "CFFEX", "DCE": "DCE", "SHF": "SHFE"}
+_SUFFIX_EXCHANGE = {value: key for key, value in _EXCHANGE_SUFFIX.items()}
+_COMMODITY_PRODUCTS = {"SHFE": {"rb", "ag"}, "DCE": {"m", "cs"}}
+
+
+def _parse_vendor_contract(contract: str) -> tuple[str, str, str]:
+    match = VENDOR_DAILY_SYMBOL.fullmatch(contract)
+    if match is None:
+        raise ValueError("expected a supported physical futures contract")
+    product, year_month, suffix = match.groups()
+    exchange = _EXCHANGE_SUFFIX[suffix]
+    normalized = product if exchange == "CFFEX" else product.lower()
+    if exchange != "CFFEX" and normalized not in _COMMODITY_PRODUCTS[exchange]:
+        raise ValueError("unsupported commodity product")
+    return exchange, normalized, year_month
 
 
 def canonical_physical_symbol(contract: str) -> str:
-    """Normalize an iFinD CFFEX contract code to the canonical physical daily identity."""
-    suffix = contract.removesuffix(".CFE")
-    if suffix == contract or re.fullmatch(r"[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])", suffix) is None:
-        raise ValueError(
-            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
-            "raw vendor symbols are not accepted"
-        )
-    return f"CFFEX.{suffix}"
+    """Normalize a supported vendor contract to its canonical physical identity."""
+    exchange, product, year_month = _parse_vendor_contract(contract)
+    return f"{exchange}.{product}{year_month}"
 
 
 def vendor_contract_from_canonical(symbol: str) -> str:
-    """Map canonical CFFEX.IF2612 to the raw vendor contract IF2612.CFE."""
+    """Map a supported canonical physical identity to its vendor contract."""
     match = PHYSICAL_DAILY_SYMBOL.fullmatch(symbol)
     if match is None:
-        raise ValueError(
-            "expected a canonical physical CFFEX daily symbol such as CFFEX.IF2612; "
-            "raw vendor symbols are not accepted"
-        )
-    vendor = f"{match.group(1)}.CFE"
-    contract_product(vendor)
-    return vendor
+        raise ValueError("expected a supported canonical physical symbol; raw symbols are rejected")
+    exchange, product, year_month = match.groups()
+    if (exchange == "CFFEX" and not product.isupper()) or (
+        exchange != "CFFEX" and product not in _COMMODITY_PRODUCTS.get(exchange, set())
+    ):
+        raise ValueError("unsupported canonical physical symbol")
+    vendor_product = product if exchange == "CFFEX" else product.upper()
+    return f"{vendor_product}{year_month}.{_SUFFIX_EXCHANGE[exchange]}"
 
 
 def contract_product(contract: str) -> str:
-    match = re.fullmatch(r"([A-Z]{1,3})[0-9]{2}(?:0[1-9]|1[0-2])\.CFE", contract)
-    if match is None:
-        raise ValueError("expected a physical CFFEX futures contract")
-    return match[1]
+    return _parse_vendor_contract(contract)[1]
+
+
+def validate_daily_contract(
+    trade_date: date, contract: str, *, historical_database: bool = False
+) -> str:
+    product = contract_product(contract)
+    if contract.endswith(".CFE"):
+        return product
+    if historical_database:
+        raise ValueError("commodity historical-database clocks are unsupported")
+    if type(trade_date) is not date or trade_date >= datetime.now(SHANGHAI).date():
+        raise ValueError("commodity acquisition requires a date before Shanghai today")
+    return product
 
 
 class FieldSource(_Payload):
@@ -93,7 +117,7 @@ class FieldSource(_Payload):
 class ContractDayRow(_Payload):
     day: date
     product: str
-    symbol: ContractCode
+    symbol: PhysicalContractCode
     open: Number | None
     high: Number | None
     low: Number | None
@@ -150,16 +174,47 @@ class ContractDayRow(_Payload):
 
 class ContractDaySample(_Payload):
     trade_date: date
-    contract: ContractCode
+    contract: PhysicalContractCode
     rows: Annotated[tuple[ContractDayRow, ...], Field(min_length=1, max_length=1)]
     availability_convention: Literal["database-post-eod-not-real-time-arrival"] | None = None
     observed_at: AwareDatetime | None = None
+    amount: Nonnegative | None = None
+    amount_source: FieldSource | None = None
+    amount_available_at: AwareDatetime | None = None
+    response_sha256: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None
 
     @model_validator(mode="after")
     def validate_coordinates(self) -> Self:
         (row,) = self.rows
         if (row.day, row.symbol) != (self.trade_date, self.contract):
             raise ValueError("contract day row does not match the selected contract and trade date")
+        if self.contract.endswith(".CFE"):
+            if any(
+                value is not None
+                for value in (self.amount, self.amount_source, self.amount_available_at)
+            ):
+                raise ValueError("CFFEX samples use the separate turnover probe")
+        else:
+            if (
+                self.availability_convention is not None
+                or self.observed_at is None
+                or self.response_sha256 is None
+            ):
+                raise ValueError(
+                    "commodity samples require acquisition clocks and response evidence"
+                )
+            if (self.amount is None) != (self.amount_source is None):
+                raise ValueError("commodity amount provenance must match its value")
+            if self.amount is None:
+                if self.amount_available_at is not None:
+                    raise ValueError("missing commodity amount cannot carry a clock")
+            elif self.amount_available_at is None or self.amount_available_at < self.observed_at:
+                raise ValueError("commodity amount clock precedes acquisition")
+            for name in row.active_fields():
+                if getattr(row, name) is not None:
+                    clock = row.availability[name]
+                    if clock is None or clock < self.observed_at:
+                        raise ValueError("commodity field clock precedes acquisition")
         if self.availability_convention is not None:
             clock = post_eod_clock(row.day)
             if self.observed_at is None or self.observed_at < clock:

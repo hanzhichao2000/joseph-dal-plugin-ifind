@@ -82,16 +82,6 @@ EXPECTED = {
 }
 
 
-@pytest.fixture(autouse=True)
-def isolated_credential_file(tmp_path, monkeypatch):
-    root = tmp_path / "credential-config"
-    path = root / "joseph" / ".env"
-    path.parent.mkdir(parents=True)
-    path.write_text("JOSEPH_IFIND_REFRESH_TOKEN=fixture-not-used\n", encoding="utf-8")
-    path.chmod(0o600)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(root))
-
-
 def discover(provider_id, settings=None, *, explicit=None):
     return discover_batch_providers(
         [providers],
@@ -508,10 +498,12 @@ def test_calendar_provider_decodes_calendar_rows(monkeypatch, tmp_path):
     sample = SimpleNamespace(
         rows=(row,),
         observed_at=datetime(2026, 12, 5, tzinfo=UTC),
-        availability_convention="database-calendar-known-not-real-time-arrival",
+        availability_convention="observed",
+        marketcode="212020001",
+        evidence=(),
     )
-    monkeypatch.setattr(IfindClient, "fetch_calendar", lambda self, start, end: sample)
-    registration = discover("ifind_calendar", {"ifind_calendar": {"trusted_cffex_http": True}})
+    monkeypatch.setattr(IfindClient, "fetch_calendar", lambda self, start, end, **kwargs: sample)
+    registration = discover("ifind_calendar", {"ifind_calendar": {}})
     cell = CoverageCell(TRADING_CALENDAR, DAY, None)
     _, events = ingest_and_stream(registration, TRADING_CALENDAR, {cell}, tmp_path)
     assert events[0]["is_trading"] is True
@@ -859,6 +851,150 @@ def test_index_constituents_pinned_dal_reader_decodes_standard_rows(monkeypatch,
     assert result.cells[0].members == ()
 
 
+@pytest.mark.parametrize(
+    ("provider_id", "capability", "cells"),
+    [
+        (
+            "ifind_contract_day",
+            FUTURE_BAR,
+            [CoverageCell(FUTURE_BAR, DAY, "DCE.i2503")],
+        ),
+        (
+            "ifind_contract_day",
+            FUTURE_BAR,
+            [CoverageCell(FUTURE_BAR, DAY, "SHFE.cu2503")],
+        ),
+        (
+            "ifind_contract_day",
+            FUTURE_BAR,
+            [
+                CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612"),
+                CoverageCell(FUTURE_BAR, DAY, "DCE.i2503"),
+            ],
+        ),
+        (
+            "ifind_contract_observation",
+            CONTRACT_OBSERVATION,
+            [CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.i2503")],
+        ),
+        (
+            "ifind_contract_observation",
+            CONTRACT_OBSERVATION,
+            [CoverageCell(CONTRACT_OBSERVATION, DAY, "SHFE.cu2503")],
+        ),
+        (
+            "ifind_contract_observation",
+            CONTRACT_OBSERVATION,
+            [
+                CoverageCell(CONTRACT_OBSERVATION, DAY, "CFFEX.IF2612"),
+                CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.i2503"),
+            ],
+        ),
+        (
+            "ifind_contract_catalog",
+            FUTURE_CONTRACT_CATALOG,
+            [CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.m")],
+        ),
+        (
+            "ifind_contract_catalog",
+            FUTURE_CONTRACT_CATALOG,
+            [CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.rb")],
+        ),
+        (
+            "ifind_contract_catalog",
+            FUTURE_CONTRACT_CATALOG,
+            [
+                CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IF"),
+                CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.m"),
+            ],
+        ),
+    ],
+)
+def test_unverified_commodity_production_requests_fail_before_side_effects(
+    monkeypatch, provider_id, capability, cells
+):
+    monkeypatch.setattr(
+        "joseph_api.resolve_auth",
+        lambda *a, **k: pytest.fail("unverified production request resolved credentials"),
+    )
+    monkeypatch.setattr(
+        providers,
+        "IfindClient",
+        lambda *a, **k: pytest.fail("unverified production request constructed a real client"),
+    )
+    monkeypatch.setattr(
+        client,
+        "_post",
+        lambda *a, **k: pytest.fail("unverified production request used transport"),
+    )
+    settings = {
+        "ifind_contract_day": {
+            "contracts_by_day": {
+                DAY.isoformat(): [
+                    "IF2612.CFE",
+                    "M2503.DCE",
+                    "RB2503.SHF",
+                    "I2503.DCE",
+                    "CU2503.SHF",
+                ]
+            }
+        },
+        "ifind_contract_observation": {},
+        "ifind_contract_catalog": {"trusted_cffex_http": True},
+    }
+    registration = discover(provider_id, settings)
+    with pytest.raises(ValueError, match="CFFEX|canonical|unsupported"):
+        registration.provider.row_spec.fetch(frozenset(cells))
+
+
+@pytest.mark.parametrize("cell_symbol", ["CFFEX.IF2612", "IF"])
+def test_cffex_only_request_ignores_unused_commodity_configuration(
+    monkeypatch, tmp_path, cell_symbol
+):
+    vendor = Vendor()
+    monkeypatch.setattr(IfindClient, "_query", vendor.query)
+    registration = discover(
+        "ifind_contract_day",
+        {
+            "ifind_contract_day": {
+                "contracts_by_day": {DAY.isoformat(): ["IF2612.CFE", "M2503.DCE", "RB2503.SHF"]},
+                "historical_database": True,
+            }
+        },
+    )
+    cell = CoverageCell(FUTURE_BAR, DAY, cell_symbol)
+    _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
+    assert events[0]["symbol"] == "CFFEX.IF2612"
+    if cell_symbol == "IF":
+        assert events[0]["subject"] == "IF"
+    else:
+        assert "subject" not in events[0]
+
+
+@pytest.mark.parametrize("provider_id", ["ifind_contract_bars", "ifind_execution_costs"])
+def test_other_cffex_providers_do_not_accept_commodity_plans(provider_id):
+    with pytest.raises(
+        (ValueError, ProviderDiscoveryError), match="CFFEX|physical|invalid settings"
+    ):
+        discover(
+            provider_id,
+            {provider_id: {"contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]}}},
+        )
+
+
+@pytest.mark.parametrize("contract", ["I2503.DCE", "CU2503.SHF"])
+def test_real_client_rejects_unverified_commodity_before_query(monkeypatch, contract):
+    monkeypatch.setattr(
+        IfindClient,
+        "_query",
+        lambda *a, **k: pytest.fail("unverified commodity reached the real client query"),
+    )
+    with pytest.raises(ValueError, match="CFFEX|unsupported"):
+        IfindClient("fake").fetch_contract_day(DAY, contract)
+    with pytest.raises(ValueError, match="CFFEX|unsupported"):
+        IfindClient("fake").fetch_contract_days(DAY, (contract,))
+
+
 def test_contract_day_rejects_raw_vendor_symbol_before_credentials(monkeypatch):
     monkeypatch.setattr(
         "joseph_api.resolve_auth",
@@ -1066,3 +1202,103 @@ def test_authority_required_context_rejects_missing_authority_but_ordinary_read_
                 context=AdmissionContext(authority_binding="futures"),
             )
         )
+
+
+def test_calendar_cache_market_isolation_and_warm_reuse(monkeypatch, tmp_path):
+    from joseph_dal.batch import select_preflight
+
+    calls = []
+
+    def query(self, endpoint, payload):
+        calls.append((payload["marketcode"], payload["functionpara"]["mode"]))
+        values = [
+            d
+            for d in ("2022-07-15", "2022-07-18")
+            if payload["startdate"] <= d <= payload["enddate"]
+        ]
+        table = (
+            {"time": values} if payload["functionpara"]["mode"] == "1" else {"count": len(values)}
+        )
+        return {"errorcode": 0, "tables": table}
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    cell = CoverageCell(TRADING_CALENDAR, date(2022, 7, 18), None)
+
+    def run(market):
+        reg = discover("ifind_calendar", {"ifind_calendar": {"marketcode": market}})
+        return select_preflight(
+            {cell},
+            ["ifind_calendar"],
+            {"ifind_calendar": reg},
+            work_dir=tmp_path / "work",
+            cache_dir=tmp_path / "cache",
+            persist_manifest=False,
+        )[1]
+
+    first = run("212020001")
+    assert first.manifest["status"] == "success" and len(calls) == 4
+    assert run("212020001").manifest["status"] == "success" and len(calls) == 4
+    assert run("212020003").manifest["status"] == "success" and len(calls) == 8
+    assert {item[0] for item in calls[4:]} == {"212020003"}
+
+
+@pytest.mark.parametrize("entry", ["factory", "direct"])
+def test_calendar_both_entries_reject_old_cache_expand_and_uncached(entry, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from joseph_dal.batch import select_preflight
+    from joseph_dal.row_registration import register_row_provider
+
+    from joseph_dal_ifind.row_fetch import register_calendar
+
+    calls = []
+
+    def query(self, endpoint, payload):
+        calls.append(payload)
+        dates = [
+            d
+            for d in ("2022-07-15", "2022-07-18", "2022-07-19")
+            if payload["startdate"] <= d <= payload["enddate"]
+        ]
+        table = {"time": dates} if payload["functionpara"]["mode"] == "1" else {"count": len(dates)}
+        return {"errorcode": 0, "tables": table}
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    reg = (
+        discover("ifind_calendar", {"ifind_calendar": {}})
+        if entry == "factory"
+        else register_calendar(IfindClient("unused"))
+    )
+    old_identity = "ifind-calendar" if entry == "factory" else "ifind-calendar-rows"
+    old = register_row_provider(
+        replace(reg.provider.row_spec, source_identity=old_identity),
+        registry=default_registry(),
+    )
+    provider_id = reg.provider_id
+    first = CoverageCell(TRADING_CALENDAR, date(2022, 7, 18), None)
+    second = CoverageCell(TRADING_CALENDAR, date(2022, 7, 19), None)
+
+    def run(registration, cells, *, cache=True, suffix=""):
+        return select_preflight(
+            cells,
+            [provider_id],
+            {provider_id: registration},
+            work_dir=tmp_path / ("work" + suffix),
+            cache_dir=tmp_path / ("cache" + suffix),
+            provider_settings={provider_id: {"cache": cache}},
+            persist_manifest=False,
+        )[1]
+
+    assert run(old, {first}).manifest["status"] == "success"
+    assert len(calls) == 4
+    assert run(reg, {first}).manifest["status"] == "success"
+    assert len(calls) == 8  # old source did not satisfy the new source
+    assert run(reg, {first}).manifest["status"] == "success"
+    assert len(calls) == 8
+    assert run(reg, {first, second}).manifest["status"] == "success"
+    assert len(calls) == 12  # expansion acquired only the uncovered cell
+    memory = run(reg, {first}, cache=False, suffix="-memory")
+    assert len(calls) == 16 and memory.manifest["status"] == "success"
+    assert not (tmp_path / "cache-memory").exists()
+    assert not (tmp_path / "work-memory").exists()
+    assert len(list(memory.events())) == 1

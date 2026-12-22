@@ -57,6 +57,13 @@ def test_range_batch_native_amount_unknown_clock():
     }
 
 
+def test_legacy_daily_helper_does_not_expand_to_dce():
+    client = Mock(spec=IfindClient)
+    with pytest.raises(ValueError, match="physical|CFFEX|SHFE"):
+        fetch_daily(client, ("M2503.DCE",), START, END)
+    client._query.assert_not_called()
+
+
 def test_shfe_physical_raw_values_and_sample_evidence():
     from joseph_dal_ifind.daily_quotes import fetch_shfe_daily
 

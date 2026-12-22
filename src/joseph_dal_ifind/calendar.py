@@ -5,7 +5,7 @@ import io
 import json
 import re
 import zipfile
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -116,56 +116,35 @@ def _directory_digest(entries: tuple[CalendarArchiveEntry, ...]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+MARKET_CODES = frozenset({"212020001", "212020003", "212020004", "212020008"})
+
+
+def calendar_source(marketcode: str) -> str:
+    if marketcode not in MARKET_CODES:
+        raise ValueError("unsupported calendar market")
+    return f"ifind-trading-calendar-v2:{marketcode}:observed"
+
+
+class CalendarEvidence(_Payload):
+    start: date
+    end: date
+    list_digest: str
+    count_digest: str
+
+
 class CalendarSample(_Payload):
     rows: Annotated[tuple[CalendarRow, ...], Field(min_length=1)]
-    archives: Annotated[tuple[CalendarArchive, ...], Field(min_length=1)]
+    marketcode: str
+    evidence: Annotated[tuple[CalendarEvidence, ...], Field(min_length=1)]
     observed_at: AwareDatetime
-    availability_convention: Literal["database-calendar-known-not-real-time-arrival"] = (
-        "database-calendar-known-not-real-time-arrival"
-    )
+    availability_convention: Literal["observed"] = "observed"
 
     @model_validator(mode="after")
     def validate_sample(self) -> Self:
+        calendar_source(self.marketcode)
         days = [row.day for row in self.rows]
         if days != sorted(set(days)) or (days[-1] - days[0]).days + 1 != len(days):
             raise ValueError("calendar rows must be continuous civil dates")
-        months = [value.month for value in self.archives]
-        if len(set(months)) != len(months):
-            raise ValueError("duplicate calendar archive month")
-        if not {day.replace(day=1) for day in days} <= set(months):
-            raise ValueError("calendar archives must cover every month in the row window")
-        first_month, last_month = min(months), max(months)
-        expected_months = []
-        cursor = first_month
-        while cursor <= last_month:
-            expected_months.append(cursor)
-            cursor = date(
-                cursor.year + (cursor.month == 12),
-                1 if cursor.month == 12 else cursor.month + 1,
-                1,
-            )
-        if months != expected_months:
-            raise ValueError("calendar archive months must be continuous")
-        trading = {value for archive in self.archives for value in archive.trading_days}
-        for archive in self.archives:
-            actual = {
-                row.day
-                for row in self.rows
-                if row.is_trading
-                and row.day.year == archive.month.year
-                and row.day.month == archive.month.month
-            }
-            if actual != {value for value in archive.trading_days if days[0] <= value <= days[-1]}:
-                raise ValueError("calendar rows differ from archive trading days")
-        for row in self.rows:
-            if row.is_trading != (row.day in trading):
-                raise ValueError("calendar trading flag differs from archive evidence")
-            previous_sessions = [value for value in trading if value < row.day]
-            if not previous_sessions:
-                raise ValueError("calendar lacks previous-session evidence")
-            previous_session = max(previous_sessions)
-            if row.timestamp != datetime.combine(previous_session, time(18, 0), SHANGHAI):
-                raise ValueError("calendar clock is not the previous-session post-EOD convention")
-        if self.observed_at < max(value.source_modified_at for value in self.archives):
-            raise ValueError("calendar observation precedes archive evidence")
+        if any(row.known_at != self.observed_at for row in self.rows):
+            raise ValueError("calendar availability must match observation")
         return self

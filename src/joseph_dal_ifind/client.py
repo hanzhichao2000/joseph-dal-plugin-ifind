@@ -7,18 +7,17 @@ import json
 import math
 import re
 import zipfile
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from typing import NamedTuple
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .calendar import (
-    CalendarArchive,
-    CalendarArchiveEntry,
+    CalendarEvidence,
     CalendarRow,
     CalendarSample,
-    _directory_digest,
+    calendar_source,
 )
 from .catalog import (
     _ACQUISITION_KEY,
@@ -38,6 +37,7 @@ from .contract_day import (
     post_eod_availability,
     preopen_availability,
     validate_closed_trade_date,
+    validate_daily_contract,
 )
 from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
 from .model import Bars, CandidateSet, ContractList, IndexBars, PriceBar, validate_interval
@@ -46,6 +46,17 @@ BASE_URL = "https://quantapi.51ifind.com/api/v1/"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 FIELDS = ("open", "high", "low", "close", "volume")
+COMMODITY_DAILY_FIELDS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "amount",
+    "openInterest",
+    "settlement",
+)
+COMMODITY_MAPPING_VERSION = "ifind-commodity-single-day-v1"
 DAILY_ENDPOINT = "cmd_history_quotation"
 BASIC_ENDPOINT = "basic_data_service"
 # Key, date argument template, and retained unit from the verified iFinD field mapping.
@@ -148,7 +159,22 @@ class IfindClient:
     def fetch_contract_day(
         self, trade_date: date, contract: str, *, historical_database: bool = False
     ) -> ContractDaySample:
-        product = contract_product(contract)
+        product = validate_daily_contract(
+            trade_date, contract, historical_database=historical_database
+        )
+        if not contract.endswith(".CFE"):
+            day = trade_date.isoformat()
+            response = self._query(
+                DAILY_ENDPOINT,
+                {
+                    "codes": contract,
+                    "indicators": ",".join(COMMODITY_DAILY_FIELDS),
+                    "startdate": day,
+                    "enddate": day,
+                    "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
+                },
+            )
+            return _parse_commodity_day_response(response, trade_date, contract, datetime.now(UTC))
         validate_closed_trade_date(trade_date)
         day = trade_date.isoformat()
         daily = self._query(
@@ -217,6 +243,14 @@ class IfindClient:
         historical_database: bool = False,
     ) -> tuple[ContractDaySample, ...]:
         codes = tuple(sorted(set(contracts)))
+        if any(not code.endswith(".CFE") for code in codes):
+            if len(codes) != 1:
+                raise ValueError("commodity acquisition requires exactly one physical contract")
+            return (
+                self.fetch_contract_day(
+                    trade_date, codes[0], historical_database=historical_database
+                ),
+            )
         validate_closed_trade_date(trade_date)
         day = trade_date.isoformat()
         daily = self._query(
@@ -517,103 +551,122 @@ class IfindClient:
                 "iFinD could not acquire a valid CFFEX historical enumeration"
             ) from None
 
-    def fetch_calendar(self, start: date, end: date) -> CalendarSample:
-        archives = []
-        captures = []
-        try:
-            if start > end or end >= date.today().replace(day=1):
-                raise ValueError("select a bounded closed historical calendar window")
-            month = (start - timedelta(days=1)).replace(day=1)
-            while month <= end:
-                source = self._history_zip(month)
-                captures.append(source.observed_at)
-                with zipfile.ZipFile(io.BytesIO(source.body)) as archive:
-                    infos = [
-                        info
-                        for info in archive.infolist()
-                        if re.fullmatch(r"[0-9]{8}_1\.csv", info.filename)
-                    ]
-                    if not infos:
-                        raise ValueError("CFFEX calendar archive has no daily files")
-                    entries = tuple(
-                        sorted(
-                            (
-                                CalendarArchiveEntry(
-                                    path=info.filename,
-                                    sha256=hashlib.sha256(archive.read(info)).hexdigest(),
-                                    size=info.file_size,
-                                    crc32=f"{info.CRC:08x}",
-                                    compressed_size=info.compress_size,
-                                    header_offset=info.header_offset,
-                                    source_modified_at=datetime(*info.date_time, tzinfo=SHANGHAI),
-                                )
-                                for info in infos
-                            ),
-                            key=lambda entry: entry.path,
-                        )
-                    )
-                    trading_days = tuple(
-                        sorted(
-                            date(
-                                int(entry.path[:4]),
-                                int(entry.path[4:6]),
-                                int(entry.path[6:8]),
-                            )
-                            for entry in entries
-                        )
-                    )
-                    source_modified_at = max(entry.source_modified_at for entry in entries)
-                archives.append(
-                    CalendarArchive(
-                        month=month,
-                        url=source.url,
-                        sha256=source.sha256,
-                        source_modified_at=source_modified_at,
-                        trading_days=trading_days,
-                        entries=entries,
-                        directory_sha256=_directory_digest(entries),
-                        zip_bytes=source.body,
-                    )
-                )
-                if self._reuse_history_archive:
-                    self._history_archive = source
-                month = date(
-                    month.year + (month.month == 12), 1 if month.month == 12 else month.month + 1, 1
-                )
-            trading = {value for archive in archives for value in archive.trading_days}
+    def fetch_calendar(
+        self, start: date, end: date, *, marketcode: str = "212020001"
+    ) -> CalendarSample:
+        calendar_source(marketcode)
+        if start > end:
+            raise ValueError("invalid calendar window")
+        last_closed_day = datetime.now(SHANGHAI).date() - timedelta(days=1)
+        if end > last_closed_day:
+            raise ValueError("calendar window must contain only historical dates")
+        evidence = []
+        trading = set()
+        empty_windows = []
 
-            def calendar_row(day: date) -> CalendarRow:
-                previous_sessions = [value for value in trading if value < day]
-                if not previous_sessions:
-                    raise ValueError("calendar lacks previous-session evidence")
-                previous_session = max(previous_sessions)
-                clock = datetime.combine(previous_session, time(18, 0), SHANGHAI)
-                return CalendarRow(
-                    day=day, is_trading=day in trading, timestamp=clock, known_at=clock
+        def query_window(first, last, *, track_empty=False):
+            cursor = first
+            while cursor <= last:
+                stop = min(last, date(cursor.year, 12, 31))
+                base = {
+                    "marketcode": marketcode,
+                    "startdate": cursor.isoformat(),
+                    "enddate": stop.isoformat(),
+                }
+                responses = []
+                for mode in ("1", "2"):
+                    payload = {
+                        **base,
+                        "functionpara": {
+                            "mode": mode,
+                            "dateType": "0",
+                            "period": "D",
+                            "dateFormat": "0",
+                        },
+                    }
+                    response = self._query("get_trade_dates", payload)
+                    if not isinstance(response, dict) or response.get("errorcode") != 0:
+                        raise IfindError("invalid calendar response")
+                    responses.append(response)
+                try:
+                    values = responses[0]["tables"]["time"]
+                    count = responses[1]["tables"]["count"]
+                    if not isinstance(values, list) or type(count) is not int or count < 0:
+                        raise ValueError("invalid calendar fields")
+                    days = [date.fromisoformat(value) for value in values]
+                    if (
+                        any(
+                            not isinstance(value, str) or day.isoformat() != value
+                            for value, day in zip(values, days, strict=True)
+                        )
+                        or days != sorted(set(days))
+                        or len(days) != count
+                        or any(day < cursor or day > stop for day in days)
+                    ):
+                        raise ValueError("invalid calendar dates")
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise IfindError("invalid calendar response") from exc
+                trading.update(days)
+                if track_empty and not days:
+                    empty_windows.append((cursor, stop))
+                digest = lambda obj: hashlib.sha256(
+                    json.dumps(
+                        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                    ).encode()
+                ).hexdigest()
+                evidence.append(
+                    CalendarEvidence(
+                        start=cursor,
+                        end=stop,
+                        list_digest=digest(responses[0]),
+                        count_digest=digest(responses[1]),
+                    )
                 )
+                cursor = stop + timedelta(days=1)
 
-            rows = tuple(
-                calendar_row(day)
-                for day in (
-                    start + timedelta(days=offset) for offset in range((end - start).days + 1)
-                )
+        query_window(start, end, track_empty=True)
+        left_edge, right_edge = start, end
+
+        def ensure_before(day):
+            nonlocal left_edge
+            floor = day - timedelta(days=366)
+            while not any(floor <= value < day for value in trading) and left_edge > floor:
+                prior = max(floor, left_edge - timedelta(days=14))
+                query_window(prior, left_edge - timedelta(days=1))
+                left_edge = prior
+            if not any(floor <= value < day for value in trading):
+                raise IfindError("calendar lacks previous-session evidence")
+
+        def ensure_after(day):
+            nonlocal right_edge
+            ceiling = min(day + timedelta(days=366), last_closed_day)
+            while not any(day < value <= ceiling for value in trading) and right_edge < ceiling:
+                following = min(ceiling, right_edge + timedelta(days=14))
+                query_window(right_edge + timedelta(days=1), following)
+                right_edge = following
+            if not any(day < value <= ceiling for value in trading):
+                raise IfindError("calendar lacks following-session evidence")
+
+        ensure_before(start)
+        for first, last in empty_windows:
+            ensure_before(first)
+            ensure_after(last)
+        observed = datetime.now(UTC)
+        rows = tuple(
+            CalendarRow(
+                day=day,
+                is_trading=day in trading,
+                timestamp=observed,
+                known_at=observed,
             )
-            return CalendarSample(
-                rows=rows,
-                archives=tuple(archives),
-                observed_at=max(captures) if self._reuse_history_archive else datetime.now(UTC),
-            )
-        except (
-            HTTPException,
-            OSError,
-            UnicodeError,
-            KeyError,
-            TypeError,
-            ValueError,
-            OverflowError,
-            zipfile.BadZipFile,
-        ):
-            raise IfindError("iFinD could not acquire a valid CFFEX calendar") from None
+            for day in (start + timedelta(days=n) for n in range((end - start).days + 1))
+        )
+        return CalendarSample(
+            rows=rows,
+            marketcode=marketcode,
+            evidence=tuple(evidence),
+            observed_at=observed,
+        )
 
     def fetch_catalog(
         self, trade_date: date, product: str, *, historical_database: bool = False
@@ -788,6 +841,97 @@ class IfindClient:
         except (KeyError, TypeError, ValueError):
             pass
         raise IfindError("iFinD returned invalid or mismatched index bars")
+
+
+def _parse_commodity_day_response(
+    response: dict, trade_date: date, contract: str, observed_at: datetime
+) -> ContractDaySample:
+    """Parse one restricted historical response with an independently supplied acquisition clock."""
+    try:
+        product = validate_daily_contract(trade_date, contract)
+        if not isinstance(observed_at, datetime) or observed_at.utcoffset() is None:
+            raise ValueError("commodity acquisition clock must be timezone-aware")
+        response_sha256 = hashlib.sha256(
+            json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        ).hexdigest()
+        tables = response["tables"]
+        if not isinstance(tables, list) or len(tables) != 1:
+            raise ValueError("expected exactly one commodity table")
+        series = tables[0]
+        if series["thscode"] != contract or series["time"] != [trade_date.isoformat()]:
+            raise ValueError("commodity response coordinates differ from the request")
+        table = series["table"]
+        if not isinstance(table, dict) or table.keys() != set(COMMODITY_DAILY_FIELDS):
+            raise ValueError("commodity response fields differ from the request")
+        raw = {name: _single_value(table, name) for name in COMMODITY_DAILY_FIELDS}
+        if any(raw[name] is None for name in (*FIELDS, "openInterest")):
+            raise ValueError("commodity response is missing required values")
+        numbers = {
+            name: _native_number(table, name)
+            for name in COMMODITY_DAILY_FIELDS
+            if raw[name] is not None
+        }
+        if any(numbers[name] <= 0 for name in ("open", "high", "low", "close")):
+            raise ValueError("commodity prices must be positive")
+        if raw["settlement"] is not None and numbers["settlement"] <= 0:
+            raise ValueError("commodity settlement must be positive")
+        if any(numbers[name] < 0 for name in ("volume", "openInterest")):
+            raise ValueError("commodity volume or open interest is negative")
+        amount = numbers.get("amount")
+        if amount is not None and amount < 0:
+            raise ValueError("commodity amount is negative")
+        values = {
+            "open": numbers["open"],
+            "high": numbers["high"],
+            "low": numbers["low"],
+            "close": numbers["close"],
+            "volume": numbers["volume"],
+            "open_interest": numbers["openInterest"],
+            "settle": numbers.get("settlement"),
+            "listing_date": None,
+            "maturity_date": None,
+            "multiplier": None,
+        }
+        source_fields = {
+            "open": "open",
+            "high": "high",
+            "low": "low",
+            "close": "close",
+            "volume": "volume",
+            "open_interest": "openInterest",
+            "settle": "settlement",
+        }
+        row = ContractDayRow(
+            day=trade_date,
+            product=product,
+            symbol=contract,
+            **values,
+            availability={
+                name: observed_at if values[name] is not None else None for name in DAY_FIELDS
+            },
+            provenance={
+                name: FieldSource(endpoint=DAILY_ENDPOINT, source_field=source, unit="ifind-native")
+                for name, source in source_fields.items()
+                if values[name] is not None
+            },
+            missing={name: "missing" for name, value in values.items() if value is None},
+        )
+        return ContractDaySample(
+            trade_date=trade_date,
+            contract=contract,
+            rows=(row,),
+            observed_at=observed_at,
+            amount=amount,
+            amount_source=(
+                FieldSource(endpoint=DAILY_ENDPOINT, source_field="amount", unit="ifind-native")
+                if amount is not None
+                else None
+            ),
+            amount_available_at=observed_at if amount is not None else None,
+            response_sha256=response_sha256,
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise IfindError("iFinD returned invalid or mismatched commodity daily data") from None
 
 
 def _daily_tables(response: dict, contracts: tuple[str, ...], day: str) -> dict[str, dict]:

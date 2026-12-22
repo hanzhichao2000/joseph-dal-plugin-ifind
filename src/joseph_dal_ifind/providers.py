@@ -29,12 +29,17 @@ from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProvi
 from joseph_dal.schemas import default_registry
 
 from . import costs
-from .client import IfindClient
-from .contract_day import SHANGHAI, contract_product, vendor_contract_from_canonical
+from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClient
+from .contract_day import (
+    SHANGHAI,
+    contract_product,
+    validate_daily_contract,
+    vendor_contract_from_canonical,
+)
 from .index_constituents import BLOCKS
+from .index_identity import validate_index_symbol
 from .model import AUTH, validate_interval
 from .row_fetch import (
-    INDEX_CODE,
     fetch_bars,
     fetch_calendar,
     fetch_catalog_result,
@@ -62,10 +67,25 @@ def _digest_identity(provider_id, settings):
     return f"{provider_id}:" + hashlib.sha256(_encode(settings)).hexdigest()
 
 
+def _commodity_source_identity():
+    return {
+        "endpoint": "cmd_history_quotation",
+        "indicators": list(COMMODITY_DAILY_FIELDS),
+        "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
+        "mapping_version": COMMODITY_MAPPING_VERSION,
+        "clock": "actual-acquisition",
+    }
+
+
 def _require_bool(value, name):
     if type(value) is not bool:
         raise ValueError(f"{name} must be a bool")
     return value
+
+
+def _require_cffex_production(contract):
+    if not contract.endswith(".CFE"):
+        raise ValueError("unsupported DCE/SHFE production acquisition; expected CFFEX")
 
 
 def _parse_plan(contracts_by_day):
@@ -93,7 +113,8 @@ def _parse_plan(contracts_by_day):
         ):
             raise ValueError("contracts_by_day requires unique contracts per ISO date")
         for code in codes:
-            contract_product(code)
+            if code.endswith(".CFE"):
+                contract_product(code)
         plan[day] = tuple(sorted(codes))
     return plan
 
@@ -170,14 +191,10 @@ def _day_only_key(capability):
     return key
 
 
-def _create_calendar(
-    *,
-    credentials,
-    trusted_cffex_http=False,
-    reuse_history_archive=False,
-):
-    _require_bool(trusted_cffex_http, "trusted_cffex_http")
-    _require_bool(reuse_history_archive, "reuse_history_archive")
+def _create_calendar(*, credentials, marketcode="212020001"):
+    from .calendar import calendar_source
+
+    source = calendar_source(marketcode)
     resolve_token, auth_source = _lazy_credentials(credentials)
 
     def fetch(cells):
@@ -191,18 +208,14 @@ def _create_calendar(
                 or cell.symbol is not None
             ):
                 raise ValueError("expected dated trading-calendar cells without symbols")
-        client = IfindClient(
-            resolve_token(),
-            trusted_cffex_http=trusted_cffex_http,
-            reuse_history_archive=reuse_history_archive,
-        )
-        return RowFetchResult(fetch_calendar(cells, client=client))
+        client = IfindClient(resolve_token())
+        return RowFetchResult(fetch_calendar(cells, client=client, marketcode=marketcode))
 
     return _spec(
         "ifind_calendar",
         TRADING_CALENDAR,
         fetch,
-        source="ifind-calendar",
+        source=source,
         cell_key=_day_only_key(TRADING_CALENDAR),
         auth_source=auth_source,
     )
@@ -221,6 +234,7 @@ def _create_contract_day(
         {
             "contracts_by_day": _plan_identity(plan),
             "historical_database": historical_database,
+            "commodity_history": _commodity_source_identity(),
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -248,8 +262,12 @@ def _create_contract_day(
                 raise ValueError(f"ifind_contract_day is unconfigured for {cell.day.isoformat()}")
             if _PRODUCT.fullmatch(cell.symbol):
                 matching = tuple(
-                    code for code in day_contracts if contract_product(code) == cell.symbol
+                    code
+                    for code in day_contracts
+                    if code.endswith(".CFE") and contract_product(code) == cell.symbol
                 )
+                for code in matching:
+                    _require_cffex_production(code)
                 if not matching:
                     raise ValueError(
                         f"ifind_contract_day has no configured contract for {cell.symbol} "
@@ -258,6 +276,7 @@ def _create_contract_day(
                 contracts_by_cell[cell] = matching
             else:
                 vendor = vendor_contract_from_canonical(cell.symbol)
+                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
                 if vendor not in day_contracts:
                     raise ValueError(
                         f"ifind_contract_day has no configured contract {cell.symbol} "
@@ -344,7 +363,11 @@ def _create_contract_catalog(
 def _create_contract_observation(*, credentials, historical_database=False):
     _require_bool(historical_database, "historical_database")
     source = _digest_identity(
-        "ifind_contract_observation", {"historical_database": historical_database}
+        "ifind_contract_observation",
+        {
+            "historical_database": historical_database,
+            "commodity_history": _commodity_source_identity(),
+        },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
 
@@ -364,11 +387,12 @@ def _create_contract_observation(*, credentials, historical_database=False):
                     "CFFEX symbol such as CFFEX.IF2612"
                 )
             try:
-                vendor_contract_from_canonical(cell.symbol)
+                vendor = vendor_contract_from_canonical(cell.symbol)
+                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
             except ValueError:
                 raise ValueError(
-                    "contract-observation cells require a canonical physical CFFEX symbol "
-                    "such as CFFEX.IF2612; raw vendor symbols are not accepted"
+                    "contract-observation cells require a supported canonical physical symbol; "
+                    "raw vendor symbols are not accepted"
                 ) from None
         client = IfindClient(resolve_token())
         return RowFetchResult(
@@ -401,6 +425,9 @@ def _create_contract_bars(
 ):
     _require_bool(historical_database, "historical_database")
     plan = _parse_plan(contracts_by_day)
+    for codes in (plan or {}).values():
+        for code in codes:
+            _require_cffex_production(code)
     start = _parse_time(session_start, "session_start")
     end = _parse_time(session_end, "session_end")
     _session_bounds(date(2000, 1, 3), start, end)
@@ -493,6 +520,7 @@ def _create_index_bars(
             "session_start": start.isoformat(timespec="minutes"),
             "session_end": end.isoformat(timespec="minutes"),
             "historical_database": historical_database,
+            "index_identity_policy": "verified-v1",
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -507,12 +535,12 @@ def _create_index_bars(
                 cell.capability_id != SPOT_BAR_MINUTE
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or INDEX_CODE.fullmatch(cell.symbol) is None
                 or cell.interval != 5
             ):
                 raise ValueError(
                     "ifind_index_bars requires exchange-qualified index symbols and interval 5"
                 )
+            validate_index_symbol(cell.symbol)
             bounds = _session_bounds(cell.day, start, end)
             demands.append((cell, bounds))
         client = IfindClient(resolve_token())
@@ -555,19 +583,20 @@ def _create_index_daily(
     _require_bool(trusted_cffex_http, "trusted_cffex_http")
     _require_bool(reuse_history_archive, "reuse_history_archive")
     resolve_token, auth_source = _lazy_credentials(credentials)
+    source = _digest_identity("ifind_index_daily", {"index_identity_policy": "verified-v1"})
 
     def fetch(cells):
         cells = frozenset(cells)
         if not cells:
             return RowFetchResult(())
-        for cell in cells:
+        for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
             if (
                 cell.capability_id != SPOT_BAR
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or INDEX_CODE.fullmatch(cell.symbol) is None
             ):
                 raise ValueError("spot-bar index observations require exchange-qualified symbols")
+            validate_index_symbol(cell.symbol)
         client = IfindClient(
             resolve_token(),
             trusted_cffex_http=trusted_cffex_http,
@@ -585,7 +614,7 @@ def _create_index_daily(
         "ifind_index_daily_bars",
         SPOT_BAR,
         fetch,
-        source="ifind-index-daily",
+        source=source,
         cell_key=cell_key,
         auth_source=auth_source,
     )

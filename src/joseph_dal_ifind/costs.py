@@ -150,6 +150,8 @@ def _canonical_plan(contracts_by_day):
         ):
             raise ValueError("contracts_by_day requires unique contracts per ISO date")
         for code in codes:
+            if not code.endswith(".CFE"):
+                raise ValueError("execution costs require physical CFFEX futures contracts")
             contract_product(code)
         plan[day] = tuple(sorted(codes))
     return plan
