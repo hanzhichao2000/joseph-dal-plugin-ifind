@@ -29,6 +29,7 @@ from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProvi
 from joseph_dal.schemas import default_registry
 
 from . import costs
+from .catalog import SECTOR_BLOCKS, SECTOR_SOURCE
 from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClient
 from .contract_day import (
     SHANGHAI,
@@ -48,10 +49,10 @@ from .row_fetch import (
     fetch_index_daily,
     fetch_member_positions,
     fetch_observations,
+    validate_catalog_cells,
 )
 
 _PRODUCT = re.compile(r"^[A-Z]{1,3}$")
-_CATALOG_PRODUCT = re.compile(r"^CFFEX\.[A-Z]{1,3}$")
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 
 
@@ -316,33 +317,46 @@ def _create_contract_catalog(
     historical_database=False,
     trusted_cffex_http=False,
     reuse_history_archive=False,
+    source="exchange",
 ):
     _require_bool(historical_database, "historical_database")
     _require_bool(trusted_cffex_http, "trusted_cffex_http")
     _require_bool(reuse_history_archive, "reuse_history_archive")
-    source = _digest_identity(
-        "ifind_contract_catalog", {"historical_database": historical_database}
-    )
+    if source is None:
+        source = "exchange"
+    if source not in ("exchange", "ifind_sector"):
+        raise ValueError("ifind_contract_catalog source must be 'exchange' or 'ifind_sector'")
+    if source == "ifind_sector":
+        if historical_database:
+            raise ValueError(
+                "ifind_sector catalog uses observed clocks; historical_database must be false"
+            )
+        identity = {
+            "catalog_source": SECTOR_SOURCE,
+            "sector_blocks": dict(sorted(SECTOR_BLOCKS.items())),
+            "clock": "observed",
+        }
+    else:
+        identity = {"historical_database": historical_database}
+    source_identity = _digest_identity("ifind_contract_catalog", identity)
     resolve_token, auth_source = _lazy_credentials(credentials)
 
     def fetch(cells):
         cells = frozenset(cells)
         if not cells:
             return RowFetchResult(())
-        for cell in cells:
-            if (
-                cell.capability_id != FUTURE_CONTRACT_CATALOG
-                or cell.day is None
-                or not isinstance(cell.symbol, str)
-                or _CATALOG_PRODUCT.fullmatch(cell.symbol) is None
-            ):
-                raise ValueError("expected dated catalog product cells such as CFFEX.IF")
+        validate_catalog_cells(cells, source=source)
         client = IfindClient(
             resolve_token(),
             trusted_cffex_http=trusted_cffex_http,
             reuse_history_archive=reuse_history_archive,
         )
-        return fetch_catalog_result(cells, client=client, historical_database=historical_database)
+        return fetch_catalog_result(
+            cells,
+            client=client,
+            historical_database=historical_database,
+            source=source,
+        )
 
     def cell_key(row):
         day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
@@ -354,7 +368,7 @@ def _create_contract_catalog(
         "ifind_contract_catalog",
         FUTURE_CONTRACT_CATALOG,
         fetch,
-        source=source,
+        source=source_identity,
         cell_key=cell_key,
         auth_source=auth_source,
     )

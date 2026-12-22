@@ -36,4 +36,5 @@ tests/test_member_sample.py
 tests/test_member_series.py
 tests/test_providers.py
 tests/test_row_fetch.py
+tests/test_sector_catalog.py
 uv.lock

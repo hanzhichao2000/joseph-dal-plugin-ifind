@@ -105,7 +105,7 @@ def test_enumeration_rejects_unrelated_malformed_or_foreign_documents(document):
 
 def test_catalog_row_rejects_unverified_commodity_identity():
     with pytest.raises(ValueError):
-        CatalogRow.model_validate(row(symbol="M2503.DCE", product="DCE.m"))
+        CatalogRow.model_validate(row(symbol="I2503.DCE", product="DCE.i"))
 
 
 def test_enumeration_rejects_response_length_mismatch():
