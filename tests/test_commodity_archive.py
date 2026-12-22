@@ -11,6 +11,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from types import SimpleNamespace
 
+import joseph_dal
 import pytest
 from commodity_archive_fixtures import (
     PRODUCT,
@@ -84,6 +85,7 @@ LINEAGE_PLACEHOLDER = [
         "receipt_sha256": "a" * 64,
     }
 ]
+_DAL_601 = hasattr(joseph_dal, "admit_capabilities")
 
 
 def registrations():
@@ -1160,11 +1162,123 @@ def test_expected_record_admission_acceptance_and_rejections_before_decode(tmp_p
         )
 
 
-def test_expected_record_path_independence_requires_dal_601(tmp_path):
-    # Current DAL main (418482ab) accepts an expected RevisionRecord object only.
-    # DAL #601 owns path-based independent expected-record admission, including
-    # inside-revision, symlink and hardlink rejection before decode.
-    pytest.skip("generic DAL #601 expected-record path admission is not available")
+@pytest.mark.skipif(
+    not _DAL_601,
+    reason="requires DAL #601 generic expected-record path admission",
+)
+def test_dal_601_expected_record_path_independence(tmp_path):
+    from joseph_dal import AdmissionError, AdmissionRequest, admit_capabilities
+
+    files = daily_archive_files({DAY: [catalog_row(DAY)]}, lineage=LINEAGE_PLACEHOLDER)
+    root, record = write_archive(
+        tmp_path,
+        "archive-601",
+        files,
+        capability="contract-catalog",
+        schema="huatai-native-contract-catalog-1",
+        start=DAY,
+        end=DAY,
+    )
+    provider_id = "ifind_archive_catalog"
+    cell = CoverageCell("future-contract-catalog", DAY, PRODUCT)
+    expected = tmp_path / "expected.json"
+    expected.write_text(record.to_json())
+
+    def request_for(expected_path):
+        return AdmissionRequest(
+            demands={"future-contract-catalog": {cell}},
+            sources={"future-contract-catalog": [provider_id]},
+            providers=registrations(),
+            work_dir=tmp_path / "work",
+            base_dir=tmp_path,
+            revisions={"future-contract-catalog": [root]},
+            expected_records={"future-contract-catalog": expected_path},
+        )
+
+    result = admit_capabilities(request_for("expected.json"))
+    admitted = result.capability("future-contract-catalog")
+    assert admitted.expected_record == record
+    stream = result.stream("future-contract-catalog")
+    try:
+        event = stream.next()
+        assert event["day"] == DAY.isoformat()
+    finally:
+        stream.close()
+
+    cases = [
+        (
+            "inside",
+            lambda: (
+                (root / "expected-inside.json").write_text(record.to_json()),
+                (root / "expected-inside.json").relative_to(tmp_path),
+            )[1],
+            "outside its revision",
+        ),
+        (
+            "symlink",
+            lambda: (
+                (tmp_path / "expected-symlink.json").symlink_to(root / "receipt.json"),
+                "expected-symlink.json",
+            )[1],
+            "outside its revision|independent of the receipt",
+        ),
+        (
+            "hardlink",
+            lambda: (
+                os.link(root / "receipt.json", tmp_path / "expected-hardlink.json"),
+                "expected-hardlink.json",
+            )[1],
+            "independent of the receipt",
+        ),
+        (
+            "missing",
+            "expected-missing.json",
+            "missing or unreadable expected record",
+        ),
+        (
+            "malformed",
+            lambda: (
+                (tmp_path / "expected-malformed.json").write_text("{not json"),
+                "expected-malformed.json",
+            )[1],
+            "malformed expected record",
+        ),
+        (
+            "wrong_source",
+            lambda: (
+                (tmp_path / "expected-source.json").write_text(
+                    record.model_copy(update={"source": "other"}).to_json()
+                ),
+                "expected-source.json",
+            )[1],
+            "source mismatch",
+        ),
+        (
+            "wrong_capability",
+            lambda: (
+                (tmp_path / "expected-capability.json").write_text(
+                    record.model_copy(update={"capability_id": "future-bar"}).to_json()
+                ),
+                "expected-capability.json",
+            )[1],
+            "capability mismatch",
+        ),
+        (
+            "wrong_digest",
+            lambda: (
+                (tmp_path / "expected-digest.json").write_text(
+                    record.model_copy(update={"content_digest": "0" * 64}).to_json()
+                ),
+                "expected-digest.json",
+            )[1],
+            "content_digest|revision pin mismatch",
+        ),
+    ]
+    for kind, prepare, message in cases:
+        expected_path = prepare() if callable(prepare) else prepare
+        with pytest.raises(AdmissionError, match=message) as caught:
+            admit_capabilities(request_for(expected_path))
+        assert "future-contract-catalog" in str(caught.value), kind
 
 
 def test_consumer_cutoff_applies_late_clock_separately(tmp_path, monkeypatch):
