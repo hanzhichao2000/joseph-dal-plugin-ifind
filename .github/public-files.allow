@@ -20,6 +20,7 @@ src/joseph_dal_ifind/providers.py
 src/joseph_dal_ifind/row_fetch.py
 src/joseph_dal_ifind/shfe_units.py
 src/joseph_dal_ifind/universe.py
+tests/conftest.py
 tests/test_calendar.py
 tests/test_capabilities_universe.py
 tests/test_catalog.py
