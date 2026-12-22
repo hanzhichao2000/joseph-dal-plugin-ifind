@@ -59,7 +59,7 @@ def _revision(tmp_path, *, missing_amount=False, acquired_at="2026-12-14T12:00:0
 def test_daily_index_preflight_and_stream(tmp_path):
     root = _revision(tmp_path)
     provider = module.IndexDailyBarsProvider()
-    cell = CoverageCell("index_bars", date(2023, 1, 3), "000016.SH")
+    cell = CoverageCell("spot-bar", date(2023, 1, 3), "000016.SH")
     result = preflight({cell}, SourceSpec(provider, revisions=(root,)))
     stream = module.open_index_daily_stream(result.revisions)
     assert stream.peek() == datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
@@ -71,13 +71,13 @@ def test_daily_index_preflight_and_stream(tmp_path):
 
 def test_missing_field_is_not_covered(tmp_path):
     root = _revision(tmp_path, missing_amount=True)
-    cell = CoverageCell("index_bars", date(2023, 1, 3), "000016.SH")
+    cell = CoverageCell("spot-bar", date(2023, 1, 3), "000016.SH")
     with pytest.raises(GapError):
         preflight({cell}, SourceSpec(module.IndexDailyBarsProvider(), revisions=(root,)))
 
 
 def test_capture_before_trading_close_is_rejected(tmp_path):
     root = _revision(tmp_path, acquired_at="2023-01-03T06:59:00+00:00")
-    cell = CoverageCell("index_bars", date(2023, 1, 3), "000016.SH")
+    cell = CoverageCell("spot-bar", date(2023, 1, 3), "000016.SH")
     with pytest.raises(ValueError, match="invalid iFinD stock observation"):
         preflight({cell}, SourceSpec(module.IndexDailyBarsProvider(), revisions=(root,)))

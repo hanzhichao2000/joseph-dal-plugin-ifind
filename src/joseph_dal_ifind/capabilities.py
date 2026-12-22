@@ -28,6 +28,14 @@ from .costs import factory as execution_costs
 from .model import CONTRACT_BARS, INDEX_BARS, SCHEMAS, SOURCE, Bars, IndexBars
 
 _FIELDS = ("open_interest", "volume", "close")
+_MINUTE_INTERVALS = {"future-bar-minute": 5, "spot-bar-minute": 5}
+
+
+def _coverage_cell(capability, day, symbol):
+    interval = _MINUTE_INTERVALS.get(capability)
+    if interval is None:
+        return CoverageCell(capability, day, symbol)
+    return CoverageCell(capability, day, symbol, interval)
 
 
 class _FileProvider:
@@ -64,6 +72,7 @@ class ContractBarProvider(_FileProvider):
     schema = SCHEMAS[CONTRACT_BARS]
     source = SOURCE
     supported = True
+    supported_intervals = (5,)
     capabilities = (
         CapabilityDeclaration(
             capability_id=capability,
@@ -90,7 +99,7 @@ class ContractBarProvider(_FileProvider):
         sample = cls._sample(revision)
         if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
             raise ValueError("bar availability convention is not declared")
-        cell = CoverageCell(cls.capability, sample.trade_date, contract_product(sample.contract))
+        cell = _coverage_cell(cls.capability, sample.trade_date, contract_product(sample.contract))
         return Coverage(cls.source, cls.schema, frozenset({cell}), True)
 
     @classmethod
@@ -109,7 +118,7 @@ class ContractBarProvider(_FileProvider):
         if not cells <= covered:
             raise ValueError("uncovered bar cells")
         product = contract_product(sample.contract)
-        cell = CoverageCell(cls.capability, sample.trade_date, product)
+        cell = _coverage_cell(cls.capability, sample.trade_date, product)
         if cell not in cells:
             return
         for bar in sample.rows:
@@ -141,6 +150,7 @@ class IndexBarProvider(_FileProvider):
     schema = SCHEMAS[INDEX_BARS]
     source = SOURCE
     supported = True
+    supported_intervals = (5,)
     capabilities = (
         CapabilityDeclaration(
             capability_id=capability,
@@ -167,7 +177,7 @@ class IndexBarProvider(_FileProvider):
         sample = cls._sample(revision)
         if sample.availability_convention != ("historical-viewpoint-bar-end-not-real-time-arrival"):
             raise ValueError("index-bar availability convention is not declared")
-        cell = CoverageCell(cls.capability, sample.trade_date, sample.product)
+        cell = _coverage_cell(cls.capability, sample.trade_date, sample.product)
         return Coverage(cls.source, cls.schema, frozenset({cell}), True)
 
     @classmethod
@@ -185,7 +195,7 @@ class IndexBarProvider(_FileProvider):
         cells = frozenset(cells)
         if not cells <= covered:
             raise ValueError("uncovered index-bar cells")
-        cell = CoverageCell(cls.capability, sample.trade_date, sample.product)
+        cell = _coverage_cell(cls.capability, sample.trade_date, sample.product)
         if cell not in cells:
             return
         for bar in sample.rows:
@@ -217,6 +227,7 @@ class ContractDayProvider(_FileProvider):
     schema = CONTRACT_DAY_SCHEMA
     source = SOURCE
     supported = True
+    source_catalog_capability = "future-contract-catalog"
     capabilities = (
         CapabilityDeclaration(
             capability_id=capability,
@@ -259,7 +270,12 @@ class ContractDayProvider(_FileProvider):
             not isinstance(identity, dict)
             or set(identity) != identity_keys
             or any(not isinstance(value, str) or not value for value in identity.values())
-            or identity["capability_id"] != "contract-catalog"
+            or identity["capability_id"]
+            not in {
+                cls.source_catalog_capability,
+                "contract-catalog",
+                "future-contract-catalog",
+            }
             or identity["source"] != "ifind-contract-catalog-window"
             or metadata["day"] != revision.record.window.start.isoformat()
             or metadata["day"] != revision.record.window.end.isoformat()
@@ -457,7 +473,7 @@ class CalendarProvider(_FileProvider):
 
 class ContractCatalogProvider(_FileProvider):
     provider_id = "ifind_contract_catalog"
-    capability = "contract-catalog"
+    capability = "future-contract-catalog"
     schema = "ifind-contract-catalog-1"
     source = "ifind-contract-catalog-window"
     supported = True

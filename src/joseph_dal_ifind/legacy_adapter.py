@@ -1,4 +1,9 @@
-"""Read-only DAL adapters for pinned iFinD revisions during migration."""
+"""Read-only DAL adapters for historical iFinD revisions during migration.
+
+DAL #101 translates retired capability identities to canonical capabilities and
+handles legacy interval rules at read admission. These adapters keep the original
+receipt capability, schema and source identities for historical layouts.
+"""
 
 import json
 from datetime import UTC, date, datetime, timedelta
@@ -19,16 +24,42 @@ from .index_constituents import IndexConstituentsProvider
 from .index_daily_bars import IndexDailyBarsProvider
 from .member_positions_provider import MemberPositionsProvider
 
+
+class _LegacyContractBars(ContractBarProvider):
+    capability = "contract-bars-5m"
+
+
+class _LegacyIndexBars(IndexBarProvider):
+    capability = "index-bars-5m"
+
+
+class _LegacyContractDay(ContractDayProvider):
+    capability = "contract-day"
+    source_catalog_capability = "contract-catalog"
+
+
+class _LegacyContractAuthority(ContractAuthorityProvider):
+    capability = "contract-authority"
+
+
+class _LegacyCalendar(CalendarProvider):
+    capability = "trading_calendar"
+
+
+class _LegacyContractCatalog(ContractCatalogProvider):
+    capability = "contract-catalog"
+
+
 PROVIDERS = {
     cls.provider_id: cls
     for cls in (
-        CalendarProvider,
-        ContractAuthorityProvider,
-        ContractBarProvider,
-        ContractCatalogProvider,
-        ContractDayProvider,
+        _LegacyCalendar,
+        _LegacyContractAuthority,
+        _LegacyContractBars,
+        _LegacyContractCatalog,
+        _LegacyContractDay,
         ContractObservationProvider,
-        IndexBarProvider,
+        _LegacyIndexBars,
         IndexConstituentsProvider,
         IndexDailyBarsProvider,
         MemberPositionsProvider,
@@ -54,17 +85,18 @@ def legacy_registration(provider_id):
             )
         )
     provider = PROVIDERS[provider_id]
-    (declaration,) = provider.capabilities
+    declaration = provider.capabilities[0]
+    capability = getattr(provider, "capability", declaration.capability_id)
+    source = getattr(provider, "source", declaration.source)
+    schema = getattr(provider, "schema", declaration.schema_version)
 
     def decode(revision, cells):
         scoped = getattr(provider, "iter_events_scoped", None)
         if scoped is not None:
-            yield from scoped(revision, declaration.capability_id, cells=cells)
+            yield from scoped(revision, capability, cells=cells)
         else:
             yield from (
-                event
-                for event in provider.iter_events(revision, declaration.capability_id)
-                if event[0] in cells
+                event for event in provider.iter_events(revision, capability) if event[0] in cells
             )
 
     def covered_empty(revision):
@@ -76,12 +108,12 @@ def legacy_registration(provider_id):
         LegacyAdapter(
             adapter_id=f"{provider_id}-legacy",
             provider_id=provider_id,
-            source=declaration.source,
-            schema_version=declaration.schema_version,
-            capability_id=declaration.capability_id,
+            source=source,
+            schema_version=schema,
+            capability_id=capability,
             coverage=provider.coverage,
             decode=decode,
-            covered_empty=covered_empty if provider is ContractDayProvider else None,
+            covered_empty=covered_empty if provider is _LegacyContractDay else None,
             closed_week_before_for_revision=getattr(
                 provider, "closed_week_before_for_revision", None
             ),

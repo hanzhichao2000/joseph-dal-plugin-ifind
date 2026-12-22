@@ -8,7 +8,7 @@ from joseph_api import RevisionFile, RevisionRecord, RevisionWindow
 from joseph_dal import Window, publish_revision
 from joseph_dal.republication import authority_lineage
 
-CAPABILITY = "contract-authority"
+CAPABILITY = "future-contract-authority"
 SCHEMA = "ifind-contract-authority-1"
 SOURCE = "ifind-contract-authority"
 

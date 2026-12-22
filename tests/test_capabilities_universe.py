@@ -15,7 +15,7 @@ from joseph_dal_ifind.universe import IfindFuturesUniverseFilter
 
 NEXT_DAY = DAY + timedelta(days=1)
 CUTOFF = CLOCK
-CATALOG_CELL = CoverageCell("contract-catalog", DAY, "CFFEX.IF")
+CATALOG_CELL = CoverageCell("future-contract-catalog", DAY, "CFFEX.IF")
 OBSERVATION_CELL = CoverageCell("contract-observation", DAY, "IF2612.CFE")
 
 
@@ -78,12 +78,12 @@ def admitted_catalog(tmp_path):
         ),
     )
     record = RevisionRecord(
-        capability_id="contract-catalog",
+        capability_id="future-contract-catalog",
         schema_version="1",
         source="catalog-test",
         revision_id="catalog",
         content_digest=RevisionRecord.compute_content_digest(
-            "contract-catalog", "1", "catalog-test", files
+            "future-contract-catalog", "1", "catalog-test", files
         ),
         files=files,
     )

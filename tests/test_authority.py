@@ -21,7 +21,7 @@ from joseph_dal_ifind.revision import publish_index_bars
 def test_authority_lineage_and_offline_coverage(tmp_path):
     source = publish_index_bars(historical_index_bars(), tmp_path / "source")
     record = publish_contract_authority([source], [DAY], tmp_path / "authority")
-    cell = CoverageCell("contract-authority", DAY, None)
+    cell = CoverageCell("future-contract-authority", DAY, None)
     provider_id, result = select_preflight(
         [cell],
         ["ifind_contract_authority"],
@@ -90,7 +90,7 @@ def test_authority_rejects_unlisted_source(tmp_path):
     source = publish_index_bars(historical_index_bars(), tmp_path / "source")
     publish_contract_authority([source], [DAY], tmp_path / "authority")
     _, result = select_preflight(
-        [CoverageCell("contract-authority", DAY, None)],
+        [CoverageCell("future-contract-authority", DAY, None)],
         ["ifind_contract_authority"],
         discover_batch_providers([capabilities], provider_ids={"ifind_contract_authority"}),
         work_dir=tmp_path / "work",

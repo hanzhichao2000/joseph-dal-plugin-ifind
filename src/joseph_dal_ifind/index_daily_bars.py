@@ -6,7 +6,7 @@ from joseph_dal.streaming import open_stream
 
 from .stock_bars import _sample
 
-CAPABILITY = "index_bars"
+CAPABILITY = "spot-bar"
 SOURCE = "ifind-index-daily"
 SCHEMA = "ifind-index-daily-1"
 FIELDS = ("open", "high", "low", "close", "volume", "amount")

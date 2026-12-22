@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .model import ContractCode, Number, _Payload
 
-CONTRACT_DAY = "contract-day"
+CONTRACT_DAY = "future-bar"
 CONTRACT_DAY_SCHEMA = "ifind-contract-day-offline-1"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_POST_EOD_TIME = time(17, 0)

@@ -60,10 +60,10 @@ def _revision(tmp_path, *, known_at=None, acquired_at="2026-12-14T11:53:49+00:00
 def test_preflight_and_stream_retain_gap_and_unknown_clock(tmp_path):
     root = _revision(tmp_path)
     provider = module.StockBarsProvider()
-    cell = CoverageCell("daily_bars", date(2021, 6, 9), "600009.SH")
-    missing = CoverageCell("daily_bars", date(2021, 6, 10), "600009.SH")
+    cell = CoverageCell("spot-bar", date(2021, 6, 9), "600009.SH")
+    missing = CoverageCell("spot-bar", date(2021, 6, 10), "600009.SH")
     result = preflight({cell}, SourceSpec(provider, revisions=(root,)))
-    stream = open_stream(result.revisions, "daily_bars", provider)
+    stream = open_stream(result.revisions, "spot-bar", provider)
     assert stream.peek() == datetime(2026, 12, 14, 11, 53, 49, tzinfo=UTC)
     row = stream.next()
     assert row["symbol"] == "600009.SH"
@@ -77,14 +77,14 @@ def test_preflight_and_stream_retain_gap_and_unknown_clock(tmp_path):
 def test_rejects_historical_availability_claim(tmp_path):
     root = _revision(tmp_path, known_at="2021-06-09T00:00:00Z")
     provider = module.StockBarsProvider()
-    cell = CoverageCell("daily_bars", date(2021, 6, 9), "600009.SH")
+    cell = CoverageCell("spot-bar", date(2021, 6, 9), "600009.SH")
     with pytest.raises(ValueError, match="invalid iFinD stock observation"):
         preflight({cell}, SourceSpec(provider, revisions=(root,)))
 
 
 def test_null_field_is_an_explicit_gap(tmp_path):
     root = _revision(tmp_path, null_field="amount")
-    cell = CoverageCell("daily_bars", date(2021, 6, 9), "600009.SH")
+    cell = CoverageCell("spot-bar", date(2021, 6, 9), "600009.SH")
     with pytest.raises(GapError):
         preflight({cell}, SourceSpec(module.StockBarsProvider(), revisions=(root,)))
 
@@ -97,7 +97,7 @@ def test_stream_sorts_revisions_by_acquisition_time(tmp_path):
     (tmp_path / "late").mkdir()
     early = _revision(tmp_path / "early", acquired_at="2026-12-14T10:00:00+00:00")
     late = _revision(tmp_path / "late", acquired_at="2026-12-14T12:00:00+00:00")
-    cell = CoverageCell("daily_bars", date(2021, 6, 9), "600009.SH")
+    cell = CoverageCell("spot-bar", date(2021, 6, 9), "600009.SH")
     scoped = [
         ScopedRevision(admit_receipt_file(late, "receipt.json"), frozenset({cell})),
         ScopedRevision(admit_receipt_file(early, "receipt.json"), frozenset({cell})),

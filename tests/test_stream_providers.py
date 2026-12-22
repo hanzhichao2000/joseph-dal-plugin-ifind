@@ -27,8 +27,9 @@ from joseph_dal_ifind.revision import (
 
 
 def select(tmp_path, capability, provider_id, root, symbol, day=DAY):
+    interval = 5 if capability in {"future-bar-minute", "spot-bar-minute"} else None
     return select_preflight(
-        [CoverageCell(capability, day, symbol)],
+        [CoverageCell(capability, day, symbol, interval)],
         [provider_id],
         discover_batch_providers([capabilities], provider_ids={provider_id}),
         work_dir=tmp_path / "work",
@@ -85,12 +86,12 @@ def test_historical_bars_use_bar_end_and_normalized_symbol(tmp_path):
     pins = publish_sample(historical_bars(), tmp_path)
 
     provider_id, result = select(
-        tmp_path, "contract-bars-5m", "ifind_contract_bars", tmp_path / "bars", "IF"
+        tmp_path, "future-bar-minute", "ifind_contract_bars", tmp_path / "bars", "IF"
     )
 
     assert provider_id == "ifind_contract_bars"
     cell, known_at, row = next(
-        ContractBarProvider.iter_events(result.revisions[0].revision, "contract-bars-5m")
+        ContractBarProvider.iter_events(result.revisions[0].revision, "future-bar-minute")
     )
     assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
@@ -109,12 +110,12 @@ def test_historical_contract_day_keeps_actual_observation_separate(tmp_path):
     publish_contract_day(historical_day(), tmp_path)
 
     provider_id, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+        tmp_path, "future-bar", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
 
     assert provider_id == "ifind_contract_day"
     cell, known_at, row = next(
-        ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
+        ContractDayProvider.iter_events(result.revisions[0].revision, "future-bar")
     )
     assert cell.symbol == "IF"
     assert row["symbol"] == "CFFEX.IF2612"
@@ -132,10 +133,10 @@ def test_historical_day_accepts_declared_clocks_and_visibility(tmp_path, clock):
     sample = ContractDaySample.model_validate_json(json.dumps(raw))
     publish_contract_day(sample, tmp_path)
     _, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+        tmp_path, "future-bar", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
     _, known_at, row = next(
-        ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")
+        ContractDayProvider.iter_events(result.revisions[0].revision, "future-bar")
     )
     assert row["availability"]["close"] == f"2026-12-04T{clock}+08:00"
     for cutoff, visible in [
@@ -180,7 +181,7 @@ def test_provider_rejects_early_clock_without_sample_validator(tmp_path, monkeyp
 
     monkeypatch.setattr(ContractDaySample, "model_validate_json", bypass_sample_convention)
     with pytest.raises(ValueError) as exc:
-        list(ContractDayProvider.iter_events(revision, "contract-day"))
+        list(ContractDayProvider.iter_events(revision, "future-bar"))
     assert "17:00:00" in str(exc.value)
     assert "16:59:00" in str(exc.value)
 
@@ -210,13 +211,11 @@ def test_contract_day_optional_margin_revision_replays(tmp_path, margin):
     pins = publish_contract_day(sample, tmp_path)
     assert replay_contract_day(tmp_path, expected_pins_sha256=pins.sha256()) == sample
     _, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+        tmp_path, "future-bar", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
     revision = result.revisions[0].revision
     cell = next(iter(ContractDayProvider.coverage(revision).cells))
-    _, _, event = next(
-        ContractDayProvider.iter_events_scoped(revision, "contract-day", cells={cell})
-    )
+    _, _, event = next(ContractDayProvider.iter_events_scoped(revision, "future-bar", cells={cell}))
     if margin == "legacy":
         assert "margin_rate" not in event and "margin_rate" not in event["availability"]
     else:
@@ -290,7 +289,7 @@ def test_complete_empty_contract_day_has_coverage_and_no_events(tmp_path):
 
     provider_id, result = select(
         tmp_path,
-        "contract-day",
+        "future-bar",
         "ifind_contract_day",
         tmp_path / "empty-day",
         "IM",
@@ -298,17 +297,17 @@ def test_complete_empty_contract_day_has_coverage_and_no_events(tmp_path):
     )
 
     assert provider_id == "ifind_contract_day"
-    assert list(ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day")) == []
+    assert list(ContractDayProvider.iter_events(result.revisions[0].revision, "future-bar")) == []
 
 
 def test_unknown_contract_day_clock_is_not_served(tmp_path):
     publish_contract_day(contract_day_sample(clock=None), tmp_path)
     _, result = select(
-        tmp_path, "contract-day", "ifind_contract_day", tmp_path / "contract-day", "IF"
+        tmp_path, "future-bar", "ifind_contract_day", tmp_path / "contract-day", "IF"
     )
 
     with pytest.raises(ValueError, match="visibility is unavailable"):
-        next(ContractDayProvider.iter_events(result.revisions[0].revision, "contract-day"))
+        next(ContractDayProvider.iter_events(result.revisions[0].revision, "future-bar"))
 
 
 def historical_index_bars():
@@ -337,12 +336,12 @@ def test_historical_index_bars_use_product_coverage_and_index_symbol(tmp_path):
     publish_index_bars(historical_index_bars(), tmp_path / "index")
 
     provider_id, result = select(
-        tmp_path, "index-bars-5m", "ifind_index_bars", tmp_path / "index", "IF"
+        tmp_path, "spot-bar-minute", "ifind_index_bars", tmp_path / "index", "IF"
     )
 
     assert provider_id == "ifind_index_bars"
     cell, known_at, row = next(
-        IndexBarProvider.iter_events(result.revisions[0].revision, "index-bars-5m")
+        IndexBarProvider.iter_events(result.revisions[0].revision, "spot-bar-minute")
     )
     assert cell.symbol == "IF"
     assert row["subject"] == "IF"
@@ -364,7 +363,7 @@ def test_nonhistorical_index_revision_fails_during_preflight(tmp_path):
     publish_index_bars(value, tmp_path / "index")
 
     with pytest.raises(DalHostError, match="failed coverage check"):
-        select(tmp_path, "index-bars-5m", "ifind_index_bars", tmp_path / "index", "IF")
+        select(tmp_path, "spot-bar-minute", "ifind_index_bars", tmp_path / "index", "IF")
 
 
 def test_bar_coverage_gap_fails_closed(tmp_path):
@@ -373,7 +372,7 @@ def test_bar_coverage_gap_fails_closed(tmp_path):
     with pytest.raises(ValueError, match="uncovered cells"):
         select(
             tmp_path,
-            "contract-bars-5m",
+            "future-bar-minute",
             "ifind_contract_bars",
             tmp_path / "bars",
             "CFFEX.IC",

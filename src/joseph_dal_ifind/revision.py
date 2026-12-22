@@ -222,7 +222,7 @@ def publish_contract_day(sample: ContractDaySample, root: Path) -> ContractDayPi
 
 def publish_empty_contract_day(source_catalog_root: Path, destination: Path) -> RevisionRecord:
     source = admit_receipt_file(source_catalog_root, RECEIPT)
-    if source.record.capability_id != "contract-catalog" or source.record.source != (
+    if source.record.capability_id != "future-contract-catalog" or source.record.source != (
         "ifind-contract-catalog-window"
     ):
         raise ValueError("empty contract-day requires an iFinD catalog source")

@@ -95,7 +95,7 @@ def sample():
 
 def select(tmp_path, day=DAY):
     return select_preflight(
-        [CoverageCell("trading_calendar", day, None)],
+        [CoverageCell("trading-calendar", day, None)],
         ["ifind_calendar"],
         discover_batch_providers([capabilities], provider_ids={"ifind_calendar"}),
         work_dir=tmp_path / "work",
@@ -110,7 +110,7 @@ def test_calendar_publishes_all_civil_days_and_offline_events(tmp_path):
 
     assert provider_id == "ifind_calendar"
     events = list(
-        capabilities.CalendarProvider.iter_events(result.revisions[0].revision, "trading_calendar")
+        capabilities.CalendarProvider.iter_events(result.revisions[0].revision, "trading-calendar")
     )
     assert len(events) == 7
     assert [row["is_trading"] for _, _, row in events] == [

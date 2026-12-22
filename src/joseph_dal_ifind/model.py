@@ -16,8 +16,8 @@ from pydantic import (
 )
 
 CONTRACT_LIST = "ifind-cffex-contract-list"
-CONTRACT_BARS = "contract-bars-5m"
-INDEX_BARS = "index-bars-5m"
+CONTRACT_BARS = "future-bar-minute"
+INDEX_BARS = "spot-bar-minute"
 SOURCE = "ifind"
 AUTH = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
 SCHEMAS = {

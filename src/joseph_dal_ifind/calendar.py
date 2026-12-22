@@ -16,7 +16,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from .contract_day import SHANGHAI
 from .model import _Payload
 
-CAPABILITY = "trading_calendar"
+CAPABILITY = "trading-calendar"
 SCHEMA = "ifind-calendar-1"
 SOURCE = "ifind-calendar"
 

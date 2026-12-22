@@ -8,7 +8,7 @@ from joseph_dal_ifind.client import IfindError
 from joseph_dal_ifind.row_fetch import fetch_contract_day
 
 DAY = date(2025, 1, 2)
-CELL = CoverageCell("contract-day", DAY, "IF")
+CELL = CoverageCell("future-bar", DAY, "IF")
 CODE = "IF2501.CFE"
 
 
@@ -94,7 +94,7 @@ def test_unlabelled_estimate_is_refused_by_dal_admission():
 
     row = fetch(Client(None))
     row["amount_basis"] = None
-    spec = register_fetch("contract-day", lambda cells: ()).provider.row_spec
+    spec = register_fetch("future-bar", lambda cells: ()).provider.row_spec
     with pytest.raises(RowProviderError, match="amount_basis"):
         check_missing(spec, CELL, row, conditional_fields=CONTRACT_DAY.conditional_fields)
 

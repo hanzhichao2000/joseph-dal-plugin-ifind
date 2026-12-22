@@ -22,7 +22,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from .contract_day import SHANGHAI, contract_product, post_eod_availability
 from .model import ContractCode, _Payload
 
-CAPABILITY = "contract-catalog"
+CAPABILITY = "future-contract-catalog"
 SCHEMA = "ifind-contract-catalog-1"
 SOURCE = "ifind-contract-catalog-window"
 Product = Annotated[str, Field(pattern=r"^CFFEX\.[A-Z]{1,3}$")]

@@ -44,7 +44,7 @@ def probe_turnover(client, day, contracts):
 def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=False):
     """Fetch contract-day rows for explicit product cells and caller-resolved contracts."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "contract-day" or cell.day is None or not cell.symbol:
+        if cell.capability_id != "future-bar" or cell.day is None or not cell.symbol:
             raise ValueError("expected dated contract-day product cells")
         contracts = tuple(sorted(set(contracts_by_cell[cell])))
         if not contracts or any(contract_product(code) != cell.symbol for code in contracts):
@@ -110,7 +110,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
 def fetch_calendar(cells, *, client):
     """Return only requested calendar days from a validated archive-backed sample."""
     for cell in sorted(cells, key=lambda c: c.day):
-        if cell.capability_id != "trading_calendar" or cell.day is None or cell.symbol is not None:
+        if cell.capability_id != "trading-calendar" or cell.day is None or cell.symbol is not None:
             raise ValueError("expected dated calendar cells without symbols")
         sample = client.fetch_calendar(cell.day, cell.day)
         for source in sample.rows:
@@ -131,14 +131,14 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
     """Fetch explicit instrument and interval mappings for five-minute product cells."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
         if (
-            cell.capability_id not in ("contract-bars-5m", "index-bars-5m")
+            cell.capability_id not in ("future-bar-minute", "spot-bar-minute")
             or not cell.symbol
             or not cell.day
         ):
             raise ValueError("expected dated five-minute product cells")
         instrument = instruments[cell]
         start, end = intervals[cell]
-        if cell.capability_id == "contract-bars-5m":
+        if cell.capability_id == "future-bar-minute":
             if contract_product(instrument) != cell.symbol:
                 raise ValueError("contract does not match product")
             sample = client.fetch_bars(
@@ -159,9 +159,9 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             raise ValueError("bar response does not match requested day")
         if sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival":
             raise ValueError("bar-end visibility convention is required")
-        if cell.capability_id == "contract-bars-5m" and sample.contract != instrument:
+        if cell.capability_id == "future-bar-minute" and sample.contract != instrument:
             raise ValueError("bar response has mismatched instrument")
-        if cell.capability_id == "index-bars-5m" and (sample.index, sample.product) != (
+        if cell.capability_id == "spot-bar-minute" and (sample.index, sample.product) != (
             instrument,
             cell.symbol,
         ):
@@ -184,7 +184,7 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
 def fetch_catalog(cells, *, client, historical_database=False):
     """Fetch contract rows without claiming completeness in the row-store protocol."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "contract-catalog" or cell.day is None or not cell.symbol:
+        if cell.capability_id != "future-contract-catalog" or cell.day is None or not cell.symbol:
             raise ValueError("expected dated catalog product cells")
         sample = client.fetch_catalog(
             cell.day, cell.symbol, historical_database=historical_database
@@ -224,7 +224,7 @@ def fetch_index_constituents(cells, *, client, index_codes):
     from .index_constituents import BLOCKS, acquire
 
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "index_constituents" or cell.day is None or not cell.symbol:
+        if cell.capability_id != "index-constituents" or cell.day is None or not cell.symbol:
             raise ValueError("expected dated constituent index cells")
         index = index_codes[cell.symbol]
         if BLOCKS.get(index) is None:
@@ -256,7 +256,7 @@ def register_calendar(client):
         capability_id=TRADING_CALENDAR.capability_id,
         fields=TRADING_CALENDAR.fields,
         pit_fields=TRADING_CALENDAR.pit_fields,
-        cell_key=lambda row: CoverageCell("trading_calendar", row["day"], None),
+        cell_key=lambda row: CoverageCell(TRADING_CALENDAR.capability_id, row["day"], None),
         fetch=lambda cells: RowFetchResult(fetch_calendar(cells, client=client)),
     )
     return register_row_provider(spec, registry=default_registry())
@@ -295,7 +295,7 @@ def fetch_index_daily(cells, *, client):
     from .daily_quotes import fetch_daily
 
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
-        if cell.capability_id != "index_bars" or cell.day is None or not cell.symbol:
+        if cell.capability_id != "spot-bar" or cell.day is None or not cell.symbol:
             raise ValueError("expected dated index bars cells")
         rows = fetch_daily(client, (cell.symbol,), cell.day, cell.day)
         observed_at = datetime.now(UTC)
@@ -321,29 +321,30 @@ def register_fetch(capability, fetch, *, source_identity=None):
     registry = default_registry()
     schema = registry.for_capability(capability)
     supported = {
-        "contract-day",
-        "contract-catalog",
-        "contract-bars-5m",
-        "index-bars-5m",
+        "future-bar",
+        "future-contract-catalog",
+        "future-bar-minute",
+        "spot-bar-minute",
         "contract-observation",
-        "index_bars",
-        "index_constituents",
-        "trading_calendar",
-        "futures-member-positions",
+        "spot-bar",
+        "index-constituents",
+        "trading-calendar",
+        "future-member-positions",
     }
     if capability not in supported:
         raise ValueError("unsupported iFinD row fetch capability")
 
     def cell_key(row):
-        if capability == "trading_calendar":
+        if capability == "trading-calendar":
             symbol = None
-        elif capability in {"contract-day", "contract-catalog"}:
+        elif capability in {"future-bar", "future-contract-catalog"}:
             symbol = row["product"]
-        elif capability in {"contract-bars-5m", "index-bars-5m"}:
+        elif capability in {"future-bar-minute", "spot-bar-minute"}:
             symbol = row["subject"]
         else:
             symbol = row["symbol"]
-        return CoverageCell(capability, row["day"], symbol)
+        interval = 5 if capability in {"future-bar-minute", "spot-bar-minute"} else None
+        return CoverageCell(capability, row["day"], symbol, interval)
 
     def fetch_result(cells):
         result = fetch(cells)
@@ -357,6 +358,7 @@ def register_fetch(capability, fetch, *, source_identity=None):
         cell_key=cell_key,
         source_identity=source_identity,
         fetch=fetch_result,
+        supported_intervals=(5,) if capability in {"future-bar-minute", "spot-bar-minute"} else (),
     )
     return register_row_provider(spec, registry=registry)
 
@@ -371,7 +373,7 @@ def fetch_member_positions(cells, *, paths, mapping, qualification_digest):
 
     requested = {}
     for cell in cells:
-        if cell.capability_id != "futures-member-positions" or cell.day is None or not cell.symbol:
+        if cell.capability_id != "future-member-positions" or cell.day is None or not cell.symbol:
             raise ValueError("expected dated member-position cells")
         symbol = mapping[cell.day.isoformat()]
         if cell.symbol != f"CFFEX.{symbol}":
@@ -412,7 +414,7 @@ def register_constituents(client, *, index_codes):
         json.dumps(mapping, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     return register_fetch(
-        "index_constituents",
+        "index-constituents",
         partial(fetch_index_constituents, client=client, index_codes=mapping),
         source_identity=f"ifind-index-constituents-{digest}",
     )

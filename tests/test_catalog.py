@@ -23,8 +23,8 @@ from joseph_dal_ifind.catalog import (
 
 DAY = date(2026, 12, 11)
 CLOCK = datetime(2026, 12, 11, 10, tzinfo=UTC)
-CELL = CoverageCell("contract-catalog", DAY, "CFFEX.IF")
-EMPTY = CoverageCell("contract-catalog", DAY, "CFFEX.IM")
+CELL = CoverageCell("future-contract-catalog", DAY, "CFFEX.IF")
+EMPTY = CoverageCell("future-contract-catalog", DAY, "CFFEX.IM")
 
 
 def row(**changes):

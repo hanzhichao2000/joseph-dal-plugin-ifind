@@ -6,6 +6,7 @@ from joseph_dal import cli
 from joseph_dal.batch import _BatchSource
 from joseph_dal.coverage import CoverageCell
 from joseph_dal.preflight import SourceSpec, preflight
+from legacy_fixtures import legacy_revision
 from test_calendar import DAY, sample
 
 from joseph_dal_ifind.calendar import publish_calendar
@@ -17,7 +18,8 @@ from joseph_dal_ifind.row_fetch import fetch_calendar, register_calendar
 def test_calendar_legacy_adapter_pin_and_scoped_parity(tmp_path):
     root = tmp_path / "calendar"
     pin = publish_calendar(sample(), root)
-    cell = CoverageCell("trading_calendar", DAY, None)
+    legacy_root, legacy_pin = legacy_revision(root, tmp_path / "legacy", "trading_calendar")
+    cell = CoverageCell("trading-calendar", DAY, None)
     registration = legacy_registration("ifind_calendar")
     source = _BatchSource(
         registration,
@@ -27,16 +29,22 @@ def test_calendar_legacy_adapter_pin_and_scoped_parity(tmp_path):
         tmp_path,
     )
     result = preflight(
-        {cell}, SourceSpec(source, revisions=(root,)), expected_record=pin, persist_manifest=False
+        {cell},
+        SourceSpec(source, revisions=(legacy_root,)),
+        expected_record=legacy_pin,
+        persist_manifest=False,
     )
     revision = result.revisions[0].revision
+    from joseph_dal.verify import admit_receipt_file
+
+    canonical = admit_receipt_file(root, "receipt.json", pin)
     old = [
         event
-        for event in CalendarProvider.iter_events(revision, "trading_calendar")
+        for event in CalendarProvider.iter_events(canonical, "trading-calendar")
         if event[0] == cell
     ]
     assert (
-        list(source.iter_events_scoped(revision, "trading_calendar", cells=frozenset({cell})))
+        list(source.iter_events_scoped(revision, "trading-calendar", cells=frozenset({cell})))
         == old
     )
     assert result.manifest["legacy_adapter"] == {"id": "ifind_calendar-legacy"}
@@ -55,8 +63,8 @@ def test_calendar_row_fetch_and_dal_ingest(tmp_path, monkeypatch, capsys):
             )
 
     client = Client()
-    cell = CoverageCell("trading_calendar", DAY, None)
-    other = CoverageCell("trading_calendar", DAY + timedelta(days=1), None)
+    cell = CoverageCell("trading-calendar", DAY, None)
+    other = CoverageCell("trading-calendar", DAY + timedelta(days=1), None)
     rows = list(fetch_calendar({cell}, client=client))
     assert len(rows) == 1 and rows[0]["is_trading"] == original.rows[0].is_trading
     assert rows[0]["timestamp"] == original.rows[0].timestamp
@@ -70,7 +78,7 @@ def test_calendar_row_fetch_and_dal_ingest(tmp_path, monkeypatch, capsys):
                 "--provider",
                 "ifind_calendar_rows",
                 "--capability",
-                "trading_calendar",
+                "trading-calendar",
                 "--cells",
                 json.dumps([{"day": DAY.isoformat(), "symbol": None}]),
             ]
@@ -78,7 +86,7 @@ def test_calendar_row_fetch_and_dal_ingest(tmp_path, monkeypatch, capsys):
         == 0
     )
     result = json.loads(capsys.readouterr().out)
-    assert result["record"]["capability_id"] == "trading_calendar"
+    assert result["record"]["capability_id"] == "trading-calendar"
     assert (tmp_path / result["root"] / "receipt.json").exists()
     assert other.day != rows[0]["day"]
 
@@ -95,7 +103,7 @@ def test_index_bars_fetch_and_legacy_adapter_parity(tmp_path):
     root = tmp_path / "index"
     pin = publish_index_bars(bars, root)
     revision = admit_receipt_file(root, "receipt.json", pin)
-    cell = CoverageCell("index-bars-5m", bars.trade_date, bars.product)
+    cell = CoverageCell("spot-bar-minute", bars.trade_date, bars.product, 5)
 
     class Client:
         def fetch_index_bars(self, day, index, product, start, end, *, historical_database):
@@ -119,11 +127,13 @@ def test_index_bars_fetch_and_legacy_adapter_parity(tmp_path):
         )
     )
     legacy = list(IndexBarProvider.iter_events_scoped(revision, cell.capability_id, cells={cell}))
+    legacy_root, legacy_pin = legacy_revision(root, tmp_path / "legacy", "index-bars-5m")
+    legacy_revision_admitted = admit_receipt_file(legacy_root, "receipt.json", legacy_pin)
     registration = legacy_registration("ifind_index_bars")
     assert (
         list(
             registration.provider.iter_events_scoped(
-                revision, cell.capability_id, cells=frozenset({cell})
+                legacy_revision_admitted, cell.capability_id, cells=frozenset({cell})
             )
         )
         == legacy
@@ -148,7 +158,7 @@ def test_member_positions_capture_fetch_uses_requested_cell(tmp_path):
     path = tmp_path / "member.json"
     path.write_bytes(raw)
     path.with_suffix(".meta").write_text(json.dumps(receipt))
-    cell = CoverageCell("futures-member-positions", date.fromisoformat(MEMBER_DAY), "CFFEX.IH2603")
+    cell = CoverageCell("future-member-positions", date.fromisoformat(MEMBER_DAY), "CFFEX.IH2603")
     rows = list(
         fetch_member_positions(
             {cell}, paths=[path], mapping={MEMBER_DAY: "IH2603"}, qualification_digest="a" * 64
@@ -178,7 +188,7 @@ def test_preconstructed_constituent_ingest_uses_resolved_mapping(tmp_path, monke
                 "--provider",
                 registration.provider_id,
                 "--capability",
-                "index_constituents",
+                "index-constituents",
                 "--cells",
                 json.dumps([{"day": "2023-12-11", "symbol": "index-id"}]),
             ]
@@ -186,14 +196,14 @@ def test_preconstructed_constituent_ingest_uses_resolved_mapping(tmp_path, monke
         == 0
     )
     output = json.loads(capsys.readouterr().out)
-    assert output["record"]["capability_id"] == "index_constituents"
+    assert output["record"]["capability_id"] == "index-constituents"
     assert (tmp_path / output["root"] / "receipt.json").exists()
     assert len(client.calls) == 1
     from joseph_dal.verify import admit_receipt_file
 
     root = tmp_path / output["root"]
     revision = admit_receipt_file(root, "receipt.json")
-    ((cell, stamp, row),) = list(registration.provider.iter_events(revision, "index_constituents"))
+    ((cell, stamp, row),) = list(registration.provider.iter_events(revision, "index-constituents"))
     assert cell.symbol == "index-id" and row["provider_code"] == "001005260"
     assert row["membership"]["members"] == ["000001.SZ", "600000.SH"]
     assert row["membership"]["complete"] is False and row["known_at"] is None

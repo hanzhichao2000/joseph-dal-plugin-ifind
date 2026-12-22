@@ -25,7 +25,7 @@ class MemberPositionsProvider:
     requires_expected_record = True
     capabilities = (
         CapabilityDeclaration(
-            capability_id="futures-member-positions",
+            capability_id="future-member-positions",
             source=SOURCE,
             schema_version="1",
             history_mode="by_date",

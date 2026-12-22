@@ -52,7 +52,7 @@ def test_cold_authorized_exact_gap_and_offline_pinned_replay(tmp_path, monkeypat
 
     monkeypatch.setattr(IfindClient, "_query", query)
     day1, day2 = date(2023, 12, 11), date(2023, 12, 12)
-    authorized = {CoverageCell("index_constituents", day1, "000016.SH")}
+    authorized = {CoverageCell("index-constituents", day1, "000016.SH")}
     args = ([_coordinate(day1), _coordinate(day2)], _directory(), _registration())
     cold = read_index_constituents(*args, work_dir=tmp_path / "cold", authorized=authorized)
     assert len(calls) == 1
@@ -83,7 +83,7 @@ def test_duplicate_dispatch_refused_and_coordinate_validated(tmp_path, monkeypat
         module.LiveIndexConstituentsProvider.auth, explicit={"refresh_token": "fake"}
     )
     provider = module.LiveIndexConstituentsProvider(creds)
-    cell = CoverageCell("index_constituents", date(2023, 12, 11), "000016.SH")
+    cell = CoverageCell("index-constituents", date(2023, 12, 11), "000016.SH")
     assert len(provider.acquire_index_constituents({cell: "001005260"}, target_dir=tmp_path)) == 1
     with pytest.raises(RuntimeError, match="already dispatched"):
         provider.acquire_index_constituents({cell: "001005260"}, target_dir=tmp_path)
@@ -104,7 +104,7 @@ def test_uncertain_dispatch_is_not_retried(tmp_path, monkeypatch):
         module.LiveIndexConstituentsProvider.auth, explicit={"refresh_token": "fake"}
     )
     provider = module.LiveIndexConstituentsProvider(creds)
-    cell = CoverageCell("index_constituents", date(2023, 12, 11), "000016.SH")
+    cell = CoverageCell("index-constituents", date(2023, 12, 11), "000016.SH")
     with pytest.raises(RuntimeError, match="source status unknown"):
         provider.acquire_index_constituents({cell: "001005260"}, target_dir=tmp_path)
     with pytest.raises(RuntimeError, match="already dispatched"):

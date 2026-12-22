@@ -14,7 +14,7 @@ from joseph_dal.host import locate
 from joseph_dal.index_constituents import IndexConstituentObservation, IndexConstituentSnapshot
 from joseph_dal.verify import admit_receipt_file
 
-CAPABILITY = "index_constituents"
+CAPABILITY = "index-constituents"
 SOURCE = "ifind-index-constituents"
 SCHEMA = "ifind-index-constituents-1"
 # Block mappings supported by dated observations and independent comparisons.

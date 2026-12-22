@@ -9,7 +9,7 @@ from joseph_dal import CapabilityDeclaration, locate
 from joseph_dal.coverage import Coverage, CoverageCell
 from joseph_dal.streaming import open_stream
 
-CAPABILITY = "daily_bars"
+CAPABILITY = "spot-bar"
 SOURCE = "ifind-stock-daily"
 SCHEMA = "ifind-stock-daily-1"
 FIELDS = ("preClose", "open", "high", "low", "close", "volume", "amount")
