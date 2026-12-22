@@ -1415,13 +1415,13 @@ def test_study_window_late_failure_yields_no_events(tmp_path, late_problem, mess
     revision = result.revisions[0].revision
     collected = []
     with pytest.raises(ValueError, match=message):
-        collected = list(
-            provider.iter_events_scoped(
-                revision,
-                "future-bar-minute",
-                cells=frozenset({cell1, cell2}),
-            )
+        events = provider.iter_events_scoped(
+            revision,
+            "future-bar-minute",
+            cells=frozenset({cell1, cell2}),
         )
+        for event in events:
+            collected.append(event)  # noqa: PERF402 - keep events yielded before a failure
     assert collected == []
 
 

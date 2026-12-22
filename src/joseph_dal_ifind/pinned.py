@@ -430,11 +430,17 @@ class _Catalog(ContractCatalogProvider):
                 if key in seen:
                     raise ValueError("duplicate catalog row")
                 seen.add(key)
-                listing = date.fromisoformat(row["listing_date"])
-                maturity = date.fromisoformat(row["maturity_date"])
+                try:
+                    listing = date.fromisoformat(row["listing_date"])
+                    maturity = date.fromisoformat(row["maturity_date"])
+                except (TypeError, ValueError):
+                    raise ValueError("invalid catalog listing dates") from None
                 if listing > maturity:
                     raise ValueError("invalid catalog listing dates")
-                known_at = datetime.fromisoformat(row["known_at"])
+                try:
+                    known_at = datetime.fromisoformat(row["known_at"])
+                except (TypeError, ValueError):
+                    raise ValueError("invalid catalog visibility") from None
                 if known_at.utcoffset() is None:
                     raise ValueError("invalid catalog visibility")
                 clocks = row.get("field_known_at")
@@ -446,7 +452,10 @@ class _Catalog(ContractCatalogProvider):
                 for key_name, value in clocks.items():
                     if not isinstance(key_name, str) or not key_name:
                         raise ValueError("invalid catalog field clock name")
-                    clock = datetime.fromisoformat(value)
+                    try:
+                        clock = datetime.fromisoformat(value)
+                    except (TypeError, ValueError):
+                        raise ValueError("invalid catalog visibility") from None
                     if clock.utcoffset() is None:
                         raise ValueError("invalid catalog visibility")
                     field_clocks[key_name] = clock

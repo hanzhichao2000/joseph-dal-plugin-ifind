@@ -94,6 +94,12 @@ def assert_parity(
             list(adapter.iter_events_scoped(revision, capability, cells=frozenset({cell})))
             == expected
         )
+    interval = next(iter(canonical_coverage.cells)).interval if canonical_coverage.cells else None
+    other = CoverageCell(capability, date(2000, 1, 1), "not-requested", interval)
+    if not hasattr(original, "iter_events_scoped"):
+        assert (
+            list(adapter.iter_events_scoped(revision, capability, cells=frozenset({other}))) == []
+        )
     cutoff = getattr(original, "closed_week_before_for_revision", None)
     if cutoff is not None:
         assert adapter.closed_week_before_for_revision(revision) == cutoff(canonical)
