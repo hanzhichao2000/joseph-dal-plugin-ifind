@@ -429,13 +429,22 @@ def fetch_observations(cells, *, client, historical_database=False):
     """Fetch contract observations while preserving the source field clocks."""
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated contract observation cells")
-        contract_product(cell.symbol)
+            raise ValueError(
+                "expected dated contract-observation cells with a canonical physical "
+                "CFFEX symbol such as CFFEX.IF2612"
+            )
+        vendor = vendor_contract_from_canonical(cell.symbol)
+        product = contract_product(vendor)
         sample = client.fetch_contract_day(
-            cell.day, cell.symbol, historical_database=historical_database
+            cell.day, vendor, historical_database=historical_database
         )
         source = sample.rows[0]
-        if (source.day, source.symbol) != (cell.day, cell.symbol):
+        if (
+            source.day != cell.day
+            or source.symbol != vendor
+            or canonical_physical_symbol(source.symbol) != cell.symbol
+            or source.product != product
+        ):
             raise ValueError("observation response contains an unrequested cell")
         names = ("open_interest", "volume", "close")
         if any(getattr(source, name) is None for name in names):

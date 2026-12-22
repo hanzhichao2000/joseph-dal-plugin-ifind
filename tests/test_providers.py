@@ -435,12 +435,30 @@ def test_contract_observation_provider_keeps_field_clocks(monkeypatch, tmp_path)
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
     settings = {"ifind_contract_observation": {"historical_database": True}}
     registration = discover("ifind_contract_observation", settings)
-    cell = CoverageCell(CONTRACT_OBSERVATION, DAY, CODE)
+    cell = CoverageCell(CONTRACT_OBSERVATION, DAY, "CFFEX.IF2612")
     _, events = ingest_and_stream(registration, CONTRACT_OBSERVATION, {cell}, tmp_path)
     row = events[0]
-    assert row["symbol"] == CODE and row["open_interest"] == 0 and row["volume"] == 0.0
+    assert row["symbol"] == "CFFEX.IF2612"
+    assert row["open_interest"] == 0 and row["volume"] == 0.0
     assert row["known_at"] == datetime.fromisoformat("2026-12-04T17:00:00+08:00")
     assert set(row["field_known_at"]) == {"open_interest", "volume", "close"}
+    assert registration.provider.row_spec.cell_key(row) == cell
+    assert {payload.get("codes") for _, payload in vendor.calls} == {CODE}
+
+
+def test_contract_observation_rejects_raw_vendor_cell_before_credentials(monkeypatch):
+    monkeypatch.setattr(
+        "joseph_api.resolve_auth",
+        lambda *a, **k: pytest.fail("raw observation cell resolution read credentials"),
+    )
+    registration = discover(
+        "ifind_contract_observation",
+        {"ifind_contract_observation": {"historical_database": True}},
+    )
+    with pytest.raises(ValueError, match="canonical physical|raw vendor"):
+        registration.provider.row_spec.fetch(
+            frozenset({CoverageCell(CONTRACT_OBSERVATION, DAY, CODE)})
+        )
 
 
 def test_contract_catalog_provider_and_complete_empty_cell(monkeypatch, tmp_path):
@@ -861,7 +879,13 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
     monkeypatch, tmp_path
 ):
     codes = (CODE, "IF2701.CFE")
-    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
+    vendor = Vendor()
+    monkeypatch.setattr(IfindClient, "_query", vendor.query)
+    monkeypatch.setattr(
+        client,
+        "_post",
+        lambda *a, **k: pytest.fail("offline regression contacted the vendor"),
+    )
     monkeypatch.setattr(
         IfindClient,
         "_fetch_exchange_enumeration",
@@ -875,6 +899,7 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
             "contracts_by_day": {DAY.isoformat(): list(codes)},
             "historical_database": True,
         },
+        "ifind_contract_observation": {"historical_database": True},
     }
     registrations = discover_batch_providers(
         [providers],
@@ -889,12 +914,14 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
         sources={
             FUTURE_CONTRACT_CATALOG: ["ifind_contract_catalog"],
             FUTURE_BAR: ["ifind_contract_day"],
+            CONTRACT_OBSERVATION: ["ifind_contract_observation"],
         },
         providers=registrations,
         work_dir=tmp_path / "admission",
         cache_dir=tmp_path / "cache",
         context=AdmissionContext(
             project_catalog_to_future_bar=True,
+            project_catalog_to_observation=True,
             session_days=frozenset({DAY}),
         ),
     )
@@ -902,8 +929,15 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
     physical_cells = frozenset(
         CoverageCell(FUTURE_BAR, DAY, symbol) for symbol in ("CFFEX.IF2612", "CFFEX.IF2701")
     )
+    observation_cells = frozenset(
+        CoverageCell(CONTRACT_OBSERVATION, DAY, symbol)
+        for symbol in ("CFFEX.IF2612", "CFFEX.IF2701")
+    )
     assert admitted.derived_demands[FUTURE_BAR] == physical_cells
+    assert admitted.derived_demands[CONTRACT_OBSERVATION] == observation_cells
     assert admitted.capability(FUTURE_BAR).scope == physical_cells
+    assert admitted.capability(CONTRACT_OBSERVATION).scope == observation_cells
+
     stream = admitted.stream(FUTURE_BAR)
     physical_rows = []
     while stream.peek() is not None:
@@ -912,6 +946,42 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
     assert {row["symbol"] for row in physical_rows} == {cell.symbol for cell in physical_cells}
     assert {row["product"] for row in physical_rows} == {"IF"}
     assert all("subject" not in row for row in physical_rows)
+
+    observation_stream = admitted.stream(CONTRACT_OBSERVATION)
+    observation_rows = []
+    while observation_stream.peek() is not None:
+        observation_rows.append(observation_stream.next())
+    assert len(observation_rows) == 2
+    assert {row["symbol"] for row in observation_rows} == {
+        cell.symbol for cell in observation_cells
+    }
+    post_eod = datetime.fromisoformat("2026-12-04T17:00:00+08:00")
+    observation_reg = registrations["ifind_contract_observation"]
+    for row in observation_rows:
+        assert row["known_at"] == post_eod
+        assert set(row["field_known_at"]) == {"open_interest", "volume", "close"}
+        assert all(clock == post_eod for clock in row["field_known_at"].values())
+        assert observation_reg.provider.row_spec.cell_key(row) == CoverageCell(
+            CONTRACT_OBSERVATION, DAY, row["symbol"]
+        )
+    daily_by_symbol = {row["symbol"]: row for row in physical_rows}
+    observations_by_symbol = {row["symbol"]: row for row in observation_rows}
+    assert (
+        set(daily_by_symbol)
+        == set(observations_by_symbol)
+        == {
+            "CFFEX.IF2612",
+            "CFFEX.IF2701",
+        }
+    )
+    for symbol in daily_by_symbol:
+        assert daily_by_symbol[symbol]["known_at"] == post_eod
+        assert observations_by_symbol[symbol]["known_at"] == post_eod
+        assert observations_by_symbol[symbol]["open_interest"] == 0
+        assert observations_by_symbol[symbol]["volume"] == 0.0
+        assert observations_by_symbol[symbol]["close"] == 201.0
+    assert ".CFE" not in " ".join(str(row["symbol"]) for row in (*physical_rows, *observation_rows))
+    assert all("CFFEX." not in repr(payload) for _, payload in vendor.calls)
 
     reg = registrations["ifind_contract_day"]
     source = _BatchSource(

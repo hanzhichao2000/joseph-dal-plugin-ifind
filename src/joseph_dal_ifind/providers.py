@@ -357,10 +357,19 @@ def _create_contract_observation(*, credentials, historical_database=False):
                 cell.capability_id != CONTRACT_OBSERVATION
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or not cell.symbol.endswith(".CFE")
+                or not cell.symbol
             ):
-                raise ValueError("expected dated contract-observation cells")
-            contract_product(cell.symbol)
+                raise ValueError(
+                    "expected dated contract-observation cells with a canonical physical "
+                    "CFFEX symbol such as CFFEX.IF2612"
+                )
+            try:
+                vendor_contract_from_canonical(cell.symbol)
+            except ValueError:
+                raise ValueError(
+                    "contract-observation cells require a canonical physical CFFEX symbol "
+                    "such as CFFEX.IF2612; raw vendor symbols are not accepted"
+                ) from None
         client = IfindClient(resolve_token())
         return RowFetchResult(
             fetch_observations(cells, client=client, historical_database=historical_database)

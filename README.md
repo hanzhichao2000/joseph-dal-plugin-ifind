@@ -138,11 +138,14 @@ Minute cells require the explicit interval:
   local acquisition clock.
 - `future-contract-catalog`: rows carry product (`CFFEX.IF`), canonical physical
   `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
-  canonical row symbol lets DAL catalog-to-future-bar admission project directly to
-  canonical physical daily cells. A complete empty product cell is attested as
-  covered-empty rather than missing.
-- `contract-observation`: rows carry `open_interest`, `volume` and `close` with source field
-  clocks; missing values fail closed.
+  canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
+  admission project directly to canonical physical cells. A complete empty product cell is
+  attested as covered-empty rather than missing.
+- `contract-observation`: cells require the canonical physical identity (`CFFEX.IF2612`);
+  raw vendor `.CFE` cells are rejected before credentials. The provider maps the canonical
+  cell to the vendor contract only for the internal vendor call, verifies returned
+  contract/day identity, and emits `open_interest`, `volume` and `close` with source field
+  clocks and canonical `symbol`; missing values fail closed.
 - `execution-costs`: rows carry fee components, raw acquisition provenance and either the
   observed clock or the historical effective-day pre-open convention. Rows are compatible
   with DAL `ExecutionCostInputs`.
