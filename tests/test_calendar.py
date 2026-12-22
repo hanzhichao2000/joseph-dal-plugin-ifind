@@ -1,205 +1,140 @@
-import hashlib
-import io
-import zipfile
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime
 
 import pytest
+from joseph_dal.capability_ids import TRADING_CALENDAR
+from joseph_dal.coverage import CoverageCell
 
-from joseph_dal_ifind import client
-from joseph_dal_ifind.calendar import (
-    CalendarArchive,
-    CalendarArchiveEntry,
-    CalendarRow,
-    CalendarSample,
-    _directory_digest,
+from joseph_dal_ifind.calendar import calendar_source
+from joseph_dal_ifind.client import IfindClient, IfindError
+from joseph_dal_ifind.row_fetch import fetch_calendar, register_calendar
+
+
+def stub_client(monkeypatch, dates):
+    client = IfindClient("unused")
+    calls = []
+
+    def query(endpoint, payload):
+        calls.append(payload)
+        values = [d for d in dates if payload["startdate"] <= d <= payload["enddate"]]
+        table = (
+            {"time": values} if payload["functionpara"]["mode"] == "1" else {"count": len(values)}
+        )
+        return {"errorcode": 0, "tables": table}
+
+    monkeypatch.setattr(client, "_query", query)
+    return client, calls
+
+
+def test_calendar_cross_year_batched_and_observed(monkeypatch):
+    client, calls = stub_client(monkeypatch, ["2021-12-30", "2021-12-31", "2022-01-04"])
+    result = client.fetch_calendar(date(2021, 12, 31), date(2022, 1, 4))
+    assert [row.is_trading for row in result.rows] == [True, False, False, False, True]
+    assert all(row.known_at == row.timestamp == result.observed_at for row in result.rows)
+    assert result.observed_at >= datetime(2022, 1, 4, tzinfo=UTC)
+    assert len(calls) == 6
+    assert all(x["marketcode"] == "212020001" for x in calls)
+    assert len(result.evidence) == 3
+
+
+@pytest.mark.parametrize("bad", [None, True, -1, "1", 99])
+def test_count_mismatch_or_invalid_fails(monkeypatch, bad):
+    client, _ = stub_client(monkeypatch, ["2022-07-22"])
+    original = client._query
+
+    def broken(endpoint, payload):
+        result = original(endpoint, payload)
+        if payload["functionpara"]["mode"] == "2":
+            result["tables"]["count"] = bad
+        return result
+
+    monkeypatch.setattr(client, "_query", broken)
+    with pytest.raises(IfindError):
+        client.fetch_calendar(date(2022, 7, 22), date(2022, 7, 22))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["2022-07-22", "2022-07-22"],
+        ["2022-07-23", "2022-07-22"],
+        ["2022-07-21"],
+        [None],
+    ],
 )
+def test_bad_date_lists_fail(monkeypatch, values):
+    client, _ = stub_client(monkeypatch, [])
 
-DAY = date(2022, 7, 20)
-END = date(2022, 7, 26)
-SHANGHAI = timezone(timedelta(hours=8))
-
-
-def archive(month=date(2022, 7, 1), days=None):
-    if days is None:
-        days = (
-            date(2022, 7, 19),
-            date(2022, 7, 20),
-            date(2022, 7, 21),
-            date(2022, 7, 22),
-            date(2022, 7, 25),
-            END,
-        )
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for day in days:
-            info = zipfile.ZipInfo(f"{day:%Y%m%d}_1.csv", date_time=(2022, 7, 29, 16, 19, 0))
-            archive.writestr(info, "header\n")
-    body = buffer.getvalue()
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        entries = tuple(
-            sorted(
-                (
-                    CalendarArchiveEntry(
-                        path=info.filename,
-                        sha256=hashlib.sha256(archive.read(info)).hexdigest(),
-                        size=info.file_size,
-                        crc32=f"{info.CRC:08x}",
-                        compressed_size=info.compress_size,
-                        header_offset=info.header_offset,
-                        source_modified_at=datetime(*info.date_time, tzinfo=SHANGHAI),
-                    )
-                    for info in archive.infolist()
-                ),
-                key=lambda entry: entry.path,
-            )
-        )
-    return CalendarArchive(
-        month=month,
-        url=f"http://www.cffex.com.cn/sj/historysj/{month:%Y%m}/zip/{month:%Y%m}.zip",
-        sha256=hashlib.sha256(body).hexdigest(),
-        source_modified_at=max(entry.source_modified_at for entry in entries),
-        trading_days=days,
-        entries=entries,
-        directory_sha256=_directory_digest(entries),
-        zip_bytes=body,
-    )
-
-
-def sample():
-    value = archive()
-
-    def previous_session(day):
-        sessions = [session for session in value.trading_days if session < day]
-        if not sessions:
-            raise ValueError("calendar lacks previous-session evidence")
-        return max(sessions)
-
-    rows = tuple(
-        CalendarRow(
-            day=day,
-            is_trading=day in value.trading_days,
-            timestamp=datetime.combine(previous_session(day), time(18, 0), SHANGHAI),
-            known_at=datetime.combine(previous_session(day), time(18, 0), SHANGHAI),
-        )
-        for day in (DAY + timedelta(days=offset) for offset in range(7))
-    )
-    return CalendarSample(
-        rows=rows,
-        archives=(value,),
-        observed_at=datetime(2026, 12, 13, tzinfo=UTC),
-    )
-
-
-def test_calendar_sample_validation_and_civil_days():
-    value = sample()
-    value.validate_sample()
-    assert len(value.rows) == 7
-    assert [row.is_trading for row in value.rows] == [True, True, True, False, False, True, True]
-
-
-def test_calendar_trading_day_mismatch_fails_closed():
-    value = sample()
-    changed = value.model_copy(
-        update={
-            "archives": (
-                value.archives[0].model_copy(
-                    update={"trading_days": value.archives[0].trading_days[1:]}
-                ),
-            )
+    def query(endpoint, payload):
+        return {
+            "errorcode": 0,
+            "tables": {"time": values}
+            if payload["functionpara"]["mode"] == "1"
+            else {"count": len(values)},
         }
+
+    monkeypatch.setattr(client, "_query", query)
+    with pytest.raises(IfindError):
+        client.fetch_calendar(date(2022, 7, 22), date(2022, 7, 23))
+
+
+def test_empty_weekend_with_previous_session(monkeypatch):
+    client, calls = stub_client(monkeypatch, ["2022-07-22", "2022-07-25"])
+    result = client.fetch_calendar(date(2022, 7, 23), date(2022, 7, 24))
+    assert [r.is_trading for r in result.rows] == [False, False]
+    assert len(calls) == 6
+
+
+def test_no_previous_session_fails_bounded(monkeypatch):
+    client, calls = stub_client(monkeypatch, [])
+    with pytest.raises(IfindError, match="previous-session"):
+        client.fetch_calendar(date(2022, 7, 23), date(2022, 7, 24))
+    assert len(calls) <= 60
+
+
+def test_entries_batch_and_source_isolation(monkeypatch):
+    client, calls = stub_client(monkeypatch, ["2022-07-21", "2022-07-22", "2022-07-25"])
+    cells = {CoverageCell(TRADING_CALENDAR, date(2022, 7, d), None) for d in (22, 25)}
+    rows = list(fetch_calendar(cells, client=client))
+    assert [r["day"].day for r in rows] == [22, 25]
+    assert len(calls) == 4
+    assert register_calendar(client).provider.row_spec.source_identity == calendar_source(
+        "212020001"
     )
-    with pytest.raises(ValueError, match="previous-session evidence"):
-        changed.validate_sample()
+    assert register_calendar(
+        client, marketcode="212020003"
+    ).provider.row_spec.source_identity == calendar_source("212020003")
+    assert calendar_source("212020001") != calendar_source("212020003")
+    assert calendar_source("212020001") not in ("ifind-calendar", "ifind-calendar-rows")
+    with pytest.raises(ValueError):
+        register_calendar(client, marketcode="unsupported")
 
 
-def test_calendar_missing_month_archive_fails_closed():
-    value = sample()
-    extra = tuple(
-        CalendarRow(
-            day=day,
-            is_trading=False,
-            timestamp=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
-            known_at=datetime.combine(day - timedelta(days=1), time(18, 0), SHANGHAI),
-        )
-        for day in (END + timedelta(days=offset) for offset in range(1, 8))
-    )
-    with pytest.raises(ValueError, match="every month"):
-        value.model_copy(update={"rows": value.rows + extra}).validate_sample()
+def test_future_window_rejected_before_query(monkeypatch):
+    from datetime import timedelta
+
+    from joseph_dal_ifind.contract_day import SHANGHAI
+
+    client, calls = stub_client(monkeypatch, [])
+    future = datetime.now(SHANGHAI).date() + timedelta(days=2)
+    with pytest.raises(ValueError, match="historical"):
+        client.fetch_calendar(future, future + timedelta(days=1))
+    assert not calls
 
 
-def test_previous_session_can_cross_month_boundary():
-    july = archive()
-    august = archive(date(2022, 8, 1), (date(2022, 8, 1),))
-    day = date(2022, 8, 1)
-    clock = datetime(2022, 7, 26, 18, 0, tzinfo=SHANGHAI)
-    value = CalendarSample(
-        rows=(CalendarRow(day=day, is_trading=True, timestamp=clock, known_at=clock),),
-        archives=(july, august),
-        observed_at=datetime(2026, 12, 13, tzinfo=UTC),
-    )
-    assert value.rows[0].timestamp == clock
+def test_empty_after_source_coverage_fails_closed(monkeypatch):
+    client, calls = stub_client(monkeypatch, ["2022-07-22"])
+    with pytest.raises(IfindError, match="following-session"):
+        client.fetch_calendar(date(2022, 7, 23), date(2022, 7, 24))
+    assert len(calls) <= 60
 
 
-def test_calendar_missing_intervening_month_fails_closed():
-    july = archive()
-    september = archive(date(2022, 9, 1), (date(2022, 9, 1),))
-    day = date(2022, 9, 1)
-    clock = datetime(2022, 7, 26, 18, 0, tzinfo=SHANGHAI)
-    with pytest.raises(ValueError, match="continuous"):
-        CalendarSample(
-            rows=(CalendarRow(day=day, is_trading=True, timestamp=clock, known_at=clock),),
-            archives=(july, september),
-            observed_at=datetime(2026, 12, 13, tzinfo=UTC),
-        )
+def test_empty_before_source_coverage_fails_closed(monkeypatch):
+    client, _ = stub_client(monkeypatch, ["2022-07-25"])
+    with pytest.raises(IfindError, match="previous-session"):
+        client.fetch_calendar(date(2022, 7, 23), date(2022, 7, 24))
 
 
-def test_calendar_archive_directory_tamper_fails_closed():
-    value = archive()
-    entries = value.entries[:-1]
-    changed = value.model_copy(
-        update={
-            "entries": entries,
-            "trading_days": value.trading_days[:-1],
-            "directory_sha256": _directory_digest(entries),
-        }
-    )
-    with pytest.raises(ValueError, match="retained ZIP"):
-        changed.validate_archive()
-
-
-def test_client_calendar_uses_archive_filenames(monkeypatch):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for name in ("20220719_1.csv", "20220720_1.csv", "20220721_1.csv"):
-            info = zipfile.ZipInfo(name, date_time=(2022, 7, 29, 16, 19, 0))
-            archive.writestr(info, "header\n")
-
-    class Response:
-        status = 200
-
-        def read(self, limit):
-            return buffer.getvalue()[:limit]
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    class Opener:
-        def open(self, *args, **kwargs):
-            return Response()
-
-    monkeypatch.setattr(client, "build_opener", lambda *args: Opener())
-    result = client.IfindClient("unused", trusted_cffex_http=True).fetch_calendar(
-        DAY, date(2022, 7, 22)
-    )
-    assert [row.is_trading for row in result.rows] == [True, True, False]
-    assert result.archives[0].sha256 == hashlib.sha256(buffer.getvalue()).hexdigest()
-
-
-def test_client_calendar_rejects_unclosed_month():
-    with pytest.raises(client.IfindError):
-        client.IfindClient("unused", trusted_cffex_http=True).fetch_calendar(
-            date.today().replace(day=1), date.today()
-        )
+def test_empty_year_inside_requested_range_needs_evidence_on_both_sides(monkeypatch):
+    client, _ = stub_client(monkeypatch, ["2021-12-30", "2021-12-31"])
+    with pytest.raises(IfindError, match="following-session"):
+        client.fetch_calendar(date(2021, 12, 31), date(2022, 12, 31))

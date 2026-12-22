@@ -18,6 +18,16 @@ from pydantic import (
 SOURCE = "ifind"
 AUTH = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
 ContractCode = Annotated[str, Field(pattern=r"^[A-Z]{1,3}[0-9]{4}\.CFE$")]
+PhysicalContractCode = Annotated[
+    str,
+    Field(
+        pattern=(
+            r"^(?:[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])\.CFE|"
+            r"(?:RB|AG)[0-9]{2}(?:0[1-9]|1[0-2])\.SHF|"
+            r"(?:M|CS)[0-9]{2}(?:0[1-9]|1[0-2])\.DCE)$"
+        )
+    ),
+]
 IndexCode = Annotated[str, Field(pattern=r"^[0-9]{6}\.(?:SH|SZ|BJ)$")]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 _INDEX_PRODUCTS = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}

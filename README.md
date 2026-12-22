@@ -9,11 +9,31 @@ legacy adapters.
 
 ## Scope
 
-This package supports CFFEX futures inputs only (vendor `.CFE` contracts normalized to
-the canonical exchange-qualified daily identity such as `CFFEX.IF2612`). DCE, SHFE,
-CZCE, INE and GFEX commodity daily/contract inputs are not supported by this migration;
-DCE/SHFE commodity daily connectivity is a separate component gap and affected commodity
-strategies remain stopped here.
+Production DAL acquisition supports CFFEX futures inputs and a restricted historical
+single-day physical-contract slice for SHFE `rb`/`ag` and DCE `m`/`cs`. Commodity cells
+use canonical identities such as `SHFE.rb2503` and `DCE.m2503`, mapped to uppercase vendor
+codes with the correct suffix. The trade date must be strictly before the Shanghai current
+date, `historical_database` must be false, and each physical cell must select exactly its
+configured contract. Other products, product-batch commodity cells, catalog, execution
+costs and minute commodity paths remain rejected. CFFEX product-batch and physical
+behavior is unchanged, including CFFEX-only requests with unused multi-market settings.
+
+The commodity path uses one `cmd_history_quotation` request with daily interval, `CPS=1`,
+`Fill=Omit` and `open,high,low,close,volume,amount,openInterest,settlement`. It preserves
+native values and the actual acquisition clock; `openInterest` maps to `open_interest` and
+`settlement` to `settle` without claiming equivalence to CFFEX basic-data indicators.
+Amount is reported from the same response without a turnover probe or estimation. Missing
+amount and settlement remain missing, while listing/maturity dates, multiplier and margin
+rate are explicitly unsupported in this slice. Native numeric units are not converted or
+qualified as tonnes, lots or currency. Rows retain the parsed response content SHA-256 and
+acquisition timestamp as evidence.
+
+Production daily, observation and catalog providers validate the entire request before
+credentials, real clients or transport. Unsupported or mixed-invalid requests fail without
+partial acquisition. Acquisition-time visibility does not prove historical publication,
+close time or replay visibility. Production catalog enumeration/admission, lifecycle
+fields, historical-database clocks and other exchanges/products remain unverified and fail
+closed. CZCE, INE and GFEX remain separate gaps.
 
 ## Installation and credentials
 
@@ -40,7 +60,7 @@ matching `joseph_dal.providers` entry points that resolve the same objects. All 
 
 | Provider ID | Capability | Transport | Optional settings |
 | --- | --- | --- | --- |
-| `ifind_calendar` | `trading-calendar` | live, file | `trusted_cffex_http`, `reuse_history_archive` |
+| `ifind_calendar` | `trading-calendar` | live, file | `marketcode` |
 | `ifind_contract_day` | `future-bar` | live, file | `contracts_by_day`, `historical_database` |
 | `ifind_contract_catalog` | `future-contract-catalog` | live, file | `historical_database`, `trusted_cffex_http`, `reuse_history_archive` |
 | `ifind_contract_observation` | `contract-observation` | live, file | `historical_database` |
@@ -74,18 +94,21 @@ row-affecting setting, so different contract plans, session bounds or mappings d
 revisions.
 
 - `contracts_by_day`: object mapping canonical ISO dates to nonempty unique lists of
-  CFFEX vendor contract codes, for example
-  `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars select the contracts whose product
-  matches the requested product cell. Daily rows accept either a product-batch cell
-  (`IF`) or a canonical physical cell (`CFFEX.IF2501`); raw vendor symbols such as
-  `IF2501.CFE` are rejected as cell identities before credentials are resolved. An absent
-  or empty plan is accepted at discovery and fails at fetch with a readable error naming
-  `contracts_by_day`.
+  physical vendor contract codes, for example
+  `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars and execution costs remain CFFEX-only.
+  Daily production rows accept a CFFEX product-batch cell (`IF`) or a supported canonical
+  physical cell (`CFFEX.IF2501`, `SHFE.rb2503`, `SHFE.ag2506`, `DCE.m2503`, `DCE.cs2503`);
+  raw vendor symbols such as `IF2501.CFE` are rejected as cell identities before credentials
+  are resolved. Other-market entries may remain unused in a CFFEX-only daily request.
+  Commodity cells require an exact configured physical contract and reject product batches.
+  An absent or empty plan is accepted at discovery and fails at fetch with a readable error
+  naming `contracts_by_day`.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars. Defaults are `09:30` and `15:00`; both must align to the
   five-minute grid with start before end.
 - `historical_database`: boolean selecting the vendor historical-database request mode and
-  its declared clock convention where that mode is supported.
+  its declared clock convention where that mode is supported. Commodity daily and
+  observation cells require `false` and use actual acquisition clocks.
 - `index_codes`: object mapping a requested snapshot cell symbol to a supported iFinD
   data-pool index code for constituent acquisition. Unmapped cells fail at fetch before
   credentials are resolved.
@@ -95,7 +118,8 @@ revisions.
   digest. Member-position decoding reads only those retained files and never contacts the
   vendor.
 - `trusted_cffex_http` and `reuse_history_archive`: explicit transport trust and optional
-  in-memory monthly archive reuse for CFFEX calendar and catalog reads.
+  in-memory monthly archive reuse for CFFEX contract catalog reads only. The calendar
+  provider accepts only `marketcode`, not these settings.
 
 For example, a DAL source-data file can configure rows for offline or authorized acquisition:
 
@@ -136,6 +160,12 @@ Minute cells require the explicit interval:
   typical price with explicit estimator metadata, otherwise named in `missing`.
   Historical-database mode uses the declared post-EOD convention; live mode uses the
   local acquisition clock.
+- Restricted commodity `future-bar` and `contract-observation` rows use the same canonical
+  physical cell identity and actual acquisition clocks. Daily provenance includes all eight
+  source fields, including `amount` when present; observations require valid close, volume
+  and open interest and retain their source indicators, acquisition timestamp and response
+  SHA-256. Response substitution, duplicates, wrong dates, invalid values and unsupported
+  coordinates fail without partial output, including later failures in a multi-cell request.
 - `future-contract-catalog`: rows carry product (`CFFEX.IF`), canonical physical
   `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
   canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
@@ -151,12 +181,21 @@ Minute cells require the explicit interval:
   with DAL `ExecutionCostInputs`.
 - `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` and OHLCV for the
   product cell at explicit interval 5.
-- `spot-bar-minute`: index rows use exchange-qualified index symbols as both cell and
-  instrument identity, with explicit interval 5 and `asset_type="INDEX"`,
-  `tradable=False`. They are distinct from tradable spot identities.
-- `spot-bar`: daily index observations keep exchange-qualified index identity,
-  `asset_type="INDEX"`, `tradable=False`, `price_basis="ifind-CPS-1"`, an acquisition-time
-  clock and named missing diagnostics for absent corporate-action/adjustment fields.
+- `spot-bar-minute`: index rows accept only the bounded verified exchange-qualified
+  index identities (`000001.SH`, `000016.SH`, `000300.SH`, `000688.SH`, `000852.SH`,
+  `000905.SH`, `399001.SZ`, `399006.SZ`); stocks, ETFs and unverified or malformed
+  symbols fail closed before credential resolution or vendor calls. The set is not a
+  complete index directory. Rows use the index symbol as both cell and instrument
+  identity, with explicit interval 5 and `asset_type="INDEX"`, `tradable=False`; they
+  are distinct from tradable spot identities.
+- `spot-bar`: daily index observations accept only the same bounded verified
+  exchange-qualified index identities and fail closed before credential or vendor
+  access for unverified identities; rows keep exchange-qualified index identity,
+  `asset_type="INDEX"`, `tradable=False`, `price_basis="ifind-CPS-1"`, an
+  acquisition-time clock and named missing diagnostics for absent
+  corporate-action/adjustment fields. Both index providers include an identity policy
+  version in their source identity, so prior cached revisions are not reused
+  automatically and historical revision files are not rewritten.
 - `index-constituents`: snapshot cells use the day and canonical index identity. Raw
   observations retain `membership.complete=False` and `membership.known_at=None`; `weights`
   is named in `missing`, and the row clock is the local acquisition time. No historical
@@ -164,8 +203,9 @@ Minute cells require the explicit interval:
 - `future-member-positions`: snapshot cells use the trading date and canonical physical
   contract identity. Retained series decode long/short sides without fill or derived ranks;
   absent report/availability fields remain named missing diagnostics.
-- `trading-calendar`: day cells without symbols carry the trading flag and the previous
-  session post-EOD convention clock.
+- `trading-calendar`: day cells without symbols carry the trading flag and the actual
+  acquisition clock (`observed_at`/`known_at`); historical calendar dates are not
+  backdated to a historical visibility time.
 
 No synthetic fallback is produced when vendor data, retained evidence or a supported
 setting is absent.
@@ -193,10 +233,23 @@ reverse-decode revisions and makes no business acceptance claim for those strate
 ## Development checks
 
 ```sh
+python3 -I .github/check_public.py
+uv lock --check --offline
 .venv/bin/ruff check src tests
 .venv/bin/ruff format --check src tests
-.venv/bin/pytest -q
+PYTHONPATH=src .venv/bin/pytest -q
 ```
 
-Tests use fake clients, monkeypatched vendor queries and synthetic fixtures; they make no
-live vendor calls and write caches/temporary files under the caller's configured workspace.
+`PYTHONPATH=src` binds verification to this checkout without replacing an existing
+installed package. Tests use fake clients, monkeypatched vendor queries and synthetic
+fixtures; they make no live vendor calls and write caches/temporary files under the
+caller's configured workspace.
+
+The calendar provider queries iFinD trading dates in bounded intervals and checks the
+returned date count. Only historical dates are accepted. Empty intervals require
+bounded, count-validated trading-date evidence on both sides; otherwise they fail closed.
+It defaults to CFFEX (`212020001`) and accepts `212020003`,
+`212020004`, or `212020008` as explicit single-market settings. Availability is the
+actual observation time, so a newly acquired historical calendar is not known at its
+historical dates. Calendar source identities include market and version; old calendar
+revisions do not satisfy the new source. Matching counts do not prove upstream completeness.

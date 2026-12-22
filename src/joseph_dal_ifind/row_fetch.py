@@ -32,10 +32,11 @@ from .contract_day import (
     DAY_FIELDS,
     canonical_physical_symbol,
     contract_product,
+    validate_daily_contract,
     vendor_contract_from_canonical,
 )
+from .index_identity import validate_index_symbol
 
-INDEX_CODE = re.compile(r"^\d{6}\.(?:SH|SZ|BJ)$")
 INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}
 _DAILY_MISSING = ("adj_close", "dividend", "split", "payment")
 _FUTURE_BAR_PRODUCT = re.compile(r"^[A-Z]{1,3}$")
@@ -102,6 +103,29 @@ def probe_turnover(client, day, contracts):
 
 def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=False):
     """Fetch future-bar rows for product-batch or canonical physical daily cells."""
+    cells = frozenset(cells)
+    defer = False
+    for cell in cells:
+        if (
+            cell.capability_id != FUTURE_BAR
+            or cell.day is None
+            or not isinstance(cell.symbol, str)
+            or not cell.symbol
+        ):
+            raise ValueError("expected dated future-bar product or canonical physical cells")
+        contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
+        if _FUTURE_BAR_PRODUCT.fullmatch(cell.symbol):
+            if not contracts or any(not code.endswith(".CFE") for code in contracts):
+                raise ValueError("commodity product-batch cells are unsupported")
+            if any(contract_product(code) != cell.symbol for code in contracts):
+                raise ValueError("contracts must match the requested product")
+        else:
+            vendor = vendor_contract_from_canonical(cell.symbol)
+            defer = defer or not vendor.endswith(".CFE")
+            if contracts != (vendor,):
+                raise ValueError("physical daily cell requires exactly its configured contract")
+            validate_daily_contract(cell.day, vendor, historical_database=historical_database)
+    buffered = []
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if (
             cell.capability_id != FUTURE_BAR
@@ -118,13 +142,19 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             product = cell.symbol
             if not contracts or any(contract_product(code) != product for code in contracts):
                 raise ValueError("contracts must match the requested product")
+            if len({code.rsplit(".", 1)[-1] for code in contracts}) != 1:
+                raise ValueError("ambiguous product cell across exchanges")
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
             binding = "physical"
             product = contract_product(vendor)
             if contracts != (vendor,):
                 raise ValueError("physical daily cell requires exactly its configured contract")
-        turnover = probe_turnover(client, cell.day, contracts)
+        turnover = (
+            probe_turnover(client, cell.day, contracts)
+            if all(code.endswith(".CFE") for code in contracts)
+            else {}
+        )
         samples = client.fetch_contract_days(
             cell.day, contracts, historical_database=historical_database
         )
@@ -178,8 +208,17 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                     else None
                 ),
                 availability_convention=sample.availability_convention,
+                response_sha256=getattr(sample, "response_sha256", None),
             )
-            amount = turnover[source.symbol]
+            if source.symbol.endswith(".CFE"):
+                amount = turnover[source.symbol]
+            else:
+                amount = sample.amount
+                if amount is not None:
+                    amount_clock = _row_clock(sample.amount_available_at, None)
+                    known_at = max(known_at, amount_clock)
+                    row["known_at"] = row["timestamp"] = known_at
+                    row["provenance"]["amount"] = sample.amount_source.model_dump(mode="json")
             basis = "vendor_reported" if amount is not None else None
             metadata = dict.fromkeys(
                 (
@@ -189,8 +228,10 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                     "amount_exact",
                 )
             )
-            if amount is None and all(
-                row.get(name) is not None for name in AMOUNT_ESTIMATOR_INPUTS
+            if (
+                source.symbol.endswith(".CFE")
+                and amount is None
+                and all(row.get(name) is not None for name in AMOUNT_ESTIMATOR_INPUTS)
             ):
                 amount = (
                     row["volume"]
@@ -215,18 +256,26 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 row["subject"] = product
             if missing:
                 row["missing"] = missing
-            yield row
+            if defer:
+                buffered.append(row)
+            else:
+                yield row
+    if defer:
+        yield from buffered
 
 
-def fetch_calendar(cells, *, client):
-    """Return only requested calendar days from a validated archive-backed sample."""
-    for cell in sorted(cells, key=lambda c: c.day):
+def fetch_calendar(cells, *, client, marketcode="212020001"):
+    """Fetch a bounded calendar range once and emit only requested days."""
+    cells = frozenset(cells)
+    for cell in cells:
         if cell.capability_id != TRADING_CALENDAR or cell.day is None or cell.symbol is not None:
             raise ValueError("expected dated calendar cells without symbols")
-        sample = client.fetch_calendar(cell.day, cell.day)
-        for source in sample.rows:
-            if source.day != cell.day:
-                raise ValueError("calendar response contains an unrequested day")
+    if not cells:
+        return
+    days = {cell.day for cell in cells}
+    sample = client.fetch_calendar(min(days), max(days), marketcode=marketcode)
+    for source in sample.rows:
+        if source.day in days:
             yield {
                 "day": source.day,
                 "symbol": None,
@@ -236,11 +285,14 @@ def fetch_calendar(cells, *, client):
                 "is_trading": source.is_trading,
                 "observed_at": sample.observed_at,
                 "availability_convention": sample.availability_convention,
+                "calendar_marketcode": sample.marketcode,
+                "calendar_evidence": [item.model_dump(mode="json") for item in sample.evidence],
             }
 
 
 def fetch_bars(cells, *, client, instruments, intervals, historical_database=False):
     """Fetch explicit instrument and five-minute interval mappings for minute cells."""
+    demands = []
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
         if (
             cell.capability_id not in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE)
@@ -249,19 +301,29 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             or cell.interval != 5
         ):
             raise ValueError("expected dated five-minute product cells with explicit interval 5")
+        if cell not in instruments:
+            raise ValueError("missing instrument mapping for requested cell")
+        if cell not in intervals:
+            raise ValueError("missing interval mapping for requested cell")
         instrument = instruments[cell]
         start, end = intervals[cell]
         if cell.capability_id == FUTURE_BAR_MINUTE:
             if contract_product(instrument) != cell.symbol:
                 raise ValueError("contract does not match product")
+        else:
+            if not isinstance(instrument, str) or instrument != cell.symbol:
+                raise ValueError("index instrument mapping differs from requested cell")
+            validate_index_symbol(instrument)
+        demands.append((cell, instrument, start, end))
+
+    for cell, instrument, start, end in demands:
+        if cell.capability_id == FUTURE_BAR_MINUTE:
             sample = client.fetch_bars(
                 cell.day, instrument, start, end, historical_database=historical_database
             )
             symbol = f"CFFEX.{instrument.removesuffix('.CFE')}"
             subject = cell.symbol
         else:
-            if INDEX_CODE.fullmatch(instrument) is None or cell.symbol != instrument:
-                raise ValueError("index bars require an exchange-qualified index symbol")
             product = INDEX_PRODUCTS.get(instrument)
             sample = client.fetch_index_bars(
                 cell.day,
@@ -322,8 +384,22 @@ def _catalog_row(source):
     return row
 
 
+def _validate_catalog_cells(cells):
+    cells = frozenset(cells)
+    for cell in cells:
+        if (
+            cell.capability_id != FUTURE_CONTRACT_CATALOG
+            or cell.day is None
+            or not isinstance(cell.symbol, str)
+            or re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) is None
+        ):
+            raise ValueError("expected dated CFFEX catalog product cells")
+    return cells
+
+
 def fetch_catalog(cells, *, client, historical_database=False):
     """Yield future-contract-catalog rows without claiming completeness in row storage."""
+    cells = _validate_catalog_cells(cells)
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None or not cell.symbol:
             raise ValueError("expected dated catalog product cells")
@@ -338,7 +414,7 @@ def fetch_catalog(cells, *, client, historical_database=False):
 
 def fetch_catalog_result(cells, *, client, historical_database=False):
     """Return rows and explicitly covered empty catalog cells."""
-    cells = frozenset(cells)
+    cells = _validate_catalog_cells(cells)
     rows = []
     covered = set()
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
@@ -427,6 +503,15 @@ def fetch_index_constituents(cells, *, client, index_codes):
 
 def fetch_observations(cells, *, client, historical_database=False):
     """Fetch contract observations while preserving the source field clocks."""
+    cells = frozenset(cells)
+    defer = False
+    for cell in cells:
+        if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
+            raise ValueError("expected dated contract-observation cells with canonical symbols")
+        vendor = vendor_contract_from_canonical(cell.symbol)
+        defer = defer or not vendor.endswith(".CFE")
+        validate_daily_contract(cell.day, vendor, historical_database=historical_database)
+    buffered = []
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
             raise ValueError(
@@ -457,25 +542,40 @@ def fetch_observations(cells, *, client, historical_database=False):
             observed = _row_clock(sample.observed_at, datetime.now(UTC))
             clocks = {name: _row_clock(source.availability.get(name), observed) for name in names}
         clock = max(clocks.values())
-        yield {
+        row = {
             "day": cell.day,
             "symbol": cell.symbol,
             "timestamp": clock,
             "known_at": clock,
             **{name: getattr(source, name) for name in names},
             "field_known_at": clocks,
+            "provenance": {name: source.provenance[name].model_dump(mode="json") for name in names},
+            "observed_at": (
+                sample.observed_at.astimezone(UTC).isoformat()
+                if sample.observed_at is not None
+                else None
+            ),
+            "response_sha256": getattr(sample, "response_sha256", None),
+            "availability_convention": sample.availability_convention,
         }
+        if defer:
+            buffered.append(row)
+        else:
+            yield row
+    if defer:
+        yield from buffered
 
 
 def fetch_index_daily(cells, *, client):
     """Fetch bounded daily index quotations using their local acquisition time."""
     from .daily_quotes import fetch_daily
 
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
+    ordered = tuple(sorted(cells, key=lambda c: (c.day, c.symbol or "")))
+    for cell in ordered:
         if cell.capability_id != SPOT_BAR or cell.day is None or not cell.symbol:
             raise ValueError("expected dated spot-bar index cells")
-        if INDEX_CODE.fullmatch(cell.symbol) is None:
-            raise ValueError("index daily observations require an exchange-qualified symbol")
+        validate_index_symbol(cell.symbol)
+    for cell in ordered:
         rows = fetch_daily(client, (cell.symbol,), cell.day, cell.day)
         observed_at = datetime.now(UTC)
         for row in rows:
@@ -615,14 +715,16 @@ def register_fetch(capability, fetch, *, source_identity=None, supported_interva
     return register_row_provider(spec, registry=registry)
 
 
-def register_calendar(client):
+def register_calendar(client, *, marketcode="212020001"):
     """Create a DAL row registration for an explicitly supplied calendar client."""
     from functools import partial
 
+    from .calendar import calendar_source
+
     return register_fetch(
         TRADING_CALENDAR,
-        partial(fetch_calendar, client=client),
-        source_identity="ifind-calendar-rows",
+        partial(fetch_calendar, client=client, marketcode=marketcode),
+        source_identity=calendar_source(marketcode),
     )
 
 
