@@ -63,6 +63,42 @@ CASES = {
             "IM2701.CFE": ("2026-04-20", "20270115"),
         },
     },
+    "CFFEX.T": {
+        "block": "091004011",
+        "contracts": ("T2612.CFE", "T2703.CFE"),
+        "canonical": ("CFFEX.T2612", "CFFEX.T2703"),
+        "lifecycle": {
+            "T2612.CFE": ("2026-01-15", "20261218"),
+            "T2703.CFE": ("2026-04-20", "20270319"),
+        },
+    },
+    "CFFEX.TF": {
+        "block": "091004012",
+        "contracts": ("TF2612.CFE", "TF2703.CFE"),
+        "canonical": ("CFFEX.TF2612", "CFFEX.TF2703"),
+        "lifecycle": {
+            "TF2612.CFE": ("2026-01-15", "20261218"),
+            "TF2703.CFE": ("2026-04-20", "20270319"),
+        },
+    },
+    "CFFEX.TS": {
+        "block": "091004013",
+        "contracts": ("TS2612.CFE", "TS2703.CFE"),
+        "canonical": ("CFFEX.TS2612", "CFFEX.TS2703"),
+        "lifecycle": {
+            "TS2612.CFE": ("2026-01-15", "20261218"),
+            "TS2703.CFE": ("2026-04-20", "20270319"),
+        },
+    },
+    "CFFEX.TL": {
+        "block": "091004014",
+        "contracts": ("TL2612.CFE", "TL2703.CFE"),
+        "canonical": ("CFFEX.TL2612", "CFFEX.TL2703"),
+        "lifecycle": {
+            "TL2612.CFE": ("2026-01-15", "20261218"),
+            "TL2703.CFE": ("2026-04-20", "20270319"),
+        },
+    },
     "SHFE.rb": {
         "block": "091002006",
         "contracts": ("RB2612.SHF", "RB2701.SHF"),
@@ -174,12 +210,16 @@ def test_sector_mapping_and_contract_code_validation():
         "CFFEX.IH",
         "CFFEX.IC",
         "CFFEX.IM",
+        "CFFEX.T",
+        "CFFEX.TF",
+        "CFFEX.TS",
+        "CFFEX.TL",
         "SHFE.rb",
         "SHFE.ag",
         "DCE.m",
         "DCE.cs",
     }
-    assert "CFFEX.T" not in SECTOR_BLOCKS and "SHFE.cu" not in SECTOR_BLOCKS
+    assert "CFFEX.XX" not in SECTOR_BLOCKS and "SHFE.cu" not in SECTOR_BLOCKS
     assert SECTOR_MIXED_TOKENS == {"00", "01", "02", "03", "8888", "ZL", "ZL1", "ZL2"}
     assert SECTOR_OUTPUTPARA == "p03291_f001,p03291_f002,p03291_f003,p03291_f004"
     for product, case in CASES.items():
@@ -285,7 +325,7 @@ def test_sector_observed_clock_captured_after_basic_response(monkeypatch):
 
     monkeypatch.setattr(client_module, "datetime", AdvancingDatetime)
     monkeypatch.setattr(IfindClient, "_query", query)
-    rows = IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.rb")
+    rows = IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.rb").rows
     assert [row.known_at for row in rows] == [later, later]
     assert all(set(row.field_known_at.values()) == {later} for row in rows)
 
@@ -303,7 +343,7 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
         with pytest.raises(ValueError, match="historical date"):
             IfindClient("fake").fetch_sector_catalog(day, "CFFEX.IC")
     with pytest.raises(ValueError, match="unsupported iFinD sector"):
-        IfindClient("fake").fetch_sector_catalog(DAY, "CFFEX.T")
+        IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.cu")
     assert calls == []
 
     with pytest.raises(ProviderDiscoveryError, match="invalid settings"):
@@ -350,8 +390,8 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
 @pytest.mark.parametrize(
     "cells",
     [
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.T"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.TS"),),
+        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.XX"),),
+        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.bb"),),
         (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.cu"),),
         (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.i"),),
         (
@@ -455,8 +495,6 @@ def test_sector_p03291_rejects_invalid_response(monkeypatch, problem):
     [
         "missing_contract",
         "wrong_basic_code",
-        "listing_after_day",
-        "maturity_before_day",
         "bad_maturity",
     ],
 )
@@ -474,10 +512,6 @@ def test_sector_basic_lifecycle_failures_fail_closed(monkeypatch, problem):
                 response["tables"].pop()
             elif problem == "wrong_basic_code":
                 response["tables"][0]["thscode"] = "IF9999.CFE"
-            elif problem == "listing_after_day":
-                response["tables"][0]["table"]["ths_contract_listed_date_future"] = ["2026-12-05"]
-            elif problem == "maturity_before_day":
-                response["tables"][0]["table"]["ths_last_td_date_future"] = ["20261203"]
             elif problem == "bad_maturity":
                 response["tables"][0]["table"]["ths_last_td_date_future"] = ["2026-12-18"]
             return response
@@ -493,7 +527,7 @@ def test_sector_basic_query_uses_requested_target_day(monkeypatch):
     vendor = SectorVendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
     target = date(2026, 12, 11)
-    rows = IfindClient("fake").fetch_sector_catalog(target, "DCE.m")
+    rows = IfindClient("fake").fetch_sector_catalog(target, "DCE.m").rows
     assert vendor.calls[0][1]["functionpara"]["date"] == "20261211"
     assert vendor.calls[1][1]["indipara"] == [
         {"indicator": "ths_contract_listed_date_future", "indiparams": []},
@@ -502,29 +536,29 @@ def test_sector_basic_query_uses_requested_target_day(monkeypatch):
     assert [row.symbol for row in rows] == ["M2612.DCE", "M2701.DCE"]
 
 
-@pytest.mark.parametrize(
-    "day, accepted",
-    [(date(2022, 7, 21), False), (date(2022, 7, 22), True), (date(2022, 7, 25), True)],
-)
-def test_sector_im_listing_boundary_rejects_rows_listed_after_day(monkeypatch, day, accepted):
-    """p03291 answers the pre-listing day with the same IM rows; lifecycle gates them."""
-    contracts = ("IM2208.CFE", "IM2209.CFE", "IM2212.CFE", "IM2303.CFE")
-    lifecycle = {
-        "IM2208.CFE": ("2022-07-22", "20220819"),
-        "IM2209.CFE": ("2022-07-22", "20220916"),
-        "IM2212.CFE": ("2022-07-22", "20221216"),
-        "IM2303.CFE": ("2022-07-22", "20230317"),
-    }
+IM_LISTING_DAY = date(2022, 7, 22)
+IM_LIFECYCLE = {
+    "IM2208.CFE": ("2022-07-22", "20220819"),
+    "IM2209.CFE": ("2022-07-22", "20220916"),
+    "IM2212.CFE": ("2022-07-22", "20221216"),
+    "IM2303.CFE": ("2022-07-22", "20230317"),
+}
+
+
+def _fixed_lifecycle_vendor(monkeypatch, product, lifecycle):
+    """p03291 answers every requested date with the same codes; lifecycle dates are fixed."""
+    blockname = CASES[product]["block"]
     calls = []
 
     def query(self, endpoint, payload):
         calls.append(endpoint)
         if endpoint == "data_pool":
-            assert payload["functionpara"]["blockname"] == "091004007"
+            assert payload["functionpara"]["blockname"] == blockname
+            requested = datetime.strptime(payload["functionpara"]["date"], "%Y%m%d").date()
             return p03291_response(
-                "091004007",
-                [*contracts, *mixed_codes("CFFEX.IM")],
-                day_text=day.strftime("%Y/%m/%d"),
+                blockname,
+                [*lifecycle, *mixed_codes(product)],
+                day_text=requested.strftime("%Y/%m/%d"),
             )
         if endpoint == "basic_data_service":
             return {
@@ -542,16 +576,70 @@ def test_sector_im_listing_boundary_rejects_rows_listed_after_day(monkeypatch, d
         raise AssertionError(endpoint)
 
     monkeypatch.setattr(IfindClient, "_query", query)
-    client = IfindClient("fake")
-    if not accepted:
-        with pytest.raises(IfindError, match="invalid or incomplete catalog fields"):
-            client.fetch_sector_catalog(day, "CFFEX.IM")
-    else:
-        rows = client.fetch_sector_catalog(day, "CFFEX.IM")
-        assert [row.symbol for row in rows] == list(contracts)
-        assert {row.listing_date for row in rows} == {date(2022, 7, 22)}
-        assert all(row.day == day for row in rows)
+    return calls
+
+
+def test_sector_expiry_day_drops_pre_listed_and_expired_rows(monkeypatch):
+    """The 2022-07-15 IF answer: IF2207 expires that day and IF2303 only lists on 2022-07-18."""
+    lifecycle = {
+        "IF2206.CFE": ("2021-08-23", "20220617"),
+        "IF2207.CFE": ("2021-08-20", "20220715"),
+        "IF2208.CFE": ("2022-06-20", "20220819"),
+        "IF2209.CFE": ("2022-04-18", "20220916"),
+        "IF2212.CFE": ("2022-01-24", "20221216"),
+        "IF2303.CFE": ("2022-07-18", "20230317"),
+    }
+    calls = _fixed_lifecycle_vendor(monkeypatch, "CFFEX.IF", lifecycle)
+    sample = IfindClient("fake").fetch_sector_catalog(date(2022, 7, 15), "CFFEX.IF")
+    assert [row.symbol for row in sample.rows] == [
+        "IF2207.CFE",
+        "IF2208.CFE",
+        "IF2209.CFE",
+        "IF2212.CFE",
+    ]
+    assert sample.excluded == (("IF2206.CFE", "expired"), ("IF2303.CFE", "pre_listing"))
+    assert [row.maturity_date for row in sample.rows if row.symbol == "IF2207.CFE"] == [
+        date(2022, 7, 15)
+    ]
     assert calls == ["data_pool", "basic_data_service"]
+
+
+@pytest.mark.parametrize(
+    "day, listed",
+    [(date(2022, 7, 21), False), (IM_LISTING_DAY, True), (date(2022, 7, 25), True)],
+)
+def test_sector_pre_listing_rows_become_an_explicit_empty_sample(monkeypatch, day, listed):
+    """p03291 answers the day before IM's listing with the same IM rows."""
+    calls = _fixed_lifecycle_vendor(monkeypatch, "CFFEX.IM", IM_LIFECYCLE)
+    sample = IfindClient("fake").fetch_sector_catalog(day, "CFFEX.IM")
+    assert calls == ["data_pool", "basic_data_service"]
+    if not listed:
+        assert sample.rows == ()
+        assert sample.excluded == tuple((code, "pre_listing") for code in IM_LIFECYCLE)
+        return
+    assert [row.symbol for row in sample.rows] == list(IM_LIFECYCLE)
+    assert {row.listing_date for row in sample.rows} == {IM_LISTING_DAY}
+    assert all(row.day == day for row in sample.rows)
+    assert sample.excluded == ()
+
+
+def test_sector_unlisted_cell_is_covered_empty_through_provider(monkeypatch, tmp_path):
+    _fixed_lifecycle_vendor(monkeypatch, "CFFEX.IM", IM_LIFECYCLE)
+    registration = discover(
+        "ifind_contract_catalog",
+        {"ifind_contract_catalog": {"source": "ifind_sector"}},
+    )
+    unlisted = CoverageCell(FUTURE_CONTRACT_CATALOG, date(2022, 7, 21), "CFFEX.IM")
+    listed = CoverageCell(FUTURE_CONTRACT_CATALOG, IM_LISTING_DAY, "CFFEX.IM")
+    result = registration.provider.row_spec.fetch(frozenset({unlisted, listed}))
+    assert result.covered_empty == frozenset({unlisted})
+    assert [row["symbol"] for row in result.rows] == [f"CFFEX.{code[:-4]}" for code in IM_LIFECYCLE]
+    assert result.rows[0]["listing_date"] == IM_LISTING_DAY
+    preflight, events = ingest_and_stream(
+        registration, FUTURE_CONTRACT_CATALOG, {unlisted}, tmp_path, expected_events=0
+    )
+    assert preflight.manifest["status"] == "success"
+    assert events == []
 
 
 def test_sector_source_identity_exchange_compatibility_and_cache_isolation(monkeypatch, tmp_path):

@@ -413,10 +413,12 @@ def validate_catalog_cells(cells, *, source="exchange"):
 
 
 def _catalog_samples(cells, *, client, historical_database, source):
+    """Yield (cell, row) per row; (cell, None) marks a sector cell emptied by lifecycle."""
     cells = validate_catalog_cells(cells, source=source)
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if source == "ifind_sector":
-            rows = client.fetch_sector_catalog(cell.day, cell.symbol)
+            sample = client.fetch_sector_catalog(cell.day, cell.symbol)
+            rows = sample.rows
         else:
             rows = client.fetch_catalog(
                 cell.day, cell.symbol, historical_database=historical_database
@@ -425,6 +427,10 @@ def _catalog_samples(cells, *, client, historical_database, source):
             if (row.day, row.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
             yield cell, row
+        if source == "ifind_sector" and not rows:
+            if not sample.excluded:
+                raise ValueError("empty sector sample without lifecycle evidence")
+            yield cell, None
 
 
 def fetch_catalog(cells, *, client, historical_database=False, source="exchange"):
@@ -432,7 +438,8 @@ def fetch_catalog(cells, *, client, historical_database=False, source="exchange"
     for _, row in _catalog_samples(
         cells, client=client, historical_database=historical_database, source=source
     ):
-        yield _catalog_row(row)
+        if row is not None:
+            yield _catalog_row(row)
 
 
 def fetch_catalog_result(cells, *, client, historical_database=False, source="exchange"):
@@ -440,13 +447,17 @@ def fetch_catalog_result(cells, *, client, historical_database=False, source="ex
     cells = validate_catalog_cells(cells, source=source)
     rows = []
     covered = set()
+    empty = set()
     for cell, row in _catalog_samples(
         cells, client=client, historical_database=historical_database, source=source
     ):
+        if row is None:
+            empty.add(cell)
+            continue
         covered.add(cell)
         rows.append(_catalog_row(row))
     if source == "ifind_sector":
-        return RowFetchResult(rows)
+        return RowFetchResult(rows, frozenset(empty))
     return RowFetchResult(rows, frozenset(cells - covered))
 
 
