@@ -107,7 +107,8 @@ revisions.
   naming `contracts_by_day`.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars. Defaults are `09:30` and `15:00`; both must align to the
-  five-minute grid with start before end.
+  five-minute grid with start before end. Contract-bar responses with missing OHLC or volume
+  columns or null values fail with the missing field names.
 - `historical_database`: boolean selecting the vendor historical-database request mode and
   its declared clock convention where that mode is supported. Commodity daily and
   observation cells require `false` and use actual acquisition clocks; sector catalog mode

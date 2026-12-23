@@ -835,7 +835,17 @@ class IfindClient:
             if series["thscode"] != contract:
                 raise ValueError("unexpected contract")
             times = series["time"]
-            fields = [series["table"][field] for field in FIELDS]
+            table = series["table"]
+            if isinstance(table, dict):
+                missing = [
+                    field
+                    for field in FIELDS
+                    if table.get(field) is None
+                    or (isinstance(table[field], list) and any(v is None for v in table[field]))
+                ]
+                if missing:
+                    raise IfindError(f"iFinD returned missing bar fields: {', '.join(missing)}")
+            fields = [table[field] for field in FIELDS]
             if not isinstance(times, list) or any(
                 not isinstance(column, list) for column in fields
             ):
