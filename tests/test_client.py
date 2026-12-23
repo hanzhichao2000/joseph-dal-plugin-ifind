@@ -83,12 +83,14 @@ def test_index_bar_accepts_exchange_qualified_index_without_futures_product(monk
 
 
 @pytest.mark.parametrize("field", ["open", "high", "low", "close", "volume"])
-@pytest.mark.parametrize("missing_kind", ["column", "value"])
+@pytest.mark.parametrize("missing_kind", ["column", "null_column", "value"])
 def test_missing_bar_field_is_named(monkeypatch, field, missing_kind):
     response = fake_response()
     table = response["tables"][0]["table"]
     if missing_kind == "column":
         del table[field]
+    elif missing_kind == "null_column":
+        table[field] = None
     else:
         table[field][0] = None
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)

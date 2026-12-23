@@ -840,7 +840,7 @@ class IfindClient:
                 missing = [
                     field
                     for field in FIELDS
-                    if field not in table
+                    if table.get(field) is None
                     or (isinstance(table[field], list) and any(v is None for v in table[field]))
                 ]
                 if missing:
