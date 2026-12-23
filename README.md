@@ -117,16 +117,20 @@ revisions.
   `iv_type=allcontract`, request date `YYYYMMDD`, and fields `p03291_f001` (date
   `YYYY/MM/DD`) through `p03291_f004` without colon aliases; `p03291_f002` must be an
   uppercase product plus year-month with a `.SHF`, `.DCE` or `.CFE` suffix. Supported
-  products are `CFFEX.IC` (`091004004`), `SHFE.rb` (`091002006`), `SHFE.ag`
-  (`091002010`), `DCE.m` (`091001006`) and `DCE.cs` (`091001016`) only. IF/IM and other
+  products are `CFFEX.IF` (`091004001`), `CFFEX.IH` (`091004003`), `CFFEX.IC`
+  (`091004004`), `CFFEX.IM` (`091004007`), `SHFE.rb` (`091002006`), `SHFE.ag`
+  (`091002010`), `DCE.m` (`091001006`) and `DCE.cs` (`091001016`) only. Other CFFEX and
   commodity sector mappings are not guessed. There is no implicit fallback. Recognized
   same-product/same-suffix mixed items with tokens `00`, `01`, `02`, `03`, `8888`, `ZL`,
   `ZL1` or `ZL2` are omitted; foreign products, unknown codes, empty lists or mismatched
-  dates fail closed. Sector rows are partial sector constituents, not a complete exchange
-  historical catalog; they use no exchange enumeration credentials and make no
-  covered-empty claim. Sector source identity includes the source selector and block
-  mapping and is cache-isolated from exchange mode. Sector mode accepts only historical
-  trade dates; `historical_database=true` is rejected to prevent backdating clocks.
+  dates fail closed. The vendor also answers a date before a product's listing (for
+  example IM before 2022-07-22) with that product's rows; lifecycle validation then
+  rejects the cell because the listing date is after the trade date. Sector rows are
+  partial sector constituents, not a complete exchange historical catalog; they use no
+  exchange enumeration credentials and make no covered-empty claim. Sector source
+  identity includes the source selector and block mapping and is cache-isolated from
+  exchange mode. Sector mode accepts only historical trade dates; `historical_database=true`
+  is rejected to prevent backdating clocks.
 - `index_codes`: object mapping a requested snapshot cell symbol to a supported iFinD
   data-pool index code for constituent acquisition. Unmapped cells fail at fetch before
   credentials are resolved.

@@ -40,7 +40,10 @@ CatalogContractCode = Annotated[
     ),
 ]
 SECTOR_BLOCKS = {
+    "CFFEX.IF": "091004001",
+    "CFFEX.IH": "091004003",
     "CFFEX.IC": "091004004",
+    "CFFEX.IM": "091004007",
     "SHFE.rb": "091002006",
     "SHFE.ag": "091002010",
     "DCE.m": "091001006",
