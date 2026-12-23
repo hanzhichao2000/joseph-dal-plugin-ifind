@@ -82,6 +82,20 @@ def test_index_bar_accepts_exchange_qualified_index_without_futures_product(monk
     assert result.index == "399001.SZ" and result.product is None
 
 
+@pytest.mark.parametrize("field", ["open", "high", "low", "close", "volume"])
+@pytest.mark.parametrize("missing_kind", ["column", "value"])
+def test_missing_bar_field_is_named(monkeypatch, field, missing_kind):
+    response = fake_response()
+    table = response["tables"][0]["table"]
+    if missing_kind == "column":
+        del table[field]
+    else:
+        table[field][0] = None
+    monkeypatch.setattr(client.IfindClient, "_query", lambda *args: response)
+    with pytest.raises(client.IfindError, match=f"missing.*{field}"):
+        client.IfindClient(SECRET).fetch_bars(DAY, CODE, START, END)
+
+
 @pytest.mark.parametrize("problem", ["identity", "clock", "length", "price", "duplicate", "empty"])
 def test_invalid_vendor_bars(monkeypatch, problem):
     result = fake_response()

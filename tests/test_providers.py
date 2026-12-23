@@ -376,6 +376,12 @@ def test_minute_contract_bars_decode_with_explicit_interval(monkeypatch, tmp_pat
     assert registration.provider.coverage(revision).cells == {cell}
     assert all(row["interval"] == 5 and row["subject"] == "IF" for row in events)
     assert {row["instrument"] for row in events} == {"CFFEX.IF2612"}
+    for row in events:
+        assert all(row[field] is not None for field in ("open", "high", "low", "close", "volume"))
+        assert row["known_at"] == row["bar_timestamp"]
+        assert (
+            row["availability_convention"] == "historical-viewpoint-bar-end-not-real-time-arrival"
+        )
     assert any(call[0] == "high_frequency" for call in vendor.calls)
 
 
