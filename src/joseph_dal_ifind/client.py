@@ -114,6 +114,21 @@ class _HistoryArchive(NamedTuple):
     observed_at: datetime
 
 
+class SectorCatalogSample(NamedTuple):
+    """Sector rows live on the trade date plus the lifecycle-excluded codes with reasons."""
+
+    rows: tuple[CatalogRow, ...]
+    excluded: tuple[tuple[str, str], ...]
+
+
+def _catalog_lifecycle_dates(table: dict) -> tuple[date, date]:
+    listing = _single_value(table, "ths_contract_listed_date_future")
+    maturity = _single_value(table, "ths_last_td_date_future")
+    if not isinstance(listing, str) or not isinstance(maturity, str):
+        raise TypeError("missing catalog dates")
+    return date.fromisoformat(listing), datetime.strptime(maturity, "%Y%m%d").date()
+
+
 class IfindClient:
     def __init__(
         self,
@@ -726,28 +741,46 @@ class IfindClient:
         tables = _basic_tables(response, codes) if codes else {}
         rows = []
         for code in codes:
-            table = tables[code]
-            listing = _single_value(table, "ths_contract_listed_date_future")
-            maturity = _single_value(table, "ths_last_td_date_future")
-            if not isinstance(listing, str) or not isinstance(maturity, str):
-                raise TypeError("missing catalog dates")
-            rows.append(
-                CatalogRow(
-                    day=trade_date,
-                    symbol=code,
-                    product=product,
-                    listing_date=date.fromisoformat(listing),
-                    maturity_date=datetime.strptime(maturity, "%Y%m%d").date(),
-                    known_at=declared,
-                    field_known_at=dict.fromkeys(
-                        ("symbol", "product", "listing_date", "maturity_date"),
-                        declared,
-                    ),
-                )
-            )
+            listing, maturity = _catalog_lifecycle_dates(tables[code])
+            rows.append(self._catalog_row(code, listing, maturity, trade_date, product, declared))
         return tuple(rows)
 
-    def fetch_sector_catalog(self, trade_date: date, product: str) -> tuple[CatalogRow, ...]:
+    def _catalog_row(self, code, listing, maturity, trade_date, product, declared):
+        return CatalogRow(
+            day=trade_date,
+            symbol=code,
+            product=product,
+            listing_date=listing,
+            maturity_date=maturity,
+            known_at=declared,
+            field_known_at=dict.fromkeys(
+                ("symbol", "product", "listing_date", "maturity_date"),
+                declared,
+            ),
+        )
+
+    def _sector_catalog_rows(self, response, codes, trade_date, product, declared):
+        """Keep contracts whose lifecycle contains the trade date; record the rest.
+
+        The vendor answers a date before a listing (a product's launch or the next
+        contract on an expiry day) with rows that are not listed yet.
+        """
+        tables = _basic_tables(response, codes)
+        rows = []
+        excluded = []
+        for code in codes:
+            listing, maturity = _catalog_lifecycle_dates(tables[code])
+            if listing > trade_date:
+                excluded.append((code, "pre_listing"))
+            elif maturity < trade_date:
+                excluded.append((code, "expired"))
+            else:
+                rows.append(
+                    self._catalog_row(code, listing, maturity, trade_date, product, declared)
+                )
+        return SectorCatalogSample(tuple(rows), tuple(excluded))
+
+    def fetch_sector_catalog(self, trade_date: date, product: str) -> SectorCatalogSample:
         if type(trade_date) is not date:
             raise TypeError("sector catalog trade date must be a date")
         if product not in SECTOR_BLOCKS:
@@ -771,7 +804,7 @@ class IfindClient:
             contracts = _parse_sector_table(response, trade_date, product)
             basic_response = self._query_catalog_lifecycle(contracts, trade_date.isoformat())
             observed_at = datetime.now(UTC)
-            return self._parse_catalog_rows(
+            return self._sector_catalog_rows(
                 basic_response, contracts, trade_date, product, observed_at
             )
         except (KeyError, TypeError, ValueError, OverflowError):

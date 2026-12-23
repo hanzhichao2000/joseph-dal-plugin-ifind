@@ -118,19 +118,25 @@ revisions.
   `YYYY/MM/DD`) through `p03291_f004` without colon aliases; `p03291_f002` must be an
   uppercase product plus year-month with a `.SHF`, `.DCE` or `.CFE` suffix. Supported
   products are `CFFEX.IF` (`091004001`), `CFFEX.IH` (`091004003`), `CFFEX.IC`
-  (`091004004`), `CFFEX.IM` (`091004007`), `SHFE.rb` (`091002006`), `SHFE.ag`
-  (`091002010`), `DCE.m` (`091001006`) and `DCE.cs` (`091001016`) only. Other CFFEX and
-  commodity sector mappings are not guessed. There is no implicit fallback. Recognized
-  same-product/same-suffix mixed items with tokens `00`, `01`, `02`, `03`, `8888`, `ZL`,
-  `ZL1` or `ZL2` are omitted; foreign products, unknown codes, empty lists or mismatched
-  dates fail closed. The vendor also answers a date before a product's listing (for
-  example IM before 2022-07-22) with that product's rows; lifecycle validation then
-  rejects the cell because the listing date is after the trade date. Sector rows are
-  partial sector constituents, not a complete exchange historical catalog; they use no
-  exchange enumeration credentials and make no covered-empty claim. Sector source
-  identity includes the source selector and block mapping and is cache-isolated from
-  exchange mode. Sector mode accepts only historical trade dates; `historical_database=true`
-  is rejected to prevent backdating clocks.
+  (`091004004`), `CFFEX.IM` (`091004007`), `CFFEX.T` (`091004011`), `CFFEX.TF`
+  (`091004012`), `CFFEX.TS` (`091004013`), `CFFEX.TL` (`091004014`), `SHFE.rb`
+  (`091002006`), `SHFE.ag` (`091002010`), `DCE.m` (`091001006`) and `DCE.cs`
+  (`091001016`) only. Other commodity sector mappings are not guessed. There is no
+  implicit fallback. Recognized same-product/same-suffix mixed items with tokens `00`,
+  `01`, `02`, `03`, `8888`, `ZL`, `ZL1` or `ZL2` are omitted; foreign products, unknown
+  codes, empty lists or mismatched dates fail closed. The lifecycle read then keeps only
+  contracts with `listing_date <= day <= maturity_date`; the vendor also answers a date
+  before a listing (a product's launch, or the next contract on an expiry day) with rows
+  that are not listed yet, and those codes are excluded with a `pre_listing` or `expired`
+  reason instead of failing the cell. When every returned contract is excluded, the cell
+  is returned as covered-empty on that lifecycle evidence; a vendor "no data" error before
+  a listing (for example TL before 2023-04) stays a provider error and is not a
+  covered-empty claim. Sector rows are partial sector constituents, not a complete
+  exchange historical catalog; they use no exchange enumeration credentials and claim
+  no exchange completeness. Sector source identity includes the source selector and
+  block mapping and is cache-isolated from exchange mode. Sector mode accepts only
+  historical trade dates; `historical_database=true` is rejected to prevent backdating
+  clocks.
 - `index_codes`: object mapping a requested snapshot cell symbol to a supported iFinD
   data-pool index code for constituent acquisition. Unmapped cells fail at fetch before
   credentials are resolved.
@@ -193,11 +199,13 @@ Minute cells require the explicit interval:
   canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
   admission project directly to canonical physical cells. A complete empty product cell is
   attested as covered-empty rather than missing in exchange mode. Explicit
-  `source="ifind_sector"` rows use p03291 sector constituents for the five supported
-  products, per-contract listing/maturity dates queried for the requested target day,
-  canonical physical symbols and the observed acquisition clock after both vendor
-  responses; they do not attest exchange completeness or empty coverage, and unsupported
-  sector cells or responses fail closed without fallback.
+  `source="ifind_sector"` rows use p03291 sector constituents for the supported products,
+  keep only contracts whose per-contract listing/maturity dates (queried for the requested
+  target day) contain that day, use canonical physical symbols and the observed
+  acquisition clock after both vendor responses, and attest a cell as covered-empty only
+  when every returned contract was excluded by that lifecycle evidence; they do not attest
+  exchange completeness, and unsupported sector cells or responses fail closed without
+  fallback.
 - `contract-observation`: cells require the canonical physical identity (`CFFEX.IF2612`);
   raw vendor `.CFE` cells are rejected before credentials. The provider maps the canonical
   cell to the vendor contract only for the internal vendor call, verifies returned
