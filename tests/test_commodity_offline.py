@@ -1,13 +1,20 @@
 import copy
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from joseph_dal import select_preflight
 from joseph_dal.capability_ids import CONTRACT_OBSERVATION, FUTURE_BAR
 from joseph_dal.coverage import CoverageCell
-from joseph_dal.universe import build_bundle
+from joseph_dal.ranked_futures import (
+    Contract,
+    ContractBar,
+    MarketDay,
+    RankedFuturesError,
+    rank_turnover,
+)
 from test_providers import discover, ingest_and_stream
 
 from joseph_dal_ifind import providers as provider_module
@@ -274,6 +281,16 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
         calls.append((endpoint, payload))
         return response(contract)
 
+    from joseph_dal_ifind import client as client_module
+
+    acquisition = datetime(2026, 12, 4, 18, tzinfo=SHANGHAI)
+
+    parse = client_module._parse_commodity_day_response
+    monkeypatch.setattr(
+        client_module,
+        "_parse_commodity_day_response",
+        lambda response, day, code, observed: parse(response, day, code, acquisition),
+    )
     monkeypatch.setattr(IfindClient, "_query", query)
     canonical = canonical_physical_symbol(contract)
     settings = {
@@ -296,22 +313,36 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     assert daily["known_at"].tzinfo is not None
     assert {"listing_date", "maturity_date", "multiplier", "margin_rate"} <= set(daily["missing"])
     assert "amount" not in daily["missing"]
-    before = build_bundle(
-        [daily],
-        [DAY],
-        [],
-        cutoff=daily["known_at"] - timedelta(seconds=1),
-        identity="commodity-before-acquisition",
+    bar = ContractBar(
+        symbol=canonical,
+        day=DAY,
+        open=daily["open"],
+        high=daily["high"],
+        low=daily["low"],
+        close=daily["close"],
+        volume=daily["volume"],
+        amount=daily["amount"],
+        known_at=daily["known_at"],
+        source_digest=daily["response_sha256"],
+        open_interest=daily["open_interest"],
+        availability=daily["field_known_at"],
+        amount_basis=daily["amount_basis"],
     )
-    after = build_bundle(
-        [daily],
-        [DAY],
-        [],
-        cutoff=daily["known_at"],
-        identity="commodity-after-acquisition",
+    before = daily["known_at"] - timedelta(seconds=1)
+    market = MarketDay(
+        product=daily["product"],
+        day=DAY,
+        cutoff=before,
+        roster=(Contract(canonical, DAY - timedelta(days=1), DAY + timedelta(days=1)),),
+        roster_known_at=before,
+        roster_digest="a" * 64,
+        bars=(bar,),
     )
-    assert before.observations == ()
-    assert after.observations[0].open_interest == 20
+    with pytest.raises(RankedFuturesError) as exc:
+        rank_turnover(market, 1)
+    assert (exc.value.reason, exc.value.field) == ("late", "known_at")
+    decision = rank_turnover(replace(market, cutoff=daily["known_at"]), 1)
+    assert decision.bar.open_interest == 20
 
     observation_registration = discover("ifind_contract_observation", settings)
     observation_cell = CoverageCell(CONTRACT_OBSERVATION, DAY, canonical)

@@ -3,7 +3,14 @@ import json
 from datetime import date, datetime, timedelta
 
 import pytest
-from joseph_dal.universe import build_bundle
+from joseph_dal.ranked_futures import (
+    Contract,
+    ContractBar,
+    ContractMapping,
+    MarketDay,
+    RankedFuturesError,
+    point_in_time_window,
+)
 
 from joseph_dal_ifind import client
 from joseph_dal_ifind.contract_day import (
@@ -230,24 +237,45 @@ def test_historical_day_rejects_early_clock_with_bound_and_value(sample):
     assert "16:59:00" in str(exc.value)
 
 
-@pytest.mark.parametrize("settlement_known", [True, False])
-def test_dal_keeps_early_fields_and_excludes_unknown_or_late_settle(vendor, settlement_known):
+def test_dal_open_interest_selection_respects_field_clock(vendor):
     sample = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE)
-    payload = sample.model_dump(mode="json")
-    data = payload["rows"][0]
+    row = sample.rows[0]
     early = datetime.fromisoformat("2026-12-04T15:03:00+08:00")
     late = early + timedelta(minutes=30)
-    data["availability"]["open_interest"] = early.isoformat()
-    if settlement_known:
-        data["availability"]["settle"] = late.isoformat()
-    validated = ContractDaySample.model_validate_json(json.dumps(payload), strict=True)
-    row = validated.rows[0].model_dump(mode="json")
-    row["known_at"] = early.isoformat()
-    for cutoff, settle in ((early, None), (late, 202 if settlement_known else None)):
-        bundle = build_bundle([row], [DAY], [], cutoff=cutoff, identity="future-bar-test")
-        (observation,) = bundle.observations
-        assert observation.open_interest == 0
-        assert observation.settle == settle
+    digest = "a" * 64
+    contract = Contract(CODE, DAY - timedelta(days=1), DAY + timedelta(days=30))
+
+    def select(clock, cutoff, value):
+        bar = ContractBar(
+            symbol=CODE,
+            day=DAY,
+            open=row.open,
+            high=row.high,
+            low=row.low,
+            close=row.close,
+            volume=1,
+            amount=1,
+            known_at=early,
+            source_digest=digest,
+            open_interest=value,
+            availability={"open_interest": clock},
+        )
+        market = MarketDay("IF", DAY, cutoff, (contract,), early, digest, (bar,))
+        mapping = ContractMapping({CODE: "IF"}, early, digest)
+        return point_in_time_window(
+            [DAY],
+            {DAY: market},
+            1,
+            rule="ratio",
+            contract_products={DAY: mapping},
+            open_interest_min_days=0,
+        )
+
+    assert select(early, early, row.open_interest).physical_bar.open_interest == 0
+    with pytest.raises(RankedFuturesError) as exc:
+        select(late, early, 10)
+    assert (exc.value.reason, exc.value.field) == ("late", "open_interest")
+    assert select(late, late, 10).physical_bar.open_interest == 10
 
 
 @pytest.mark.parametrize(
