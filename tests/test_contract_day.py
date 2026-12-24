@@ -32,13 +32,21 @@ BASIC = {
     "ths_contract_multiplier": [300],
     "ths_contract_long_deposit_future": [12.0],
     "ths_contract_short_deposit_future": [14.0],
+    "ths_hedging_contract_long_deposit_future": [0.1],
+    "ths_hedging_contract_short_deposit_future": [0.08],
 }
 MARGIN_INDICATORS = (
     "ths_contract_long_deposit_future",
     "ths_contract_short_deposit_future",
+    "ths_hedging_contract_long_deposit_future",
+    "ths_hedging_contract_short_deposit_future",
 )
-MARGIN_FIELDS = ("margin_rate_long", "margin_rate_short")
-HEDGE_FIELDS = ("hedge_margin_rate_long", "hedge_margin_rate_short")
+MARGIN_FIELDS = (
+    "margin_rate_long",
+    "margin_rate_short",
+    "hedge_margin_rate_long",
+    "hedge_margin_rate_short",
+)
 
 
 @pytest.fixture
@@ -113,8 +121,7 @@ def test_verified_field_mapping(sample):
     assert row.availability == dict.fromkeys(DAY_FIELDS)
     assert row.missing == {}
     assert row.margin_rate is None and "margin_rate" not in row.provenance
-    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.12, 0.14]
-    assert all(getattr(row, name) is None for name in HEDGE_FIELDS)
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.12, 0.14, 0.1, 0.08]
     for name, indicator in zip(MARGIN_FIELDS, MARGIN_INDICATORS, strict=True):
         assert (row.provenance[name].source_field, row.provenance[name].unit) == (
             indicator,
@@ -122,10 +129,16 @@ def test_verified_field_mapping(sample):
         )
 
 
-def test_hedging_margin_fields_are_not_supplied(vendor):
+def test_speculative_percent_and_hedging_ratio_scales(vendor):
+    table = vendor["basic_data_service"]["tables"][0]["table"]
+    table.update(
+        ths_contract_long_deposit_future=[7.0],
+        ths_contract_short_deposit_future=[7.0],
+        ths_hedging_contract_long_deposit_future=[0.06],
+        ths_hedging_contract_short_deposit_future=[0.06],
+    )
     row = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE).rows[0]
-    assert all(getattr(row, name) is None for name in HEDGE_FIELDS)
-    assert all(name not in row.provenance and name not in row.availability for name in HEDGE_FIELDS)
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.07, 0.07, 0.06, 0.06]
 
 
 def test_historical_database_convention(vendor):
@@ -144,15 +157,15 @@ def test_historical_database_convention(vendor):
 def test_missing_vendor_margin_keeps_row_and_names_only_that_field(vendor, vendor_value):
     table = vendor["basic_data_service"]["tables"][0]["table"]
     if vendor_value is None:
-        table["ths_contract_short_deposit_future"] = [None]
+        table["ths_hedging_contract_short_deposit_future"] = [None]
     else:
-        del table["ths_contract_short_deposit_future"]
+        del table["ths_hedging_contract_short_deposit_future"]
     value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
     row = value.rows[0]
-    assert row.margin_rate_short is None and row.multiplier == 300
-    assert row.margin_rate_long == 0.12
-    assert row.missing == {"margin_rate_short": "missing"}
-    assert row.availability["margin_rate_short"] is None
+    assert row.hedge_margin_rate_short is None and row.multiplier == 300
+    assert (row.margin_rate_short, row.hedge_margin_rate_long) == (0.14, 0.1)
+    assert row.missing == {"hedge_margin_rate_short": "missing"}
+    assert row.availability["hedge_margin_rate_short"] is None
 
 
 def test_historical_database_partial_fields_keep_missing_diagnostics(vendor):

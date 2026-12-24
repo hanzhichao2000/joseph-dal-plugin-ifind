@@ -59,7 +59,7 @@ from .row_fetch import (
 
 PRODUCT_IDENTITY_VERSION = "exchange-qualified-product-v1"
 DIRECT_PHYSICAL_IDENTITY_VERSION = "direct-physical-cells-v1"
-CONTRACT_DAY_MARGIN_VERSION = "speculative-directional-margin-rates-v1"
+CONTRACT_DAY_MARGIN_VERSION = "directional-margin-rates-v2"
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 
 

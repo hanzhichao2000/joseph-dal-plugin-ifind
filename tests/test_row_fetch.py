@@ -73,6 +73,7 @@ class Client:
 
 MARGINS = ("margin_rate_long", "margin_rate_short")
 HEDGE = ("hedge_margin_rate_long", "hedge_margin_rate_short")
+ALL_MARGINS = (*MARGINS, *HEDGE)
 
 
 def fetch(client):
@@ -91,7 +92,7 @@ def test_probe_then_estimate_and_missing():
         "1",
         False,
     )
-    assert row["missing"] == [*MARGINS, "margin_rate", *HEDGE]
+    assert row["missing"] == [*ALL_MARGINS, "margin_rate"]
 
 
 def test_reported_and_invalid_turnover():
@@ -111,7 +112,7 @@ def test_missing_amount_is_diagnosed_when_multiplier_unavailable():
 
     row = fetch(MissingMultiplier(None))
     assert row["amount"] is None and row["amount_basis"] is None
-    assert set(row["missing"]) == {"amount", "margin_rate", "multiplier", *MARGINS, *HEDGE}
+    assert set(row["missing"]) == {"amount", "margin_rate", "multiplier", *ALL_MARGINS}
 
 
 def test_unlabelled_estimate_is_refused_by_dal_admission():

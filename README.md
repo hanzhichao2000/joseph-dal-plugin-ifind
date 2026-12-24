@@ -222,21 +222,26 @@ index bars.
   typical price with explicit estimator metadata, otherwise named in `missing`.
   Historical-database mode uses the declared post-EOD convention; live mode uses the
   local acquisition clock.
-- CFFEX `future-bar` speculative margin rates are exact per position direction, as a ratio
-  of notional (`0.12` = 12%), from the same basic-data request as the other fields (no
-  extra calls). The vendor reports percent (`12.0`), converted by dividing by 100:
+- CFFEX `future-bar` margin rates are exact per position direction and account class, as a
+  ratio of notional (`0.12` = 12%), from the same basic-data request as the other fields
+  (no extra calls). The vendor unit differs by indicator family: speculative indicators
+  report percent, hedging indicators already report a ratio. Hedging is independent vendor
+  data, not the speculative rate divided by 100.
 
-  | DAL field | iFinD indicator |
-  | --- | --- |
-  | `margin_rate_long` | `ths_contract_long_deposit_future` |
-  | `margin_rate_short` | `ths_contract_short_deposit_future` |
+  | DAL field | iFinD indicator | Vendor unit | Conversion |
+  | --- | --- | --- | --- |
+  | `margin_rate_long` | `ths_contract_long_deposit_future` | percent | / 100 |
+  | `margin_rate_short` | `ths_contract_short_deposit_future` | percent | / 100 |
+  | `hedge_margin_rate_long` | `ths_hedging_contract_long_deposit_future` | ratio | none |
+  | `hedge_margin_rate_short` | `ths_hedging_contract_short_deposit_future` | ratio | none |
 
-  Each carries the same post-EOD clock as the other basic fields. A null or absent vendor
-  value keeps the row and names only that field in `missing`; no direction is copied from
-  the other. `hedge_margin_rate_long` and `hedge_margin_rate_short` are not supplied because
-  the vendor unit of the hedging indicators is unverified; they are reported missing.
-  `margin_rate` is not supplied by iFinD and is reported missing. Restricted commodity rows
-  supply none of these fields and report them missing.
+  Day-level samples (2026-11-06, speculative vs hedging): IF/IC/IH/IM `12.0` vs `0.12`;
+  T2612 `2.0` vs `0.02`; TS2612 `0.5` vs `0.005`; and on other exchanges RB2701 `7.0` vs
+  `0.06`, CU2612 `11.0` vs `0.1`, AU2612 `16.0` vs `0.15`, SC2612 `20.0` vs `0.19`.
+  Each field carries the same post-EOD clock as the other basic fields. A null or absent
+  vendor value keeps the row and names only that field in `missing`; no direction or account
+  class is copied from another. `margin_rate` is not supplied by iFinD and is reported
+  missing. Restricted commodity rows supply none of these fields and report them missing.
 - Restricted commodity `future-bar` and `contract-observation` rows use the same canonical
   physical cell identity and actual acquisition clocks. Daily provenance includes all eight
   source fields, including `amount` when present; observations require valid close, volume

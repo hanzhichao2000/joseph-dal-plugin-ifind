@@ -218,6 +218,8 @@ class Vendor:
                             "ths_contract_multiplier": [300],
                             "ths_contract_long_deposit_future": [12.0],
                             "ths_contract_short_deposit_future": [14.0],
+                            "ths_hedging_contract_long_deposit_future": [0.1],
+                            "ths_hedging_contract_short_deposit_future": [0.08],
                         },
                     }
                     for code in codes
@@ -433,8 +435,8 @@ def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tm
     assert row["multiplier"] == 300.0 and row["margin_rate"] is None
     assert "margin_rate" in row["missing"]
     margins = ("margin_rate_long", "margin_rate_short")
-    assert [row[name] for name in margins] == [0.12, 0.14]
-    assert {"hedge_margin_rate_long", "hedge_margin_rate_short"} <= set(row["missing"])
+    margins += ("hedge_margin_rate_long", "hedge_margin_rate_short")
+    assert [row[name] for name in margins] == [0.12, 0.14, 0.1, 0.08]
     assert all(row["field_known_at"][name] == row["known_at"] for name in margins)
     assert not set(margins) & set(row["missing"])
     previous = providers._digest_identity(
