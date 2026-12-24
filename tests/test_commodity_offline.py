@@ -429,6 +429,7 @@ def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path
     assert identity == provider_module._digest_identity(
         "ifind_contract_day",
         {
+            "contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]},
             "historical_database": False,
             "commodity_history": source,
             "product_identity_version": provider_module.PRODUCT_IDENTITY_VERSION,

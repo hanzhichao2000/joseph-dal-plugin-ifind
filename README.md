@@ -96,9 +96,10 @@ receipts and lineage.
 
 Settings are JSON-friendly and optional during discovery. Source identity includes
 row-affecting semantic settings such as session bounds, `historical_database`, product
-identity version and commodity mapping, so different semantic settings do not share
-revisions. `ifind_execution_costs` also folds `contracts_by_day` into its source identity;
-`ifind_contract_day` and `ifind_contract_bars` do not (see the migration section below).
+identity version and commodity mapping, and also `contracts_by_day` for
+`ifind_execution_costs`, `ifind_contract_day` and `ifind_contract_bars`. Physical cells
+do not read `contracts_by_day` at fetch time even though it is hashed into source
+identity; see the migration section below.
 
 - `contracts_by_day`: optional object mapping canonical ISO dates to nonempty unique
   lists of physical vendor contract codes, for example
@@ -293,7 +294,7 @@ physical `symbol` cell key and now carry canonical `product` (for example `CFFEX
 of `IF` on CFFEX physical rows, and `SHFE.rb` instead of `RB` on SHFE physical rows).
 
 For the canonical product-key migration, physical daily rows and minute rows changed
-identity/content while `contracts_by_day` was still hashed into their source digest, so
+identity/content under their `contracts_by_day` source digest, so
 `ifind_contract_day` and `ifind_contract_bars` also folded `product_identity_version`
 (`exchange-qualified-product-v1`) into their `source_identity` digests (alongside the
 `COMMODITY_MAPPING_VERSION`-fed commodity history identity).
@@ -308,15 +309,22 @@ product field), so their source identities are unchanged. Legacy bare-product an
   under the new build are refused on identity mismatch). Named incompatibility diagnostics
   for legacy pins and `local_first` candidates belong to DAL's admission layer.
 
-For direct physical-cell acquisition, `ifind_contract_day` and `ifind_contract_bars`
-remove whole-plan `contracts_by_day` from their `source_identity` digest and fold in
-`cell_source_version` (`direct-physical-cells-v1`) alongside
-`product_identity_version` (`exchange-qualified-product-v1`), `historical_database`,
-`commodity_history` mapping identity (daily) and `session_start`/`session_end` (minute).
-This is a one-time source-identity invalidation for daily and minute caches: every
-previously written daily or minute revision under a plan-bound or earlier bare-product
-source digest (including canonical `product` rows and physical rows fetched under a
-plan) fails source equality under this build. Consequently:
+For direct physical-cell acquisition, physical daily and minute cells no longer read
+`contracts_by_day` at fetch time: their vendor contract comes from the canonical cell
+symbol, with no plan presence, day or membership lookup. Plan-based product-batch cells
+still read `contracts_by_day` until catalog-derived binding replaces that lookup, so
+`ifind_contract_day` and `ifind_contract_bars` keep `contracts_by_day` in their
+`source_identity` digest and also fold in `cell_source_version`
+(`direct-physical-cells-v1`) alongside `product_identity_version`
+(`exchange-qualified-product-v1`), `historical_database`, `commodity_history` mapping
+identity (daily) and `session_start`/`session_end` (minute). Keeping the plan in the
+digest ensures different product plans never share a source identity, merge product
+coverage or satisfy each other's pins in a shared cache.
+
+Adding `cell_source_version` is a one-time source-identity invalidation for daily and
+minute caches: every previously written daily or minute revision under an earlier
+plan-bound or bare-product source digest (including canonical `product` rows and
+physical rows fetched under a plan) fails source equality under this build. Consequently:
 
 - legacy cached revisions are never read under or merged with the new source, and are
   never rewritten or deleted by this plugin;
@@ -324,15 +332,10 @@ plan) fails source equality under this build. Consequently:
   stay readable only with the plugin build that wrote them;
 - unpinned `local_first` demand misses legacy plan-bound entries, fetches once cold under
   the new identity and then serves warm from the new revision;
-- new physical-cell revisions share a source identity across `contracts_by_day` plan
-  extensions or removals when semantic settings match, so adding unrelated plan days
-  does not invalidate or refetch already cached physical cells.
-
-Product-batch bar and minute cells remain plan-driven at fetch time until catalog-derived
-binding replaces that lookup, even though `contracts_by_day` is no longer part of their
-`source_identity`. Callers caching product-batch rows from different hand-written plans
-must use separate cache directories or explicit revision pins so overlapping product
-cells from different plans are not combined.
+- physical cells with unchanged plan and semantic settings reuse warm cache normally.
+  Because `contracts_by_day` remains in the spec-level digest until binding lands,
+  adding unrelated plan days also changes `source` and refetches physical rows once under
+  the new identity rather than reusing the previous plan's cached revision.
 
 ## Contract authority
 

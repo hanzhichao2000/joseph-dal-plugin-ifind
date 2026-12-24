@@ -412,7 +412,7 @@ def test_execution_costs_keep_plan_binding_and_refusals():
 
 
 @pytest.mark.parametrize("provider_id", ["ifind_contract_day", "ifind_contract_bars"])
-def test_source_identity_ignores_plan_and_keeps_semantic_inputs(monkeypatch, provider_id):
+def test_source_identity_binds_plan_and_keeps_semantic_inputs(monkeypatch, provider_id):
     def build(extra):
         base = {"historical_database": True}
         if provider_id == "ifind_contract_bars":
@@ -420,10 +420,13 @@ def test_source_identity_ignores_plan_and_keeps_semantic_inputs(monkeypatch, pro
         base.update(extra)
         return discover(provider_id, {provider_id: base}).provider.row_spec.source_identity
 
+    plan_a = {DAY.isoformat(): ["IF2612.CFE"]}
+    plan_b = {DAY.isoformat(): ["IF2701.CFE"]}
     sources = {
         build({}),
         build({"contracts_by_day": {}}),
-        build({"contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]}}),
+        build({"contracts_by_day": plan_a}),
+        build({"contracts_by_day": plan_b}),
         build(
             {
                 "contracts_by_day": {
@@ -434,31 +437,43 @@ def test_source_identity_ignores_plan_and_keeps_semantic_inputs(monkeypatch, pro
         ),
         build({"contracts_by_day": {OTHER_DAY.isoformat(): ["IC2612.CFE"]}}),
     }
-    assert len(sources) == 1
+    assert len(sources) == 6
+    assert build({"contracts_by_day": plan_a}) in sources
     assert build({"historical_database": False}) not in sources
     if provider_id == "ifind_contract_bars":
-        assert build({"session_start": "09:35"}) not in sources
-        assert build({"session_end": "14:55"}) not in sources
+        assert build({"session_start": "09:35", "contracts_by_day": plan_a}) not in sources
+        assert build({"session_end": "14:55", "contracts_by_day": plan_a}) not in sources
     else:
         monkeypatch.setattr(providers, "COMMODITY_MAPPING_VERSION", "different-mapping-version")
-        assert build({}) not in sources
+        assert build({"contracts_by_day": plan_a}) not in sources
 
 
 @pytest.mark.parametrize(
-    ("provider_id", "capability", "symbol", "interval"),
+    ("provider_id", "capability", "symbol", "interval", "expected_rows"),
     [
-        ("ifind_contract_day", FUTURE_BAR, "CFFEX.IF2612", None),
-        ("ifind_contract_bars", FUTURE_BAR_MINUTE, "CFFEX.IF2612", 5),
+        ("ifind_contract_day", FUTURE_BAR, "CFFEX.IF2612", None, 1),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, "CFFEX.IF2612", 5, 2),
     ],
 )
-def test_unrelated_plan_day_additions_reuse_physical_cache(
-    monkeypatch, tmp_path, provider_id, capability, symbol, interval
+def test_plan_day_additions_change_source_and_physical_cells_still_fetch_directly(
+    monkeypatch, tmp_path, provider_id, capability, symbol, interval, expected_rows
 ):
     vendor = RecordingVendor()
+
+    def forbid_costs(*a, **k):
+        raise AssertionError("physical fetch attempted execution-cost lookup")
+
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
+    monkeypatch.setattr(IfindClient, "fetch_execution_costs", forbid_costs)
+    monkeypatch.setattr(
+        client_module,
+        "_post",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("vendor HTTP attempted")),
+    )
     cell = CoverageCell(capability, DAY, symbol, interval)
     cache_dir = tmp_path / "cache"
-    reg1 = discover(provider_id, {provider_id: {"contracts_by_day": PLAN}})
+    plan1 = {DAY.isoformat(): ["IF2701.CFE"]}
+    reg1 = discover(provider_id, {provider_id: {"contracts_by_day": plan1}})
     first = select_preflight(
         {cell},
         [provider_id],
@@ -470,10 +485,30 @@ def test_unrelated_plan_day_additions_reuse_physical_cache(
     assert first.manifest["status"] == "success"
     calls_after_first = len(vendor.calls)
     assert calls_after_first > 0
+    first_rows = [
+        row
+        for rev in first.revisions
+        for _, _, row in reg1.provider.iter_events(rev.revision, capability)
+    ]
+    assert len(first_rows) == expected_rows
+    assert all(row["symbol"] == symbol for row in first_rows)
 
-    expanded_plan = {**PLAN, OTHER_DAY.isoformat(): ["IF2701.CFE", "IH2612.CFE"]}
+    warm = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: reg1},
+        work_dir=tmp_path / "warm-work",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert len(vendor.calls) == calls_after_first
+    assert [r.revision.record.revision_id for r in warm.revisions] == [
+        r.revision.record.revision_id for r in first.revisions
+    ]
+
+    expanded_plan = {**plan1, OTHER_DAY.isoformat(): ["IF2701.CFE", "IH2612.CFE"]}
     reg2 = discover(provider_id, {provider_id: {"contracts_by_day": expanded_plan}})
-    assert reg2.provider.row_spec.source == reg1.provider.row_spec.source
+    assert reg2.provider.row_spec.source != reg1.provider.row_spec.source
     second = select_preflight(
         {cell},
         [provider_id],
@@ -483,11 +518,161 @@ def test_unrelated_plan_day_additions_reuse_physical_cache(
         persist_manifest=False,
     )[1]
     assert second.manifest["status"] == "success"
-    assert len(vendor.calls) == calls_after_first
-    assert [r.revision.record.revision_id for r in second.revisions] == [
-        r.revision.record.revision_id for r in first.revisions
-    ]
+    assert len(vendor.calls) > calls_after_first
     assert all(r.revision.record.source == reg2.provider.row_spec.source for r in second.revisions)
+    second_rows = [
+        row
+        for rev in second.revisions
+        for _, _, row in reg2.provider.iter_events(rev.revision, capability)
+    ]
+    assert len(second_rows) == expected_rows
+    assert all(row["symbol"] == symbol for row in second_rows)
+
+    pinned_source = _BatchSource(
+        reg2,
+        reg2.capabilities[capability],
+        "strict_local",
+        tmp_path / "pin-work",
+        tmp_path / "pin-target",
+        on_gap="reject",
+    )
+    first_root = Path(first.revisions[0].revision._root)
+    with pytest.raises(ValueError, match="revision identity mismatch"):
+        preflight(
+            {cell},
+            SourceSpec(pinned_source, revisions=(first_root,)),
+            persist_manifest=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "capability", "interval"),
+    [
+        ("ifind_contract_day", FUTURE_BAR, None),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, 5),
+    ],
+)
+def test_product_plans_never_share_or_merge_cache_coverage(
+    monkeypatch, tmp_path, provider_id, capability, interval
+):
+    vendor = RecordingVendor()
+
+    def forbid_transport(*a, **k):
+        raise AssertionError("offline product plan test attempted vendor HTTP")
+
+    monkeypatch.setattr(IfindClient, "_query", vendor.query)
+    monkeypatch.setattr(client_module, "_post", forbid_transport)
+    cell = CoverageCell(capability, DAY, "CFFEX.IF", interval)
+    plan_a = {DAY.isoformat(): ["IF2612.CFE"]}
+    plan_b = {DAY.isoformat(): ["IF2701.CFE"]}
+    reg_a = discover(
+        provider_id,
+        {provider_id: {"contracts_by_day": plan_a, "historical_database": True}},
+    )
+    reg_b = discover(
+        provider_id,
+        {provider_id: {"contracts_by_day": plan_b, "historical_database": True}},
+    )
+    assert reg_a.provider.row_spec.source != reg_b.provider.row_spec.source
+    cache_dir = tmp_path / "shared-cache"
+
+    result_a = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: reg_a},
+        work_dir=tmp_path / "work-a1",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert result_a.manifest["status"] == "success"
+    rows_a = [
+        row
+        for rev in result_a.revisions
+        for _, _, row in reg_a.provider.iter_events(rev.revision, capability)
+    ]
+    expected_field = "instrument" if interval else "symbol"
+    assert rows_a and {r[expected_field] for r in rows_a} == {"CFFEX.IF2612"}
+    assert all(r["subject"] == "CFFEX.IF" and r["product"] == "CFFEX.IF" for r in rows_a)
+    assert all(reg_a.provider.row_spec.cell_key(r) == cell for r in rows_a)
+    covered_a = set().union(
+        *(reg_a.provider.coverage(r.revision).cells for r in result_a.revisions)
+    )
+    assert covered_a == {cell}
+
+    vendor.calls.clear()
+    result_b = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: reg_b},
+        work_dir=tmp_path / "work-b",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert result_b.manifest["status"] == "success"
+    assert vendor.calls, "plan B must fetch its own contract rather than reuse plan A cache"
+    codes_b = {
+        code
+        for ep, p in vendor.calls
+        if ep in ("cmd_history_quotation", "basic_data_service", "high_frequency")
+        for code in p["codes"].split(",")
+    }
+    assert codes_b == {"IF2701.CFE"}
+    rows_b = [
+        row
+        for rev in result_b.revisions
+        for _, _, row in reg_b.provider.iter_events(rev.revision, capability)
+    ]
+    assert rows_b and {r[expected_field] for r in rows_b} == {"CFFEX.IF2701"}
+    assert "CFFEX.IF2612" not in {r[expected_field] for r in rows_b}
+    assert all(r["subject"] == "CFFEX.IF" and r["product"] == "CFFEX.IF" for r in rows_b)
+    assert all(reg_b.provider.row_spec.cell_key(r) == cell for r in rows_b)
+    covered_b = set().union(
+        *(reg_b.provider.coverage(r.revision).cells for r in result_b.revisions)
+    )
+    assert covered_b == {cell}
+    assert all(
+        rev.revision.record.source == reg_b.provider.row_spec.source for rev in result_b.revisions
+    )
+    ids_a = {r.revision.record.revision_id for r in result_a.revisions}
+    ids_b = {r.revision.record.revision_id for r in result_b.revisions}
+    assert ids_a.isdisjoint(ids_b)
+
+    vendor.calls.clear()
+    result_a2 = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: reg_a},
+        work_dir=tmp_path / "work-a2",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert not vendor.calls
+    assert {r.revision.record.revision_id for r in result_a2.revisions} == ids_a
+    rows_a2 = [
+        row
+        for rev in result_a2.revisions
+        for _, _, row in reg_a.provider.iter_events(rev.revision, capability)
+    ]
+    assert rows_a2 and {r[expected_field] for r in rows_a2} == {"CFFEX.IF2612"}
+
+    for reg, cell_spec, other_root in (
+        (reg_b, cell, result_a.revisions[0].revision._root),
+        (reg_a, cell, result_b.revisions[0].revision._root),
+    ):
+        pinned = _BatchSource(
+            reg,
+            reg.capabilities[capability],
+            "strict_local",
+            tmp_path / f"pin-work-{id(other_root)}",
+            tmp_path / f"pin-target-{id(other_root)}",
+            on_gap="reject",
+        )
+        with pytest.raises(ValueError, match="revision identity mismatch"):
+            preflight(
+                {cell_spec},
+                SourceSpec(pinned, revisions=(other_root,)),
+                persist_manifest=False,
+            )
 
 
 def _old_day_plan_bound_source(plan, historical_database):

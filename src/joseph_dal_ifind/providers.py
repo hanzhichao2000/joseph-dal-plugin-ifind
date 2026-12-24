@@ -125,6 +125,12 @@ def _parse_plan(contracts_by_day):
     return plan
 
 
+def _plan_identity(plan):
+    if plan is None:
+        return None
+    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
+
+
 def _parse_time(value, name):
     if not isinstance(value, str) or _SESSION_TIME.fullmatch(value) is None:
         raise ValueError(f"{name} must be an HH:MM or HH:MM:SS string")
@@ -232,6 +238,7 @@ def _create_contract_day(
     source = _digest_identity(
         "ifind_contract_day",
         {
+            "contracts_by_day": _plan_identity(plan),
             "historical_database": historical_database,
             "commodity_history": _commodity_source_identity(),
             "product_identity_version": PRODUCT_IDENTITY_VERSION,
@@ -449,6 +456,7 @@ def _create_contract_bars(
     source = _digest_identity(
         "ifind_contract_bars",
         {
+            "contracts_by_day": _plan_identity(plan),
             "session_start": start.isoformat(timespec="minutes"),
             "session_end": end.isoformat(timespec="minutes"),
             "historical_database": historical_database,
