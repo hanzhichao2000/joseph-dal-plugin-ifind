@@ -77,9 +77,14 @@ matching `joseph_dal.providers` entry points that resolve the same objects. All 
 | `ifind_index_constituents` | `index-constituents` | live, file | `index_codes` |
 | `ifind_member_positions` | `future-member-positions` | file | `paths`, `mapping`, `qualification_digest` |
 
-Minute providers declare `supported_intervals=(5,)` and emit cells with an explicit
-`interval=5`. Missing intervals are rejected by DAL's cell validation, and unsupported
-intervals (for example 3 minutes) are rejected by DAL preflight before any fetch.
+`ifind_contract_bars` declares `supported_intervals=(1, 5)` and `ifind_index_bars` declares
+`supported_intervals=(5,)`. Minute cells carry an explicit interval. Missing intervals are
+rejected by DAL's cell validation, and unsupported intervals (for example 3 minutes) are
+rejected by DAL preflight before any fetch; the contract-bar fetch path also rejects them
+before any vendor call, naming the interval. For `ifind_contract_bars` the cell interval
+selects the vendor `Interval` parameter, the session-bound grid and the row `interval`;
+one-minute and five-minute cells of the same product are separate cells with separate
+revisions and cache entries, and the five-minute source identity and rows are unchanged.
 
 ### Entry-point inventory
 
@@ -119,9 +124,13 @@ identity; see the migration section below.
   readable error naming `contracts_by_day`. `execution-costs` cells remain day-only and
   still require `contracts_by_day` for every requested day.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
-  `Asia/Shanghai` for minute bars. Defaults are `09:30` and `15:00`; both must align to the
-  five-minute grid with start before end. Contract-bar responses with missing OHLC or volume
-  columns or null values fail with the missing field names.
+  `Asia/Shanghai` for minute bars; seconds or microseconds are rejected. Defaults are
+  `09:30` and `15:00`; both must align to the grid of the requested cell interval (whole
+  minutes for interval 1, the five-minute grid for interval 5) with start before end. For
+  `ifind_contract_bars` a bound off the requested grid fails before any vendor call.
+  Contract-bar responses with missing OHLC or volume columns or null values fail with the
+  missing field names, and a bar outside the requested bounds fails naming the bar; no
+  partial rows are returned.
 - `historical_database`: boolean selecting the vendor historical-database request mode and
   its declared clock convention where that mode is supported. Commodity daily and
   observation cells require `false` and use actual acquisition clocks; sector catalog mode
@@ -186,7 +195,7 @@ joseph-dal ingest --provider ifind_execution_costs --capability execution-costs 
 Minute cells require the explicit interval:
 `'[{"day":"2025-01-02","symbol":"CFFEX.IF","interval":5}]'` for product contract bars,
 `'[{"day":"2025-01-02","symbol":"CFFEX.IF2612","interval":5}]'` for direct physical contract
-bars without a plan, or `'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for
+bars without a plan (interval `1` requests one-minute contract bars), or `'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for
 index bars.
 
 ## Row semantics
@@ -236,7 +245,8 @@ index bars.
   observed clock or the historical effective-day pre-open convention. Rows are compatible
   with DAL `ExecutionCostInputs`.
 - `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` (canonical
-  physical symbol such as `CFFEX.IF2612`), explicit `interval=5` and OHLCV. A canonical
+  physical symbol such as `CFFEX.IF2612`), explicit `interval` (1 or 5, as requested) and OHLCV. In `historical_database` mode
+  one-minute rows keep the same bar-end clock convention as five-minute rows. A canonical
   CFFEX product cell (`CFFEX.IF`) fetches its configured plan contracts and emits rows
   with canonical `subject` and `product` (`CFFEX.IF`) and `cell_key` mapping to the
   canonical minute product cell. A canonical physical cell (`CFFEX.IF2612`) fetches that

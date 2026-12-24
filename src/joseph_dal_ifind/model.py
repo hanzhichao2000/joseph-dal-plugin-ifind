@@ -93,6 +93,7 @@ class Bars(_Payload):
     trade_date: date
     exchange: Literal["CFFEX"] = "CFFEX"
     contract: ContractCode
+    interval: Literal[1, 5] = 5
     start: datetime
     end: datetime
     timestamp_label: Literal["bar-end"] = "bar-end"
@@ -105,10 +106,10 @@ class Bars(_Payload):
 
     @model_validator(mode="after")
     def validate_interval(self) -> Self:
-        validate_interval(self.trade_date, self.start, self.end)
+        validate_interval(self.trade_date, self.start, self.end, self.interval)
         previous = None
         for row in self.rows:
-            check_clock(self.trade_date, row.timestamp)
+            check_clock(self.trade_date, row.timestamp, self.interval)
             if not self.start <= row.timestamp <= self.end:
                 raise ValueError("bar outside requested interval")
             if previous is not None and row.timestamp <= previous:
@@ -165,15 +166,18 @@ class IndexBars(_Payload):
         return self
 
 
-def check_clock(trade_date: date, timestamp: datetime) -> None:
+_GRID_NAMES = {1: "one-minute", 5: "five-minute"}
+
+
+def check_clock(trade_date: date, timestamp: datetime, interval: int = 5) -> None:
     if timestamp.utcoffset() != timedelta(hours=8) or timestamp.date() != trade_date:
         raise ValueError("time must be on the trade date in China Standard Time (+08:00)")
-    if timestamp.minute % 5 or timestamp.second or timestamp.microsecond:
-        raise ValueError("time must be aligned to the five-minute grid")
+    if timestamp.minute % interval or timestamp.second or timestamp.microsecond:
+        raise ValueError(f"time must be aligned to the {_GRID_NAMES[interval]} grid")
 
 
-def validate_interval(trade_date: date, start: datetime, end: datetime) -> None:
-    check_clock(trade_date, start)
-    check_clock(trade_date, end)
+def validate_interval(trade_date: date, start: datetime, end: datetime, interval: int = 5) -> None:
+    check_clock(trade_date, start, interval)
+    check_clock(trade_date, end, interval)
     if start >= end:
         raise ValueError("bar start must precede end")

@@ -303,17 +303,23 @@ def fetch_calendar(cells, *, client, marketcode="212020001"):
             }
 
 
+_CONTRACT_BAR_INTERVALS = {FUTURE_BAR_MINUTE: (1, 5), SPOT_BAR_MINUTE: (5,)}
+
+
 def fetch_bars(cells, *, client, instruments, intervals, historical_database=False):
-    """Fetch explicit instrument and five-minute interval mappings for minute cells."""
+    """Fetch explicit instrument and interval mappings for minute cells."""
     demands = []
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
         if (
             cell.capability_id not in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE)
             or not cell.symbol
             or not cell.day
-            or cell.interval != 5
+            or cell.interval not in _CONTRACT_BAR_INTERVALS.get(cell.capability_id, ())
         ):
-            raise ValueError("expected dated five-minute product cells with explicit interval 5")
+            raise ValueError(
+                "expected dated product cells with a supported explicit interval; "
+                f"got interval {cell.interval!r}"
+            )
         if cell not in instruments:
             raise ValueError("missing instrument mapping for requested cell")
         if cell not in intervals:
@@ -342,7 +348,12 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
     for cell, instrument, start, end in demands:
         if cell.capability_id == FUTURE_BAR_MINUTE:
             sample = client.fetch_bars(
-                cell.day, instrument, start, end, historical_database=historical_database
+                cell.day,
+                instrument,
+                start,
+                end,
+                historical_database=historical_database,
+                interval=cell.interval,
             )
             symbol = canonical_physical_symbol(instrument)
             subject = cell.symbol if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) else None

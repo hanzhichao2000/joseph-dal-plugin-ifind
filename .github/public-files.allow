@@ -29,6 +29,7 @@ tests/test_catalog.py
 tests/test_client.py
 tests/test_client_economics.py
 tests/test_commodity_offline.py
+tests/test_contract_bars_intervals.py
 tests/test_contract_day.py
 tests/test_daily_quotes.py
 tests/test_execution_costs.py
