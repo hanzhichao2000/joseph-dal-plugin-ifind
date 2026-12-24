@@ -8,6 +8,7 @@ import pytest
 from joseph_dal import select_preflight
 from joseph_dal.capability_ids import CONTRACT_OBSERVATION, FUTURE_BAR
 from joseph_dal.coverage import CoverageCell
+from joseph_dal.preflight import GapError
 from joseph_dal.ranked_futures import (
     Contract,
     ContractBar,
@@ -369,25 +370,33 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     assert all("openInterest" in call[1]["indicators"] for call in calls)
 
 
-def test_commodity_missing_amount_is_not_estimated(monkeypatch, tmp_path):
+def test_commodity_missing_amount_is_not_estimated_and_fails_admission_closed(
+    monkeypatch, tmp_path
+):
     table = {**FIELDS, "amount": [None], "settlement": [None]}
 
     def query(self, endpoint, payload):
         return response("M2503.DCE", table=table)
 
     monkeypatch.setattr(IfindClient, "_query", query)
-    registration = discover(
-        "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]}}},
-    )
     cell = CoverageCell(FUTURE_BAR, DAY, "DCE.m2503")
-    _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
-    row = events[0]
+    (row,) = fetch_contract_day(
+        {cell}, client=IfindClient("token"), contracts_by_cell={cell: ("M2503.DCE",)}
+    )
     assert row["amount"] is None
     assert row["amount_basis"] is None
     assert row["amount_estimator"] is None
     assert row["settle"] is None
     assert {"amount", "settle"} <= set(row["missing"])
+
+    registration = discover(
+        "ifind_contract_day",
+        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]}}},
+    )
+    with pytest.raises(GapError) as exc:
+        ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
+    assert exc.value.gaps == {cell}
+    assert exc.value.payload["missing_cells"]
 
 
 def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path):
