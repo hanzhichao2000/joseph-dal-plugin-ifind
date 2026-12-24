@@ -129,6 +129,9 @@ def _catalog_lifecycle_dates(table: dict) -> tuple[date, date]:
     return date.fromisoformat(listing), datetime.strptime(maturity, "%Y%m%d").date()
 
 
+_BAR_GRIDS = {1: "one-minute", 5: "five-minute"}
+
+
 class IfindClient:
     def __init__(
         self,
@@ -818,8 +821,11 @@ class IfindClient:
         end: datetime,
         *,
         historical_database: bool = False,
+        interval: int = 5,
     ) -> Bars:
-        validate_interval(trade_date, start, end)
+        if interval not in (1, 5):
+            raise ValueError(f"unsupported contract-bar interval {interval!r}; expected 1 or 5")
+        validate_interval(trade_date, start, end, interval)
         response = self._query(
             "high_frequency",
             {
@@ -827,9 +833,10 @@ class IfindClient:
                 "indicators": ",".join(FIELDS),
                 "starttime": start.strftime("%Y-%m-%d %H:%M:%S"),
                 "endtime": end.strftime("%Y-%m-%d %H:%M:%S"),
-                "functionpara": {"Interval": "5", "CPS": "no", "Fill": "Original"},
+                "functionpara": {"Interval": str(interval), "CPS": "no", "Fill": "Original"},
             },
         )
+        detail = ""
         try:
             (series,) = response["tables"]
             if series["thscode"] != contract:
@@ -854,9 +861,16 @@ class IfindClient:
                 PriceBar(timestamp=_exchange_time(time), **dict(zip(FIELDS, values, strict=True)))
                 for time, *values in zip(times, *fields, strict=True)
             )
+            outside = next(
+                (bar.timestamp for bar in rows if not start <= bar.timestamp <= end), None
+            )
+            if outside is not None:
+                detail = f": bar {outside.isoformat()} outside requested bounds"
+                raise ValueError("bar outside requested interval")
             return Bars(
                 trade_date=trade_date,
                 contract=contract,
+                interval=interval,
                 start=start,
                 end=end,
                 rows=rows,
@@ -869,7 +883,9 @@ class IfindClient:
             )
         except (KeyError, TypeError, ValueError):
             pass
-        raise IfindError("iFinD returned invalid or mismatched five-minute bars")
+        raise IfindError(
+            f"iFinD returned invalid or mismatched {_BAR_GRIDS[interval]} bars{detail}"
+        )
 
     def fetch_index_bars(
         self,

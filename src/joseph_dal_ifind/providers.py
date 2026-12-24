@@ -140,10 +140,10 @@ def _parse_time(value, name):
     return parsed
 
 
-def _session_bounds(day, start, end):
+def _session_bounds(day, start, end, interval=5):
     start_at = datetime.combine(day, start, SHANGHAI)
     end_at = datetime.combine(day, end, SHANGHAI)
-    validate_interval(day, start_at, end_at)
+    validate_interval(day, start_at, end_at, interval)
     return start_at, end_at
 
 
@@ -437,6 +437,9 @@ def _create_contract_observation(*, credentials, historical_database=False):
     )
 
 
+CONTRACT_BAR_INTERVALS = (1, 5)
+
+
 def _create_contract_bars(
     *,
     credentials,
@@ -452,18 +455,16 @@ def _create_contract_bars(
             _require_cffex_production(code)
     start = _parse_time(session_start, "session_start")
     end = _parse_time(session_end, "session_end")
-    _session_bounds(date(2000, 1, 3), start, end)
-    source = _digest_identity(
-        "ifind_contract_bars",
-        {
-            "contracts_by_day": _plan_identity(plan),
-            "session_start": start.isoformat(timespec="minutes"),
-            "session_end": end.isoformat(timespec="minutes"),
-            "historical_database": historical_database,
-            "product_identity_version": PRODUCT_IDENTITY_VERSION,
-            "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
-        },
-    )
+    _session_bounds(date(2000, 1, 3), start, end, min(CONTRACT_BAR_INTERVALS))
+    identity = {
+        "contracts_by_day": _plan_identity(plan),
+        "session_start": start.isoformat(timespec="minutes"),
+        "session_end": end.isoformat(timespec="minutes"),
+        "historical_database": historical_database,
+        "product_identity_version": PRODUCT_IDENTITY_VERSION,
+        "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
+    }
+    source = _digest_identity("ifind_contract_bars", identity)
     resolve_token, auth_source = _lazy_credentials(credentials)
 
     def fetch(cells):
@@ -481,13 +482,14 @@ def _create_contract_bars(
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
                 or not cell.symbol
-                or cell.interval != 5
+                or cell.interval not in CONTRACT_BAR_INTERVALS
             ):
                 raise ValueError(
                     "ifind_contract_bars requires canonical CFFEX product or physical cells "
-                    "such as CFFEX.IF or CFFEX.IF2612 and interval 5"
+                    "such as CFFEX.IF or CFFEX.IF2612 and interval 1 or 5; "
+                    f"got interval {cell.interval!r}"
                 )
-            bounds = _session_bounds(cell.day, start, end)
+            bounds = _session_bounds(cell.day, start, end, cell.interval)
             if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
                 if not plan:
                     raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
@@ -540,7 +542,7 @@ def _create_contract_bars(
         fetch,
         source=source,
         cell_key=cell_key,
-        supported_intervals=(5,),
+        supported_intervals=CONTRACT_BAR_INTERVALS,
         auth_source=auth_source,
     )
 

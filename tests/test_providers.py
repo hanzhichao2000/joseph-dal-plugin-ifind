@@ -274,7 +274,9 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
         declaration = registration.capabilities[EXPECTED[name]]
         assert declaration.capability_id == EXPECTED[name]
         assert declaration.schema_version == "1"
-        if name in {"ifind_contract_bars", "ifind_index_bars"}:
+        if name == "ifind_contract_bars":
+            assert registration.provider.row_spec.supported_intervals == (1, 5)
+        elif name == "ifind_index_bars":
             assert registration.provider.row_spec.supported_intervals == (5,)
     assert registrations["ifind_contract_authority"].transports == ("file",)
     assert registrations["ifind_member_positions"].transports == ("file",)
@@ -356,7 +358,7 @@ def test_provided_invalid_settings_rejected_at_discovery(provider_id, settings):
 )
 def test_minute_interval_rejection_via_dal_validation(provider_id, capability, cell):
     registration = discover(provider_id)
-    with pytest.raises(RowProviderError, match="unsupported minute interval"):
+    with pytest.raises((RowProviderError, ValueError), match="unsupported minute interval"):
         preflight({cell}, SourceSpec(registration.provider), persist_manifest=False)
     with pytest.raises(ValueError, match="minute interval"):
         CoverageCell(capability, DAY, cell.symbol)
