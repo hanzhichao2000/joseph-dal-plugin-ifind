@@ -91,7 +91,7 @@ def test_probe_then_estimate_and_missing():
         "1",
         False,
     )
-    assert row["missing"] == ["margin_rate_long", "margin_rate_short", *HEDGE, "margin_rate"]
+    assert row["missing"] == [*MARGINS, "margin_rate", *HEDGE]
 
 
 def test_reported_and_invalid_turnover():

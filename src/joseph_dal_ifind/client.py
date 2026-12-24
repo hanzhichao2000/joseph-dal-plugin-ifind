@@ -72,12 +72,10 @@ BASIC_DAY_FIELDS = {
     "multiplier": ("ths_contract_multiplier", ("TD",), "ifind-native"),
 }
 # Field -> (indicator, divisor to a ratio of notional). The speculative indicators report
-# percent (12.0 = 12%); the hedging indicators already report a ratio (0.12 = 12%).
+# percent (12.0 = 12%). The hedging fields are not supplied: their vendor unit is unverified.
 MARGIN_RATE_FIELDS = {
     "margin_rate_long": ("ths_contract_long_deposit_future", 100),
     "margin_rate_short": ("ths_contract_short_deposit_future", 100),
-    "hedge_margin_rate_long": ("ths_hedging_contract_long_deposit_future", 1),
-    "hedge_margin_rate_short": ("ths_hedging_contract_short_deposit_future", 1),
 }
 BASIC_DAY_FIELDS.update(
     {name: (field, ("TD",), "ratio") for name, (field, _) in MARGIN_RATE_FIELDS.items()}

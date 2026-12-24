@@ -25,10 +25,9 @@ DAY_FIELDS = (
     "multiplier",
     "margin_rate_long",
     "margin_rate_short",
-    "hedge_margin_rate_long",
-    "hedge_margin_rate_short",
 )
-OPTIONAL_DAY_FIELDS = ("margin_rate",)
+# Not supplied by iFinD: reported missing on every row.
+OPTIONAL_DAY_FIELDS = ("margin_rate", "hedge_margin_rate_long", "hedge_margin_rate_short")
 
 Nonnegative = Annotated[Number, Field(ge=0)]
 Positive = Annotated[Number, Field(gt=0)]
@@ -208,8 +207,8 @@ class ContractDayRow(_Payload):
     margin_rate: Positive | None = None
     margin_rate_long: Positive | None
     margin_rate_short: Positive | None
-    hedge_margin_rate_long: Positive | None
-    hedge_margin_rate_short: Positive | None
+    hedge_margin_rate_long: Positive | None = None
+    hedge_margin_rate_short: Positive | None = None
     availability: dict[str, AwareDatetime | None]
     provenance: dict[str, FieldSource]
     missing: dict[str, Literal["missing", "unsupported"]]

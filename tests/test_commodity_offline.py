@@ -115,8 +115,6 @@ def test_history_parser_preserves_fields_provenance_and_acquisition_clock(contra
         "multiplier",
         "margin_rate_long",
         "margin_rate_short",
-        "hedge_margin_rate_long",
-        "hedge_margin_rate_short",
     }
     assert set(row.availability) == set(DAY_FIELDS)
 
