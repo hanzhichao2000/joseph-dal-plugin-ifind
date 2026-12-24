@@ -1,6 +1,6 @@
 import pytest
 from joseph_dal.futures_universe import FuturesUniverseFilter
-from joseph_dal.universe_filter import Resolved, activate_filters
+from joseph_dal.universe_filter import activate_filters
 
 from joseph_dal_ifind.universe import IfindFuturesUniverseFilter
 
@@ -19,13 +19,7 @@ def test_futures_filters_cannot_be_activated_together(names):
         activate_filters(names)
 
 
-def test_ifind_adapter_normalizes_resolved_symbol(monkeypatch):
-    original = Resolved("IF2612.CFE", "receipt")
-
-    def resolve(self, day, previous_day, admitted_inputs, selector, instance, config):
-        return original
-
-    monkeypatch.setattr(FuturesUniverseFilter, "resolve", resolve)
-    result = IfindFuturesUniverseFilter().resolve(None, None, {}, "CFFEX.IF*1", "instance", {})
-
-    assert result == Resolved("CFFEX.IF2612", "receipt")
+def test_ifind_uses_dal_selection_and_explanation():
+    plugin = activate_filters(["ifind_futures"])["ifind_futures"]
+    assert type(plugin).resolve is FuturesUniverseFilter.resolve
+    assert type(plugin).explain_window is FuturesUniverseFilter.explain_window

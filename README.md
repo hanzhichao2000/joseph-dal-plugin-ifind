@@ -88,8 +88,10 @@ revisions and cache entries, and the five-minute source identity and rows are un
 
 ### Entry-point inventory
 
-Kept row providers are the eleven IDs in the table above. The independent
-`ifind_futures` universe-filter entry point is unchanged.
+Kept row providers are the eleven IDs in the table above. The `ifind_futures`
+entry point keeps existing configurations working. It inherits contract selection,
+symbol normalization and window explanations from the DAL futures filter. Activate
+either `futures` or `ifind_futures` in a given run. Both own the same selectors.
 
 Dropped provider entry points: `ifind` (legacy DataProvider), `ifind_futures_replay`,
 `ifind_index_constituents_live` and `ifind_stock_bars`. There is no replacement
