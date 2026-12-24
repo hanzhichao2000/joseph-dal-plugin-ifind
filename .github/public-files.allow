@@ -33,6 +33,7 @@ tests/test_contract_bars_intervals.py
 tests/test_contract_day.py
 tests/test_daily_quotes.py
 tests/test_execution_costs.py
+tests/test_execution_costs_from_binding.py
 tests/test_index_constituents.py
 tests/test_index_identity.py
 tests/test_legacy_cache_not_merged.py
@@ -42,7 +43,9 @@ tests/test_member_series.py
 tests/test_new_format_warm.py
 tests/test_old_cache_upgrade_first_cold.py
 tests/test_physical_cells_without_plan.py
+tests/test_product_batch_from_binding.py
 tests/test_providers.py
 tests/test_row_fetch.py
 tests/test_sector_catalog.py
+tests/test_shfe_rb_example.py
 uv.lock

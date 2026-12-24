@@ -33,6 +33,7 @@ from .contract_day import (
     CANONICAL_PRODUCT,
     DAY_FIELDS,
     SHANGHAI,
+    bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
     contract_product,
@@ -120,11 +121,16 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             raise ValueError("expected dated future-bar product or canonical physical cells")
         if isinstance(cell.symbol, str):
             reject_bare_product(cell.symbol)
-        reject_commodity_product_batch(cell.symbol)
         contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
+        if bound_vendor_contracts(cell) is None:
+            reject_commodity_product_batch(cell.symbol)
         if CANONICAL_PRODUCT.fullmatch(cell.symbol):
-            if not contracts or any(not code.endswith(".CFE") for code in contracts):
+            if not contracts or (
+                bound_vendor_contracts(cell) is None
+                and any(not code.endswith(".CFE") for code in contracts)
+            ):
                 raise ValueError("commodity product-batch cells are unsupported")
+            defer = defer or any(not code.endswith(".CFE") for code in contracts)
             if any(canonical_contract_product(code) != cell.symbol for code in contracts):
                 raise ValueError("contracts must match the requested product")
         else:
@@ -165,9 +171,18 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             if all(code.endswith(".CFE") for code in contracts)
             else {}
         )
-        samples = client.fetch_contract_days(
-            cell.day, contracts, historical_database=historical_database
-        )
+        if all(code.endswith(".CFE") for code in contracts):
+            samples = client.fetch_contract_days(
+                cell.day, contracts, historical_database=historical_database
+            )
+        else:
+            samples = tuple(
+                sample
+                for code in contracts
+                for sample in client.fetch_contract_days(
+                    cell.day, (code,), historical_database=historical_database
+                )
+            )
         if {sample.contract for sample in samples} != set(contracts) or len(samples) != len(
             contracts
         ):

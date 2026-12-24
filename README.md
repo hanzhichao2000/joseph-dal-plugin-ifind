@@ -15,7 +15,7 @@ use canonical identities such as `SHFE.rb2503` and `DCE.m2503`, mapped to upperc
 codes with the correct suffix. The trade date must be strictly before the Shanghai current
 date, `historical_database` must be false, and each physical cell maps and fetches only
 its own contract directly from its canonical symbol (no `contracts_by_day` membership
-requirement). Other products, product-batch commodity cells, commodity catalog
+requirement). Other products, product-batch commodity cells without a DAL binding, commodity catalog
   paths outside the explicit iFinD sector mode, execution costs and minute commodity paths
   remain rejected. CFFEX product-batch demands use the exchange-qualified product cell
   (`CFFEX.IF`), physical cells use canonical physical symbols, and commodity physical
@@ -108,8 +108,11 @@ identity; see the migration section below.
 
 - `contracts_by_day`: optional object mapping canonical ISO dates to nonempty unique
   lists of physical vendor contract codes, for example
-  `{"2025-01-02": ["IF2501.CFE"]}`. Product-batch cells (`CFFEX.IF`) on
-  `ifind_contract_day` and `ifind_contract_bars` still require this plan: the plan must
+  `{"2025-01-02": ["IF2501.CFE"]}`. When DAL supplies a request-scoped contract binding
+  (`joseph_dal.current_contract_binding()`), product-batch cells on `ifind_contract_day`
+  and `ifind_contract_bars` and day-only `ifind_execution_costs` cells fetch exactly the
+  bound canonical contracts and ignore this plan. Without a binding entry for the cell,
+  product-batch cells (`CFFEX.IF`) still require this plan: the plan must
   be nonempty, contain the cell day and list at least one matching CFFEX contract for
   the product. Physical daily and minute cells map directly to their single vendor
   contract via `vendor_contract_from_canonical` and `validate_daily_contract` without
@@ -122,7 +125,8 @@ identity; see the migration section below.
   symbol and reject product batches. An absent or empty plan is accepted at discovery and
   fails at fetch only when a product-batch bar or minute cell is requested, with a
   readable error naming `contracts_by_day`. `execution-costs` cells remain day-only and
-  still require `contracts_by_day` for every requested day.
+  still require `contracts_by_day` for every requested day unless a binding supplies the
+  contracts.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars; seconds or microseconds are rejected. Defaults are
   `09:30` and `15:00`; both must align to the grid of the requested cell interval (whole
@@ -318,6 +322,19 @@ product field), so their source identities are unchanged. Legacy bare-product an
 - stay readable only with the earlier plugin build that wrote them (explicit legacy pins
   under the new build are refused on identity mismatch). Named incompatibility diagnostics
   for legacy pins and `local_first` candidates belong to DAL's admission layer.
+
+Bound contracts are mapped to vendor codes before any credential use or vendor call; a
+bound contract that cannot be mapped, or that does not belong to the requested product,
+fails the fetch and is named in the error. Product rows carry canonical `product` and
+`subject` with the physical contract in `symbol`; minute product cells honor the cell
+interval (1 or 5). Daily bars for a bound commodity product (`SHFE.rb`) are fetched one
+vendor request per contract. Bound minute bars and execution costs stay CFFEX-only, and
+a bound commodity contract there is refused before any call. A binding does not change
+any source identity, so plan-based and physical revisions are unaffected. Missing fields
+are reported only through `missing`; there is no recovery loop in the plugin.
+`tests/test_shfe_rb_example.py` is an offline `SHFE.rb` multi-contract example (cold, warm,
+partial, conflicting binding, still-missing fields and offline `strict_local`) using
+synthetic fixtures.
 
 For direct physical-cell acquisition, physical daily and minute cells no longer read
 `contracts_by_day` at fetch time: their vendor contract comes from the canonical cell

@@ -34,6 +34,7 @@ from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClie
 from .contract_day import (
     CANONICAL_PRODUCT,
     SHANGHAI,
+    bound_vendor_contracts,
     canonical_contract_product,
     contract_product,
     reject_bare_product,
@@ -254,7 +255,8 @@ def _create_contract_day(
         for cell in cells:
             if isinstance(cell.symbol, str):
                 reject_bare_product(cell.symbol)
-            reject_commodity_product_batch(cell.symbol)
+            if bound_vendor_contracts(cell) is None:
+                reject_commodity_product_batch(cell.symbol)
         contracts_by_cell = {}
         for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
             if (
@@ -267,7 +269,12 @@ def _create_contract_day(
                     "expected dated future-bar product or canonical physical cells "
                     "such as CFFEX.IF2612"
                 )
-            if CANONICAL_PRODUCT.fullmatch(cell.symbol):
+            bound = bound_vendor_contracts(cell)
+            if bound is not None:
+                if not bound:
+                    raise ValueError(f"no bound contracts for {cell.symbol} on {cell.day}")
+                contracts_by_cell[cell] = bound
+            elif CANONICAL_PRODUCT.fullmatch(cell.symbol):
                 if not plan:
                     raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
                 day_contracts = plan.get(cell.day)
@@ -474,7 +481,8 @@ def _create_contract_bars(
         for cell in cells:
             if isinstance(cell.symbol, str):
                 reject_bare_product(cell.symbol)
-            reject_commodity_product_batch(cell.symbol)
+            if bound_vendor_contracts(cell) is None:
+                reject_commodity_product_batch(cell.symbol)
         demands = []
         for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
             if (
@@ -490,7 +498,17 @@ def _create_contract_bars(
                     f"got interval {cell.interval!r}"
                 )
             bounds = _session_bounds(cell.day, start, end, cell.interval)
-            if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
+            bound = bound_vendor_contracts(cell)
+            if bound is not None:
+                if not bound:
+                    raise ValueError(f"no bound contracts for {cell.symbol} on {cell.day}")
+                for vendor in bound:
+                    validate_daily_contract(
+                        cell.day, vendor, historical_database=historical_database
+                    )
+                    _require_cffex_production(vendor)
+                demands.append((cell, bound, bounds))
+            elif re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
                 if not plan:
                     raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
                 day_contracts = plan.get(cell.day)
