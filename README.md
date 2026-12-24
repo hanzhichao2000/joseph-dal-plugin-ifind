@@ -14,11 +14,11 @@ single-day physical-contract slice for SHFE `rb`/`ag` and DCE `m`/`cs`. Commodit
 use canonical identities such as `SHFE.rb2503` and `DCE.m2503`, mapped to uppercase vendor
 codes with the correct suffix. The trade date must be strictly before the Shanghai current
 date, `historical_database` must be false, and each physical cell maps and fetches only
-its own contract directly from its canonical symbol (no `contracts_by_day` membership
+its own contract directly from its canonical symbol (no plan setting or binding
 requirement). Other products, product-batch commodity cells without a DAL binding, commodity catalog
-  paths outside the explicit iFinD sector mode, execution costs and minute commodity paths
+  paths outside the explicit iFinD sector mode, execution costs without a day binding and minute commodity paths
   remain rejected. CFFEX product-batch demands use the exchange-qualified product cell
-  (`CFFEX.IF`), physical cells use canonical physical symbols, and commodity physical
+  (`CFFEX.IF`) together with a DAL catalog binding, physical cells use canonical physical symbols, and commodity physical
   cells keep their canonical physical selection rules with canonical exchange-qualified
   `product` on rows.
 
@@ -66,11 +66,11 @@ matching `joseph_dal.providers` entry points that resolve the same objects. All 
 | Provider ID | Capability | Transport | Optional settings |
 | --- | --- | --- | --- |
 | `ifind_calendar` | `trading-calendar` | live, file | `marketcode` |
-| `ifind_contract_day` | `future-bar` | live, file | `contracts_by_day`, `historical_database` |
+| `ifind_contract_day` | `future-bar` | live, file | `historical_database` |
 | `ifind_contract_catalog` | `future-contract-catalog` | live, file | `source`, `historical_database`, `trusted_cffex_http`, `reuse_history_archive` |
 | `ifind_contract_observation` | `contract-observation` | live, file | `historical_database` |
-| `ifind_execution_costs` | `execution-costs` | live, file | `contracts_by_day`, `historical_database` |
-| `ifind_contract_bars` | `future-bar-minute` | live, file | `contracts_by_day`, `session_start`, `session_end`, `historical_database` |
+| `ifind_execution_costs` | `execution-costs` | live, file | `historical_database` |
+| `ifind_contract_bars` | `future-bar-minute` | live, file | `session_start`, `session_end`, `historical_database` |
 | `ifind_index_bars` | `spot-bar-minute` | live, file | `session_start`, `session_end`, `historical_database` |
 | `ifind_contract_authority` | `future-contract-authority` | file | none |
 | `ifind_index_daily_bars` | `spot-bar` | live, file | none |
@@ -103,27 +103,29 @@ receipts and lineage.
 
 Settings are JSON-friendly and optional during discovery. Source identity includes
 row-affecting semantic settings such as session bounds, `historical_database`, product
-identity version and commodity mapping, and also `contracts_by_day` for
-`ifind_execution_costs`, `ifind_contract_day` and `ifind_contract_bars`. Physical cells
-do not read `contracts_by_day` at fetch time even though it is hashed into source
-identity; see the migration section below.
+identity version and commodity mapping. For `ifind_execution_costs`,
+`ifind_contract_day` and `ifind_contract_bars`, source identity also carries a fixed
+`"contracts_by_day": null` placeholder so existing no-plan source identities are
+unchanged; see the migration section below.
 
-- `contracts_by_day`: optional object mapping canonical ISO dates to nonempty unique
-  lists of physical vendor contract codes, for example
-  `{"2025-01-02": ["IF2501.CFE"]}`. When DAL supplies a request-scoped contract binding
-  (`joseph_dal.current_contract_binding()`), product-batch cells on `ifind_contract_day`
-  and `ifind_contract_bars` and day-only `ifind_execution_costs` cells fetch exactly the
-  bound canonical contracts and ignore this plan. Without a binding entry for the cell,
-  product-batch cells (`CFFEX.IF`) still require this plan: the plan must
-  be nonempty, contain the cell day and list at least one matching CFFEX contract for
-  the product. Physical daily and minute cells map directly to their single vendor
-  contract via `vendor_contract_from_canonical` and `validate_daily_contract` without
-  any `contracts_by_day` presence or membership lookup. Minute bars and execution
-  costs remain CFFEX-only. Daily bars accept a DAL-bound commodity product such as
-  `SHFE.rb` or a supported physical cell such as `SHFE.rb2503`. Without a binding,
-  commodity product cells are rejected. Raw vendor codes such as `IF2501.CFE` belong
-  in the optional plan, never in cell identities. Day-only execution costs need a
-  binding or a plan entry for each requested day.
+- `contracts_by_day` is retired. It is accepted as an argument name only to diagnose
+  old configurations. Any non-`None` value, including an empty mapping `{}`, fails
+  with `ValueError` during provider creation before credentials or vendor calls:
+  `contracts_by_day is retired; use DAL catalog binding for product/day-only cost cells or canonical physical cells for direct daily/minute acquisition`.
+  Omit the setting entirely after migrating. There is no plan parsing and no plan
+  fallback.
+- Contract selection uses DAL's request-scoped catalog binding
+  (`joseph_dal.current_contract_binding()`) for product cells and day-only cost cells:
+  product-batch cells on `ifind_contract_day` and `ifind_contract_bars` (`CFFEX.IF`)
+  and day-only `ifind_execution_costs` cells require a binding with a nonempty entry
+  for that cell. Without a binding or without a cell entry they fail before
+  credentials. Physical daily and minute cells map directly to their single vendor
+  contract via `vendor_contract_from_canonical` and `validate_daily_contract` with no
+  binding and no plan lookup, including on a contract's listing day. Minute bars and
+  execution costs remain CFFEX-only. Daily bars accept a DAL-bound commodity product
+  such as `SHFE.rb` or a supported physical cell such as `SHFE.rb2503`. Commodity
+  product cells without a binding are rejected. Raw vendor codes such as
+  `IF2501.CFE` are never accepted as cell identities.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars; seconds or microseconds are rejected. Defaults are
   `09:30` and `15:00`; both must align to the grid of the requested cell interval (whole
@@ -177,32 +179,83 @@ For a Batch request with catalog bindings, omit `contracts_by_day`. DAL derives 
 contracts for the requested trading day. The plugin maps those contracts to vendor
 codes. This acquisition step does not select a main contract.
 
-The following standalone ingest example supplies an explicit plan because it has
-no catalog binding:
+Standalone `joseph-dal ingest` supports physical daily and minute cells (and other
+non-binding cells such as index bars) with no plan setting. Product cells and day-only
+cost cells require a DAL catalog binding, which standalone `joseph-dal ingest` does not
+supply; acquire those through DAL preflight or admission with a binding. The following
+standalone ingest configuration has no `contracts_by_day`:
 
 ```json
 {"dal":{"providers":{
-  "ifind_contract_day":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"historical_database":true},
-  "ifind_execution_costs":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"historical_database":true},
-  "ifind_contract_bars":{"contracts_by_day":{"2025-01-02":["IF2501.CFE"]},"session_start":"09:30","session_end":"15:00"},
+  "ifind_contract_day":{"historical_database":true},
+  "ifind_contract_bars":{"session_start":"09:30","session_end":"15:00"},
   "ifind_index_bars":{"session_start":"09:30","session_end":"15:00"},
   "ifind_index_constituents":{"index_codes":{"000016.SH":"000016.SH"}},
   "ifind_member_positions":{"paths":["retained/member.json"],"mapping":{"2025-01-02":"IH2501"},"qualification_digest":"0000000000000000000000000000000000000000000000000000000000000000"}
 }}}
 ```
 
-DAL ingest publishes the provider's rows through its standard layout:
+DAL ingest publishes physical rows through its standard layout:
 
 ```sh
-joseph-dal ingest --provider ifind_execution_costs --capability execution-costs \
-  --source-data source.json --cells '[{"day":"2025-01-02","symbol":null}]'
+joseph-dal ingest --provider ifind_contract_day --capability future-bar \
+  --source-data source.json --cells '[{"day":"2025-01-02","symbol":"CFFEX.IF2612"}]'
+
+joseph-dal ingest --provider ifind_contract_bars --capability future-bar-minute \
+  --source-data source.json --cells '[{"day":"2025-01-02","symbol":"CFFEX.IF2612","interval":5}]'
 ```
 
 Minute cells require the explicit interval:
-`'[{"day":"2025-01-02","symbol":"CFFEX.IF","interval":5}]'` for product contract bars,
 `'[{"day":"2025-01-02","symbol":"CFFEX.IF2612","interval":5}]'` for direct physical contract
-bars without a plan (interval `1` requests one-minute contract bars), or `'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for
-index bars.
+bars (interval `1` requests one-minute contract bars), or `'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for
+index bars. A product minute cell such as `CFFEX.IF` uses the same interval field but
+must be fetched with a DAL catalog binding rather than standalone plan-less ingest.
+
+To migrate an old plan to a DAL catalog binding with existing DAL APIs, build a
+`ContractBinding` from the product/day contract roster (or let DAL catalog admission
+derive it from `future-contract-catalog`) and pass it to `select_preflight`:
+
+```python
+from datetime import date
+from pathlib import Path
+
+from joseph_dal import CoverageCell, discover_batch_providers, select_preflight
+from joseph_dal.contract_binding import ContractBinding
+from joseph_dal.schemas import default_registry
+
+import joseph_dal_ifind.providers as ifind_providers
+
+day = date(2025, 1, 2)
+registrations = discover_batch_providers(
+    [ifind_providers],
+    provider_ids={"ifind_contract_day"},
+    schemas=default_registry(),
+    provider_settings={"ifind_contract_day": {"historical_database": True}},
+    controlled=True,
+)
+# Canonical physical contracts bound for this product/day (no vendor plan codes).
+binding = ContractBinding(by_product_day={("CFFEX.IF", day): ("CFFEX.IF2501",)})
+_, result = select_preflight(
+    {CoverageCell("future-bar", day, "CFFEX.IF")},
+    ["ifind_contract_day"],
+    registrations,
+    work_dir=Path("dal-binding-work"),
+    contract_binding=binding,
+    persist_manifest=False,
+)
+day_reg = registrations["ifind_contract_day"]
+rows = [
+    row
+    for rev in result.revisions
+    for _, _, row in day_reg.provider.iter_events(rev.revision, "future-bar")
+]
+```
+
+For day-only execution costs, bind by day instead, for example
+`ContractBinding(by_day={day: ("CFFEX.IF2501",)})` with a day cell
+`CoverageCell("execution-costs", day, None)` and provider `ifind_execution_costs`.
+Explicit DAL revision pins read existing revisions offline via `strict_local` without
+calling a vendor or resolving credentials.
 
 ## Row semantics
 
@@ -210,13 +263,13 @@ index bars.
   (`CFFEX.IF2612`), canonical exchange-qualified `product` (`CFFEX.IF`, or `SHFE.rb` for
   restricted commodity rows), OHLC, volume, open interest, settlement, lifecycle dates,
   multiplier and directional margin rates (below). A canonical product-batch cell (`CFFEX.IF`) returns
-  rows for every configured contract of that product/day, with `subject` and `product`
+  rows for every DAL-bound contract of that product/day, with `subject` and `product`
   both equal to `CFFEX.IF` and `row.symbol` set to the canonical physical identity;
   multiple rows per product cell are supported by DAL row storage. A canonical physical
   cell (`CFFEX.IF2612`) returns exactly one row with `row.symbol == cell.symbol`, canonical
   `product` (`CFFEX.IF`) and no `subject` marker, so `cell_key` maps it to the physical
   cell while product rows map to the product cell. Physical cells fetch their one mapped
-  vendor contract directly without `contracts_by_day`, including on a contract's listing
+  vendor contract directly from the cell symbol, including on a contract's listing
   day; the provider performs no catalog read, selection or look-ahead filtering. Raw
   vendor symbols (`IF2612.CFE`) are
   not accepted as demand identities. Turnover is probed separately: a positive vendor amount is
@@ -275,10 +328,10 @@ index bars.
 - `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` (canonical
   physical symbol such as `CFFEX.IF2612`), explicit `interval` (1 or 5, as requested) and OHLCV. In `historical_database` mode
   one-minute rows keep the same bar-end clock convention as five-minute rows. A canonical
-  CFFEX product cell (`CFFEX.IF`) fetches its configured plan contracts and emits rows
+  CFFEX product cell (`CFFEX.IF`) fetches its DAL-bound contracts (interval 1 or 5) and emits rows
   with canonical `subject` and `product` (`CFFEX.IF`) and `cell_key` mapping to the
   canonical minute product cell. A canonical physical cell (`CFFEX.IF2612`) fetches that
-  one vendor contract directly without `contracts_by_day` and emits rows with `symbol`
+  one vendor contract directly from the cell symbol and emits rows with `symbol`
   and `instrument` equal to the physical symbol, canonical `product` (`CFFEX.IF`) and no
   `subject` marker, so `cell_key` maps them to the physical minute cell. Minute transport
   is CFFEX-only; session bounds and `historical_database` clock conventions apply to both
@@ -331,21 +384,22 @@ product rows are canonical exchange-qualified strings. Physical daily rows keep 
 physical `symbol` cell key and now carry canonical `product` (for example `CFFEX.IF` instead
 of `IF` on CFFEX physical rows, and `SHFE.rb` instead of `RB` on SHFE physical rows).
 
-For the canonical product-key migration, physical daily rows and minute rows changed
-identity/content under their `contracts_by_day` source digest, so
-`ifind_contract_day` and `ifind_contract_bars` also folded `product_identity_version`
-(`exchange-qualified-product-v1`) into their `source_identity` digests (alongside the
-`COMMODITY_MAPPING_VERSION`-fed commodity history identity).
-Catalog and contract-observation rows already used canonical cell/product keys (or no
-product field), so their source identities are unchanged. Legacy bare-product and legacy
-`product='IF'` physical revisions written by earlier builds have a different `source` and:
+`ifind_contract_day` and `ifind_contract_bars` fold `product_identity_version`
+(`exchange-qualified-product-v1`), `cell_source_version`
+(`direct-physical-cells-v1`), `historical_database` and the `COMMODITY_MAPPING_VERSION`-fed
+commodity history identity (daily) or `session_start`/`session_end` (minute) into their
+`source_identity` digests. Catalog and contract-observation rows use canonical
+cell/product keys (or no product field). Legacy bare-product, legacy `product='IF'`
+physical and plan-bound revisions written by earlier builds have a different `source`
+and:
 
-- never cover a canonical demand under `local_first` discovery and are never merged with
-  new-format rows;
-- are never rewritten by this plugin;
-- stay readable only with the earlier plugin build that wrote them (explicit legacy pins
-  under the new build are refused on identity mismatch). Named incompatibility diagnostics
-  for legacy pins and `local_first` candidates belong to DAL's admission layer.
+- never cover a no-plan demand under `local_first` discovery and are never merged with
+  no-plan rows;
+- are never rewritten, repaired or deleted by this plugin;
+- stay readable only with the plugin build/source identity that wrote them (explicit
+  legacy pins under this build are refused on revision identity mismatch). Named
+  incompatibility diagnostics for legacy pins and `local_first` candidates belong to
+  DAL's admission layer.
 
 Bound contracts are mapped to vendor codes before any credential use or vendor call; a
 bound contract that cannot be mapped, or that does not belong to the requested product,
@@ -354,39 +408,45 @@ fails the fetch and is named in the error. Product rows carry canonical `product
 interval (1 or 5). Daily bars for a bound commodity product (`SHFE.rb`) are fetched one
 vendor request per contract. Bound minute bars and execution costs stay CFFEX-only, and
 a bound commodity contract there is refused before any call. A binding does not change
-any source identity, so plan-based and physical revisions are unaffected. Missing fields
-are reported only through `missing`; there is no recovery loop in the plugin.
-`tests/test_shfe_rb_example.py` is an offline `SHFE.rb` multi-contract example (cold, warm,
-partial, conflicting binding, still-missing fields and offline `strict_local`) using
-synthetic fixtures.
+any source identity. Missing fields are reported only through `missing`; there is no
+recovery loop in the plugin. `tests/test_shfe_rb_example.py` is an offline `SHFE.rb`
+multi-contract example (cold, warm, partial, conflicting binding, still-missing fields
+and offline `strict_local`) using synthetic fixtures.
 
-For direct physical-cell acquisition, physical daily and minute cells no longer read
-`contracts_by_day` at fetch time: their vendor contract comes from the canonical cell
-symbol, with no plan presence, day or membership lookup. CFFEX product cells use the DAL
-binding first and consult `contracts_by_day` only when that cell has no binding. Both
-`ifind_contract_day` and `ifind_contract_bars` keep `contracts_by_day` in their
-`source_identity` digest and also fold in `cell_source_version`
-(`direct-physical-cells-v1`) alongside `product_identity_version`
-(`exchange-qualified-product-v1`), `historical_database`, `commodity_history` mapping
-identity (daily) and `session_start`/`session_end` (minute). Keeping the plan in the
-digest ensures different product plans never share a source identity, merge product
-coverage or satisfy each other's pins in a shared cache.
+### `contracts_by_day` retirement and cache/pin compatibility
 
-Adding `cell_source_version` is a one-time source-identity invalidation for daily and
-minute caches: every previously written daily or minute revision under an earlier
-plan-bound or bare-product source digest (including canonical `product` rows and
-physical rows fetched under a plan) fails source equality under this build. Consequently:
+`contracts_by_day` is retired for `ifind_contract_day`, `ifind_contract_bars` and
+`ifind_execution_costs`. Passing any non-`None` value (even `{}`) fails with one
+migration diagnostic before credentials or vendor calls. Product cells and day-only
+execution costs now require `current_contract_binding()` with a matching entry;
+physical daily and minute cells map directly from their canonical symbol. The
+plan parser and every plan fallback branch are removed.
 
-- legacy cached revisions are never read under or merged with the new source, and are
-  never rewritten or deleted by this plugin;
-- explicit legacy pins are refused on revision identity mismatch under this build and
-  stay readable only with the plugin build that wrote them;
-- unpinned `local_first` demand misses legacy plan-bound entries, fetches once cold under
-  the new identity and then serves warm from the new revision;
-- physical cells with unchanged plan and semantic settings reuse warm cache normally.
-  Because `contracts_by_day` remains in the spec-level digest,
-  adding unrelated plan days also changes `source` and refetches physical rows once under
-  the new identity rather than reusing the previous plan's cached revision.
+No-plan source identity is preserved exactly. All three factories keep the identity
+key `contracts_by_day` with JSON `null` (`None`) in their `source_identity` input and
+do not apply a global identity bump. With default settings (and default
+`historical_database=false` / session bounds for bars), the source identities are:
+
+- `ifind_contract_day`:
+  `ifind_contract_day:0f59d5d53c364f904c6ca667b1021211e6260f78af78318e2cf7fd1931df7944`
+- `ifind_contract_bars`:
+  `ifind_contract_bars:3a52fc43ba6e4c7062f71e094a3853ff829cb9106addf9baa20283fb5878dc2b`
+- `ifind_execution_costs`:
+  `ifind-execution-costs:728f1fa56e3e0bf51d480277c6113493126d71a050f1827bdfddabb6ba43b986`
+
+Existing no-plan cached revisions therefore warm-serve without a cold start, and
+cold/warm/day-expansion behavior is unchanged. Old plan-based source digests included
+the non-null plan and differ from these no-plan digests:
+
+- unpinned `local_first` no-plan demand never merges or reuses an old plan-source
+  revision; it fetches once cold under the unchanged no-plan source and then serves
+  warm from it;
+- old pin files, expected records, receipts and revision payloads are never rewritten
+  or repaired by this build;
+- explicit old plan-source pins are refused on revision identity mismatch under this
+  build and remain readable only with the writing build's original source identity;
+- `strict_local` pinned reads make no network or vendor calls and do not resolve
+  credentials.
 
 ## Contract authority
 

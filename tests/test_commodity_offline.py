@@ -304,7 +304,7 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     monkeypatch.setattr(IfindClient, "_query", query)
     canonical = canonical_physical_symbol(contract)
     settings = {
-        "ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): [contract]}},
+        "ifind_contract_day": {},
         "ifind_contract_observation": {},
     }
     daily_registration = discover("ifind_contract_day", settings)
@@ -406,10 +406,7 @@ def test_commodity_missing_amount_is_not_estimated_and_fails_admission_closed(
     assert row["settle"] is None
     assert {"amount", "settle"} <= set(row["missing"])
 
-    registration = discover(
-        "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]}}},
-    )
+    registration = discover("ifind_contract_day", {"ifind_contract_day": {}})
     with pytest.raises(GapError) as exc:
         ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
     assert exc.value.gaps == {cell}
@@ -424,10 +421,7 @@ def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path
         return response("M2503.DCE")
 
     monkeypatch.setattr(IfindClient, "_query", query)
-    registration = discover(
-        "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]}}},
-    )
+    registration = discover("ifind_contract_day", {"ifind_contract_day": {}})
     cell = CoverageCell(FUTURE_BAR, DAY, "DCE.m2503")
     providers = {"ifind_contract_day": registration}
     first = select_preflight(
@@ -454,7 +448,7 @@ def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path
     assert identity == provider_module._digest_identity(
         "ifind_contract_day",
         {
-            "contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]},
+            "contracts_by_day": None,
             "historical_database": False,
             "commodity_history": source,
             "product_identity_version": provider_module.PRODUCT_IDENTITY_VERSION,

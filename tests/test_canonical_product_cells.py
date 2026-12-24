@@ -7,6 +7,7 @@ from joseph_dal.capability_ids import (
     FUTURE_BAR_MINUTE,
     FUTURE_CONTRACT_CATALOG,
 )
+from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
 from test_providers import Vendor, discover, ingest_and_stream, make_enumeration
 
 from joseph_dal_ifind import client as client_module
@@ -18,7 +19,7 @@ from joseph_dal_ifind.row_fetch import fetch_bars, fetch_contract_day
 
 DAY = date(2026, 12, 4)
 CODES = ("IF2612.CFE", "IF2701.CFE")
-PLAN = {DAY.isoformat(): list(CODES)}
+BINDING = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")})
 
 
 def _forbid_transport(monkeypatch):
@@ -33,10 +34,11 @@ def test_canonical_daily_product_cell_round_trip(monkeypatch, tmp_path):
     _forbid_transport(monkeypatch)
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {"ifind_contract_day": {"contracts_by_day": PLAN, "historical_database": True}}
+    settings = {"ifind_contract_day": {"historical_database": True}}
     reg = discover("ifind_contract_day", settings)
     cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
-    result, events = ingest_and_stream(reg, FUTURE_BAR, {cell}, tmp_path, expected_events=2)
+    with contract_binding_scope(BINDING):
+        result, events = ingest_and_stream(reg, FUTURE_BAR, {cell}, tmp_path, expected_events=2)
     revision = result.revisions[0].revision
     assert reg.provider.coverage(revision).cells == {cell}
     assert {row["symbol"] for row in events} == {"CFFEX.IF2612", "CFFEX.IF2701"}
@@ -51,7 +53,7 @@ def test_physical_cell_keeps_physical_key_and_canonical_product(monkeypatch, tmp
     _forbid_transport(monkeypatch)
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {"ifind_contract_day": {"contracts_by_day": PLAN, "historical_database": True}}
+    settings = {"ifind_contract_day": {"historical_database": True}}
     reg = discover("ifind_contract_day", settings)
     physical_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
     product_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
@@ -72,10 +74,13 @@ def test_canonical_minute_product_cell_round_trip(monkeypatch, tmp_path):
     _forbid_transport(monkeypatch)
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {"ifind_contract_bars": {"contracts_by_day": PLAN, "historical_database": True}}
+    settings = {"ifind_contract_bars": {"historical_database": True}}
     reg = discover("ifind_contract_bars", settings)
     cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
-    result, events = ingest_and_stream(reg, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=4)
+    with contract_binding_scope(BINDING):
+        result, events = ingest_and_stream(
+            reg, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=4
+        )
     revision = result.revisions[0].revision
     assert reg.provider.coverage(revision).cells == {cell}
     assert {row["instrument"] for row in events} == {"CFFEX.IF2612", "CFFEX.IF2701"}
@@ -174,7 +179,7 @@ def test_memory_only_canonical_product_demand(monkeypatch, tmp_path):
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
     reg = discover(
         "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": PLAN, "historical_database": True}},
+        {"ifind_contract_day": {"historical_database": True}},
     )
     cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
     _, result = select_preflight(
@@ -184,6 +189,7 @@ def test_memory_only_canonical_product_demand(monkeypatch, tmp_path):
         work_dir=tmp_path / "memory-work",
         provider_settings={"ifind_contract_day": {"cache": False}},
         persist_manifest=False,
+        contract_binding=BINDING,
     )
     assert result.manifest["mode"] == "memory"
     rows = [row for _, row in result.events()]
@@ -195,15 +201,16 @@ def test_memory_only_canonical_product_demand(monkeypatch, tmp_path):
     ("product", "vendor_instrument"),
     [("SHFE.rb", "RB2503.SHF"), ("DCE.m", "M2503.DCE")],
 )
-@pytest.mark.parametrize("configured", [True, False])
+@pytest.mark.parametrize("historical_database", [True, False])
 def test_commodity_product_batch_cells_refused_by_name_before_credentials(
-    monkeypatch, product, vendor_instrument, configured
+    monkeypatch, product, vendor_instrument, historical_database
 ):
     def forbidden(*a, **k):
         pytest.fail("commodity product-batch refusal touched credentials or client")
 
     monkeypatch.setattr("joseph_api.resolve_auth", forbidden)
     monkeypatch.setattr("joseph_dal_ifind.providers.IfindClient", forbidden)
+    monkeypatch.setattr(client_module, "IfindClient", forbidden)
     monkeypatch.setattr(IfindClient, "_query", forbidden)
     monkeypatch.setattr(client_module, "_post", forbidden)
 
@@ -211,16 +218,8 @@ def test_commodity_product_batch_cells_refused_by_name_before_credentials(
         f"commodity product-batch cell {product} is not yet supported; "
         "use its canonical physical contract cells"
     )
-    day_settings = (
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]}}}
-        if configured
-        else {}
-    )
-    min_settings = (
-        {"ifind_contract_bars": {"contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]}}}
-        if configured
-        else {}
-    )
+    day_settings = {"ifind_contract_day": {"historical_database": historical_database}}
+    min_settings = {"ifind_contract_bars": {"historical_database": historical_database}}
     day_cell = CoverageCell(FUTURE_BAR, DAY, product)
     with pytest.raises(ValueError) as day_exc:
         discover("ifind_contract_day", day_settings).provider.row_spec.fetch(frozenset({day_cell}))

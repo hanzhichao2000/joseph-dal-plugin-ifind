@@ -34,6 +34,7 @@ from joseph_dal.capability_ids import (
     SPOT_BAR_MINUTE,
     TRADING_CALENDAR,
 )
+from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
 from joseph_dal.exceptions import ProviderDiscoveryError, RevisionVerificationError
 from joseph_dal.execution_costs import ExecutionCostInputs
 from joseph_dal.index_constituents import (
@@ -48,7 +49,7 @@ from joseph_dal.row_provider import RowProviderError, RowProviderFactory
 from joseph_dal.schemas import default_registry
 from joseph_dal.streaming import open_stream
 from joseph_dal.verify import admit_receipt_file
-from test_client_economics import CODES, economic_response
+from test_client_economics import economic_response
 from test_member_series import DAY as MEMBER_DAY
 from test_member_series import capture
 
@@ -336,24 +337,22 @@ def test_unconfigured_settings_validate_before_credentials_or_io(
 @pytest.mark.parametrize(
     "provider_id", ["ifind_contract_day", "ifind_contract_bars", "ifind_execution_costs"]
 )
-def test_contract_plan_identity_is_stable_and_rejects_duplicates(provider_id):
-    def source(codes):
-        settings = {provider_id: {"contracts_by_day": {DAY.isoformat(): codes}}}
-        return discover(provider_id, settings).provider.row_spec.source_identity
-
-    codes = ["IF2612.CFE", "IC2612.CFE"]
-    assert source(codes) == source(codes[::-1])
-    assert source(codes) != source(codes[:1])
-    with pytest.raises(ProviderDiscoveryError):
-        source(codes[:1] * 2)
+def test_no_plan_identity_is_stable_across_discoveries(provider_id):
+    first = discover(provider_id, {provider_id: {}}).provider.row_spec.source_identity
+    second = discover(provider_id, {provider_id: {}}).provider.row_spec.source_identity
+    assert first == second
 
 
-def test_invalid_contract_plan_date_preserves_factory_errors():
-    settings = {"contracts_by_day": {"invalid": ["IF2612.CFE"]}}
-    with pytest.raises(ValueError, match="ISO dates"):
-        providers._create_contract_day(credentials=None, **settings)
-    with pytest.raises(TypeError, match="ISO dates"):
-        providers.costs._create(credentials=None, **settings)
+def test_invalid_contract_plan_is_retired_before_factory_parsing():
+    for value in (
+        {"invalid": ["IF2612.CFE"]},
+        {"2026-12-04": ["IF2612.CFE", "IF2612.CFE"]},
+        {},
+    ):
+        with pytest.raises(ValueError, match="contracts_by_day is retired"):
+            providers._create_contract_day(credentials=None, contracts_by_day=value)
+        with pytest.raises(ValueError, match="contracts_by_day is retired"):
+            providers.costs._create(credentials=None, contracts_by_day=value)
 
 
 @pytest.mark.parametrize(
@@ -394,17 +393,14 @@ def test_minute_interval_rejection_via_dal_validation(provider_id, capability, c
 def test_minute_contract_bars_decode_with_explicit_interval(monkeypatch, tmp_path):
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {
-        "ifind_contract_bars": {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_contract_bars": {"historical_database": True}}
     registration = discover("ifind_contract_bars", settings)
     cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
-    result, events = ingest_and_stream(
-        registration, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=2
-    )
+    binding = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612",)})
+    with contract_binding_scope(binding):
+        result, events = ingest_and_stream(
+            registration, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=2
+        )
     revision = result.revisions[0].revision
     assert registration.provider.coverage(revision).cells == {cell}
     assert all(row["interval"] == 5 and row["subject"] == "CFFEX.IF" for row in events)
@@ -440,14 +436,9 @@ def test_minute_index_bars_are_exchange_qualified_and_not_tradable_spot(monkeypa
 def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tmp_path):
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {
-        "ifind_contract_day": {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_contract_day": {"historical_database": True}}
     registration = discover("ifind_contract_day", settings)
-    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
+    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
     _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
     row = events[0]
     assert row["product"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612"
@@ -465,9 +456,7 @@ def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tm
     previous = providers._digest_identity(
         "ifind_contract_day",
         {
-            "contracts_by_day": providers._plan_identity(
-                providers._parse_plan(settings["ifind_contract_day"]["contracts_by_day"])
-            ),
+            "contracts_by_day": {DAY.isoformat(): [CODE]},
             "historical_database": True,
             "commodity_history": providers._commodity_source_identity(),
             "product_identity_version": providers.PRODUCT_IDENTITY_VERSION,
@@ -638,17 +627,14 @@ def day_tz():
 
 def test_execution_costs_provider_rows_reach_cost_inputs(monkeypatch, tmp_path):
     monkeypatch.setattr(IfindClient, "_query", Vendor().query)
-    settings = {
-        "ifind_execution_costs": {
-            "contracts_by_day": {DAY.isoformat(): list(CODES)},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_execution_costs": {"historical_database": True}}
     registration = discover("ifind_execution_costs", settings)
     cell = CoverageCell(EXECUTION_COSTS, DAY, None)
-    result, events = ingest_and_stream(
-        registration, EXECUTION_COSTS, {cell}, tmp_path, expected_events=2
-    )
+    binding = ContractBinding(by_day={DAY: ("CFFEX.IF2612", "CFFEX.IF2701")})
+    with contract_binding_scope(binding):
+        result, events = ingest_and_stream(
+            registration, EXECUTION_COSTS, {cell}, tmp_path, expected_events=2
+        )
     costs = ExecutionCostInputs(result.revisions[0].revision)
     assert costs.fee("CFFEX.IF2612", DAY, datetime(2026, 12, 4, 2, tzinfo=UTC)).rate == 0.000023
     assert all("provenance" in row for row in events)
@@ -850,14 +836,9 @@ def _publish_authority(root, lineage, *, source, capability=FUTURE_CONTRACT_AUTH
 
 def test_authority_admission_binds_lineage_to_admitted_source(monkeypatch, tmp_path):
     monkeypatch.setattr(IfindClient, "_query", Vendor().query)
-    settings = {
-        "ifind_contract_day": {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_contract_day": {"historical_database": True}}
     day_reg = discover("ifind_contract_day", settings)
-    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
+    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
     source = _BatchSource(
         day_reg,
         day_reg.capabilities[FUTURE_BAR],
@@ -1048,17 +1029,7 @@ def test_unverified_commodity_production_requests_fail_before_side_effects(
         lambda *a, **k: pytest.fail("unverified production request used transport"),
     )
     settings = {
-        "ifind_contract_day": {
-            "contracts_by_day": {
-                DAY.isoformat(): [
-                    "IF2612.CFE",
-                    "M2503.DCE",
-                    "RB2503.SHF",
-                    "I2503.DCE",
-                    "CU2503.SHF",
-                ]
-            }
-        },
+        "ifind_contract_day": {},
         "ifind_contract_observation": {},
         "ifind_contract_catalog": {"trusted_cffex_http": True},
     }
@@ -1067,28 +1038,20 @@ def test_unverified_commodity_production_requests_fail_before_side_effects(
         registration.provider.row_spec.fetch(frozenset(cells))
 
 
-@pytest.mark.parametrize("cell_symbol", ["CFFEX.IF2612", "CFFEX.IF"])
-def test_cffex_only_request_ignores_unused_commodity_configuration(
-    monkeypatch, tmp_path, cell_symbol
-):
-    vendor = Vendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    registration = discover(
-        "ifind_contract_day",
-        {
-            "ifind_contract_day": {
-                "contracts_by_day": {DAY.isoformat(): ["IF2612.CFE", "M2503.DCE", "RB2503.SHF"]},
-                "historical_database": True,
-            }
-        },
+def test_commodity_plan_setting_is_rejected_at_discovery_before_credentials(monkeypatch):
+    monkeypatch.setattr(
+        "joseph_api.resolve_auth",
+        lambda *a, **k: pytest.fail("plan discovery resolved credentials"),
     )
-    cell = CoverageCell(FUTURE_BAR, DAY, cell_symbol)
-    _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
-    assert events[0]["symbol"] == "CFFEX.IF2612"
-    if cell_symbol == "CFFEX.IF":
-        assert events[0]["subject"] == "CFFEX.IF"
-    else:
-        assert "subject" not in events[0]
+    with pytest.raises(ProviderDiscoveryError, match="contracts_by_day"):
+        discover(
+            "ifind_contract_day",
+            {
+                "ifind_contract_day": {
+                    "contracts_by_day": {DAY.isoformat(): ["IF2612.CFE", "M2503.DCE", "RB2503.SHF"]}
+                }
+            },
+        )
 
 
 @pytest.mark.parametrize("provider_id", ["ifind_contract_bars", "ifind_execution_costs"])
@@ -1120,12 +1083,7 @@ def test_contract_day_rejects_raw_vendor_symbol_before_credentials(monkeypatch):
         "joseph_api.resolve_auth",
         lambda *a, **k: pytest.fail("raw vendor symbol resolution read credentials"),
     )
-    settings = {
-        "ifind_contract_day": {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_contract_day": {"historical_database": True}}
     registration = discover("ifind_contract_day", settings)
     with pytest.raises(ValueError, match="canonical physical|raw vendor"):
         registration.provider.row_spec.fetch(frozenset({CoverageCell(FUTURE_BAR, DAY, CODE)}))
@@ -1151,10 +1109,7 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
     )
     settings = {
         "ifind_contract_catalog": {"trusted_cffex_http": True},
-        "ifind_contract_day": {
-            "contracts_by_day": {DAY.isoformat(): list(codes)},
-            "historical_database": True,
-        },
+        "ifind_contract_day": {"historical_database": True},
         "ifind_contract_observation": {"historical_database": True},
     }
     registrations = discover_batch_providers(
@@ -1263,9 +1218,11 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
         assert reg.provider.row_spec.cell_key(row) == cell
 
     product_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
-    _, product_rows = ingest_and_stream(
-        reg, FUTURE_BAR, {product_cell}, tmp_path / "product", expected_events=2
-    )
+    binding = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")})
+    with contract_binding_scope(binding):
+        _, product_rows = ingest_and_stream(
+            reg, FUTURE_BAR, {product_cell}, tmp_path / "product", expected_events=2
+        )
     assert {row["symbol"] for row in product_rows} == {"CFFEX.IF2612", "CFFEX.IF2701"}
     assert all(
         row["product"] == "CFFEX.IF" and row["subject"] == "CFFEX.IF" for row in product_rows
@@ -1278,12 +1235,7 @@ def test_authority_required_context_rejects_missing_authority_but_ordinary_read_
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(IfindClient, "_query", Vendor().query)
-    settings = {
-        "ifind_contract_day": {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_contract_day": {"historical_database": True}}
     registration = discover("ifind_contract_day", settings)
     cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
     source = _BatchSource(

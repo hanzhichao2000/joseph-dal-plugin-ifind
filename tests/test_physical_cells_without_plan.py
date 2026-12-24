@@ -11,9 +11,11 @@ from joseph_dal.capability_ids import (
     FUTURE_BAR,
     FUTURE_BAR_MINUTE,
 )
+from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
 from joseph_dal.preflight import SourceSpec, preflight
 from joseph_dal.row_registration import register_row_provider
 from joseph_dal.schemas import default_registry
+from test_client_economics import economic_response
 from test_commodity_offline import response as commodity_response
 from test_legacy_cache_not_merged import tree_digests
 from test_providers import Vendor, discover, ingest_and_stream
@@ -27,6 +29,34 @@ from joseph_dal_ifind.row_fetch import fetch_bars, fetch_contract_day
 DAY = date(2026, 12, 4)
 OTHER_DAY = date(2026, 12, 7)
 PLAN = {DAY.isoformat(): ["IF2612.CFE", "IF2701.CFE"]}
+RETIRED_MESSAGE = (
+    "contracts_by_day is retired; use DAL catalog binding for product/day-only cost cells "
+    "or canonical physical cells for direct daily/minute acquisition"
+)
+BASELINE_NO_PLAN_SOURCES = {
+    "ifind_contract_day": (
+        "ifind_contract_day:0f59d5d53c364f904c6ca667b1021211e6260f78af78318e2cf7fd1931df7944"
+    ),
+    "ifind_contract_bars": (
+        "ifind_contract_bars:3a52fc43ba6e4c7062f71e094a3853ff829cb9106addf9baa20283fb5878dc2b"
+    ),
+    "ifind_execution_costs": (
+        "ifind-execution-costs:728f1fa56e3e0bf51d480277c6113493126d71a050f1827bdfddabb6ba43b986"
+    ),
+}
+# Plan-based source identities written by the pre-retirement build for PLAN with
+# historical_database=True. Hardcoded so this test never derives them from current factories.
+OLD_PLAN_SOURCES = {
+    "ifind_contract_day": (
+        "ifind_contract_day:49fb931c57f8e84013bbd223c3548e5b4ed1d93911fa496c7aef6b0c320f9601"
+    ),
+    "ifind_contract_bars": (
+        "ifind_contract_bars:40c2b546fee5fc520969b9527d07388b43f6db868570e2be120467e0bb070a70"
+    ),
+    "ifind_execution_costs": (
+        "ifind-execution-costs:86f39479047d60ece1b050f5ce1fd680a930f2e7d112fc8015ac04c1feb62d7f"
+    ),
+}
 
 
 class RecordingVendor:
@@ -80,6 +110,10 @@ class RecordingVendor:
             }
         if endpoint == "basic_data_service":
             codes = payload["codes"].split(",")
+            if "ths_transaction_procedure_rate_future" in [
+                item["indicator"] for item in payload.get("indipara", [])
+            ]:
+                return economic_response()
             return {
                 "tables": [
                     {
@@ -114,25 +148,24 @@ def recording_vendor(monkeypatch):
     return vendor
 
 
+@pytest.fixture
+def forbid_credentials_and_transport(monkeypatch):
+    def fail(*a, **k):
+        pytest.fail("validation failure touched credentials, client construction or transport")
+
+    monkeypatch.setattr("joseph_api.resolve_auth", fail)
+    monkeypatch.setattr(providers, "IfindClient", fail)
+    monkeypatch.setattr(client_module, "IfindClient", fail)
+    monkeypatch.setattr(IfindClient, "_query", fail)
+    monkeypatch.setattr(client_module, "_post", fail)
+
+
 @pytest.mark.parametrize("historical_database", [True, False])
-@pytest.mark.parametrize(
-    "plan_setting",
-    [
-        {},
-        {"ifind_contract_day": {"contracts_by_day": {}}},
-        {"ifind_contract_day": {"contracts_by_day": {OTHER_DAY.isoformat(): ["IC2612.CFE"]}}},
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["IF2701.CFE"]}}},
-    ],
-)
-def test_daily_physical_cell_fetches_without_plan_membership(
-    recording_vendor, tmp_path, historical_database, plan_setting
-):
-    settings = {
-        k: {**v, "historical_database": historical_database} for k, v in plan_setting.items()
+def test_daily_physical_cell_fetches_without_plan(recording_vendor, tmp_path, historical_database):
+    provider_settings = {
+        "ifind_contract_day": {"historical_database": historical_database},
     }
-    if not settings:
-        settings = {"ifind_contract_day": {"historical_database": historical_database}}
-    reg = discover("ifind_contract_day", settings)
+    reg = discover("ifind_contract_day", provider_settings)
     cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
     result, rows = ingest_and_stream(reg, FUTURE_BAR, {cell}, tmp_path, expected_events=1)
     assert reg.provider.coverage(result.revisions[0].revision).cells == {cell}
@@ -160,23 +193,13 @@ def test_daily_physical_cell_fetches_without_plan_membership(
 
 
 @pytest.mark.parametrize("historical_database", [True, False])
-@pytest.mark.parametrize(
-    "plan",
-    [
-        None,
-        {},
-        {OTHER_DAY.isoformat(): ["IF2612.CFE"]},
-        {DAY.isoformat(): ["IF2701.CFE"]},
-    ],
-)
-def test_minute_physical_cell_fetches_without_plan_membership(
-    recording_vendor, tmp_path, historical_database, plan
+@pytest.mark.parametrize("interval", [1, 5])
+def test_minute_physical_cell_fetches_without_plan(
+    recording_vendor, tmp_path, historical_database, interval
 ):
     provider_settings = {"historical_database": historical_database}
-    if plan is not None:
-        provider_settings["contracts_by_day"] = plan
     reg = discover("ifind_contract_bars", {"ifind_contract_bars": provider_settings})
-    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF2612", 5)
+    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF2612", interval)
     result, rows = ingest_and_stream(reg, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=2)
     assert reg.provider.coverage(result.revisions[0].revision).cells == {cell}
     for row in rows:
@@ -184,7 +207,7 @@ def test_minute_physical_cell_fetches_without_plan_membership(
         assert row["instrument"] == "CFFEX.IF2612"
         assert row["product"] == "CFFEX.IF"
         assert "subject" not in row
-        assert row["interval"] == 5
+        assert row["interval"] == interval
         assert reg.provider.row_spec.cell_key(row) == cell
         assert row_fetch_cell_key(FUTURE_BAR_MINUTE)(row) == cell
         assert row["known_at"].tzinfo is not None
@@ -196,7 +219,7 @@ def test_minute_physical_cell_fetches_without_plan_membership(
             )
     hf_calls = [p for ep, p in recording_vendor.calls if ep == "high_frequency"]
     assert hf_calls and all(p["codes"] == "IF2612.CFE" for p in hf_calls)
-    assert all(p["functionpara"]["Interval"] == "5" for p in hf_calls)
+    assert all(p["functionpara"]["Interval"] == str(interval) for p in hf_calls)
     assert all(
         p["starttime"].endswith("09:30:00") and p["endtime"].endswith("15:00:00") for p in hf_calls
     )
@@ -264,49 +287,118 @@ def test_restricted_commodity_physical_daily_without_plan(monkeypatch, tmp_path,
     assert all(p["codes"] == vendor for _, p in calls)
 
 
-@pytest.fixture
-def forbid_credentials_and_transport(monkeypatch):
-    def fail(*a, **k):
-        pytest.fail("validation failure touched credentials, client construction or transport")
-
-    monkeypatch.setattr("joseph_api.resolve_auth", fail)
-    monkeypatch.setattr(providers, "IfindClient", fail)
-    monkeypatch.setattr(IfindClient, "_query", fail)
-    monkeypatch.setattr(client_module, "_post", fail)
-
-
-@pytest.mark.parametrize("configured", [False, True])
-def test_product_cells_still_require_plan_before_credentials(
-    forbid_credentials_and_transport, configured
+@pytest.mark.parametrize(
+    "provider_id",
+    ["ifind_contract_day", "ifind_contract_bars", "ifind_execution_costs"],
+)
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {},
+        {DAY.isoformat(): ["IF2612.CFE"]},
+        {DAY.isoformat(): ["IF2612.CFE", "IF2701.CFE"]},
+        {"not-a-date": ["IF2612.CFE"]},
+        [],
+        "IF2612.CFE",
+        0,
+        False,
+    ],
+)
+def test_non_none_contracts_by_day_fails_with_exact_migration_diagnostic(
+    forbid_credentials_and_transport, provider_id, plan
 ):
-    plan = {OTHER_DAY.isoformat(): ["IF2612.CFE"]} if configured else None
-    day_settings = {"ifind_contract_day": {}}
-    min_settings = {"ifind_contract_bars": {}}
-    if plan is not None:
-        day_settings["ifind_contract_day"]["contracts_by_day"] = plan
-        min_settings["ifind_contract_bars"]["contracts_by_day"] = plan
-    day_reg = discover("ifind_contract_day", day_settings)
-    min_reg = discover("ifind_contract_bars", min_settings)
+    factory = providers.DAL_PROVIDERS[provider_id]
+    with pytest.raises(ValueError) as exc:
+        factory.create(credentials=None, contracts_by_day=plan)
+    assert str(exc.value) == RETIRED_MESSAGE
 
-    with pytest.raises(ValueError, match="contracts_by_day|unconfigured"):
-        day_reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")})
-    with pytest.raises(ValueError, match="contracts_by_day|unconfigured"):
-        min_reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)})
+    create = {
+        "ifind_contract_day": providers._create_contract_day,
+        "ifind_contract_bars": providers._create_contract_bars,
+        "ifind_execution_costs": providers.costs._create,
+    }[provider_id]
+    with pytest.raises(ValueError) as direct_exc:
+        create(credentials=None, contracts_by_day=plan)
+    assert str(direct_exc.value) == RETIRED_MESSAGE
 
 
-def test_product_cells_without_plan_with_unconfigured_day_still_fail():
-    reg = discover(
-        "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]}}},
-    )
-    with pytest.raises(ValueError, match="unconfigured"):
-        reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR, OTHER_DAY, "CFFEX.IF")})
-    min_reg = discover(
-        "ifind_contract_bars",
-        {"ifind_contract_bars": {"contracts_by_day": {DAY.isoformat(): ["IC2612.CFE"]}}},
-    )
-    with pytest.raises(ValueError, match="no configured contract"):
-        min_reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)})
+@pytest.mark.parametrize(
+    "provider_id",
+    ["ifind_contract_day", "ifind_contract_bars", "ifind_execution_costs"],
+)
+@pytest.mark.parametrize("plan", [{}, PLAN])
+def test_non_none_contracts_by_day_fails_discovery_before_credentials(
+    forbid_credentials_and_transport, provider_id, plan
+):
+    from joseph_dal import discover_batch_providers
+    from joseph_dal.exceptions import ProviderDiscoveryError
+
+    with pytest.raises(ProviderDiscoveryError) as exc:
+        discover_batch_providers(
+            [providers],
+            provider_ids={provider_id},
+            schemas=default_registry(),
+            provider_settings={provider_id: {"contracts_by_day": plan}},
+            explicit={"refresh_token": "fake"},
+            controlled=True,
+        )
+    assert "contracts_by_day" in str(exc.value)
+
+
+@pytest.mark.parametrize("provider_id", ["ifind_contract_day", "ifind_contract_bars"])
+def test_physical_cells_with_non_none_plan_fail_at_discovery(
+    forbid_credentials_and_transport, provider_id
+):
+    with pytest.raises(ValueError) as exc:
+        providers.DAL_PROVIDERS[provider_id].create(
+            credentials=None, contracts_by_day={DAY.isoformat(): ["IF2701.CFE"]}
+        )
+    assert str(exc.value) == RETIRED_MESSAGE
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "capability", "interval", "bound_too"),
+    [
+        ("ifind_contract_day", FUTURE_BAR, None, False),
+        ("ifind_contract_day", FUTURE_BAR, None, True),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, 1, False),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, 5, False),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, 5, True),
+    ],
+)
+def test_product_cells_without_binding_or_without_cell_entry_fail_before_credentials(
+    forbid_credentials_and_transport, provider_id, capability, interval, bound_too
+):
+    reg = discover(provider_id, {provider_id: {}})
+    cell = CoverageCell(capability, DAY, "CFFEX.IF", interval)
+    bindings = [None]
+    if bound_too:
+        bindings.append(ContractBinding(by_product_day={("CFFEX.IH", DAY): ("CFFEX.IH2612",)}))
+        bindings.append(
+            ContractBinding(by_product_day={("CFFEX.IF", OTHER_DAY): ("CFFEX.IF2612",)})
+        )
+    for binding in bindings:
+        with contract_binding_scope(binding), pytest.raises(ValueError) as exc:
+            reg.provider.row_spec.fetch({cell})
+        message = str(exc.value)
+        assert "binding" in message and ("migrate" in message or "retired" in message)
+
+
+def test_execution_costs_without_binding_or_cell_entry_fail_before_credentials(
+    forbid_credentials_and_transport,
+):
+    reg = discover("ifind_execution_costs", {"ifind_execution_costs": {}})
+    cell = CoverageCell(EXECUTION_COSTS, DAY, None)
+    for binding in (
+        None,
+        ContractBinding(by_day={OTHER_DAY: ("CFFEX.IF2612",)}),
+        ContractBinding(by_day={DAY: ()}),
+    ):
+        with (
+            contract_binding_scope(binding),
+            pytest.raises(ValueError, match="binding|contracts_by_day"),
+        ):
+            reg.provider.row_spec.fetch({cell})
 
 
 @pytest.mark.parametrize(
@@ -354,21 +446,22 @@ def test_minute_commodity_physical_cell_and_commodity_clock_rules_fail_before_cr
         today_reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR, shanghai_today, "DCE.m2503")})
 
 
-def test_configured_product_cells_and_mixed_batches_keep_canonical_behavior(monkeypatch, tmp_path):
+def test_bound_product_cells_and_mixed_batches_keep_canonical_behavior(monkeypatch, tmp_path):
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    day_settings = {"ifind_contract_day": {"contracts_by_day": PLAN, "historical_database": True}}
-    min_settings = {"ifind_contract_bars": {"contracts_by_day": PLAN, "historical_database": True}}
-    day_reg = discover("ifind_contract_day", day_settings)
+    monkeypatch.setattr(client_module, "_post", lambda *a, **k: pytest.fail("vendor HTTP"))
+    binding = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")})
+    day_reg = discover("ifind_contract_day", {"ifind_contract_day": {"historical_database": True}})
     product_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
     physical_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
-    _, daily_rows = ingest_and_stream(
-        day_reg,
-        FUTURE_BAR,
-        {product_cell, physical_cell},
-        tmp_path / "mixed-day",
-        expected_events=3,
-    )
+    with contract_binding_scope(binding):
+        _, daily_rows = ingest_and_stream(
+            day_reg,
+            FUTURE_BAR,
+            {product_cell, physical_cell},
+            tmp_path / "mixed-day",
+            expected_events=3,
+        )
     by_cell = {}
     for row in daily_rows:
         by_cell.setdefault(day_reg.provider.row_spec.cell_key(row), []).append(row)
@@ -378,16 +471,19 @@ def test_configured_product_cells_and_mixed_batches_keep_canonical_behavior(monk
     )
     assert len(by_cell[physical_cell]) == 1 and "subject" not in by_cell[physical_cell][0]
 
-    min_reg = discover("ifind_contract_bars", min_settings)
+    min_reg = discover(
+        "ifind_contract_bars", {"ifind_contract_bars": {"historical_database": True}}
+    )
     min_product = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
     min_physical = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF2612", 5)
-    _, minute_rows = ingest_and_stream(
-        min_reg,
-        FUTURE_BAR_MINUTE,
-        {min_product, min_physical},
-        tmp_path / "mixed-minute",
-        expected_events=6,
-    )
+    with contract_binding_scope(binding):
+        _, minute_rows = ingest_and_stream(
+            min_reg,
+            FUTURE_BAR_MINUTE,
+            {min_product, min_physical},
+            tmp_path / "mixed-minute",
+            expected_events=6,
+        )
     by_min_cell = {}
     for row in minute_rows:
         by_min_cell.setdefault(min_reg.provider.row_spec.cell_key(row), []).append(row)
@@ -396,56 +492,42 @@ def test_configured_product_cells_and_mixed_batches_keep_canonical_behavior(monk
     assert all("subject" not in r and r["product"] == "CFFEX.IF" for r in by_min_cell[min_physical])
 
 
-def test_execution_costs_keep_plan_binding_and_refusals():
-    day_a = discover(
-        "ifind_execution_costs",
-        {"ifind_execution_costs": {"contracts_by_day": PLAN}},
+def test_no_plan_source_identity_snapshots_and_semantic_inputs(monkeypatch):
+    expected = dict(BASELINE_NO_PLAN_SOURCES)
+    for provider_id, baseline_source in expected.items():
+        reg = discover(provider_id, {provider_id: {}})
+        assert reg.provider.row_spec.source_identity == baseline_source
+        with contract_binding_scope(
+            ContractBinding(
+                by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612",)},
+                by_day={DAY: ("CFFEX.IF2612",)},
+            )
+        ):
+            assert reg.provider.row_spec.source_identity == baseline_source
+
+    day_hist = discover("ifind_contract_day", {"ifind_contract_day": {"historical_database": True}})
+    min_hist = discover(
+        "ifind_contract_bars", {"ifind_contract_bars": {"historical_database": True}}
     )
-    day_b = discover(
-        "ifind_execution_costs",
-        {"ifind_execution_costs": {"contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]}}},
+    cost_hist = discover(
+        "ifind_execution_costs", {"ifind_execution_costs": {"historical_database": True}}
     )
-    unconfigured = discover("ifind_execution_costs", {})
-    assert day_a.provider.row_spec.source != day_b.provider.row_spec.source
-    with pytest.raises(ValueError, match="contracts_by_day"):
-        unconfigured.provider.row_spec.fetch({CoverageCell(EXECUTION_COSTS, DAY, None)})
-
-
-@pytest.mark.parametrize("provider_id", ["ifind_contract_day", "ifind_contract_bars"])
-def test_source_identity_binds_plan_and_keeps_semantic_inputs(monkeypatch, provider_id):
-    def build(extra):
-        base = {"historical_database": True}
-        if provider_id == "ifind_contract_bars":
-            base.update(session_start="09:30", session_end="15:00")
-        base.update(extra)
-        return discover(provider_id, {provider_id: base}).provider.row_spec.source_identity
-
-    plan_a = {DAY.isoformat(): ["IF2612.CFE"]}
-    plan_b = {DAY.isoformat(): ["IF2701.CFE"]}
-    sources = {
-        build({}),
-        build({"contracts_by_day": {}}),
-        build({"contracts_by_day": plan_a}),
-        build({"contracts_by_day": plan_b}),
-        build(
-            {
-                "contracts_by_day": {
-                    DAY.isoformat(): ["IF2612.CFE"],
-                    OTHER_DAY.isoformat(): ["IF2701.CFE"],
-                }
-            }
-        ),
-        build({"contracts_by_day": {OTHER_DAY.isoformat(): ["IC2612.CFE"]}}),
-    }
-    assert len(sources) == 6
-    assert build({"contracts_by_day": plan_a}) in sources
-    assert build({"historical_database": False}) not in sources
-    if provider_id == "ifind_contract_bars":
-        assert build({"session_start": "09:35", "contracts_by_day": plan_a}) not in sources
-        assert build({"session_end": "14:55", "contracts_by_day": plan_a}) not in sources
-    else:
-        monkeypatch.setattr(providers, "COMMODITY_MAPPING_VERSION", "different-mapping-version")
-        assert build({"contracts_by_day": plan_a}) not in sources
+    for reg in (day_hist, min_hist, cost_hist):
+        assert reg.provider.row_spec.source_identity != BASELINE_NO_PLAN_SOURCES[reg.provider_id]
+    min_start = discover(
+        "ifind_contract_bars",
+        {"ifind_contract_bars": {"session_start": "09:35", "session_end": "14:55"}},
+    )
+    assert (
+        min_start.provider.row_spec.source_identity
+        != BASELINE_NO_PLAN_SOURCES["ifind_contract_bars"]
+    )
+    monkeypatch.setattr(providers, "COMMODITY_MAPPING_VERSION", "different-mapping-version")
+    changed_day = discover("ifind_contract_day", {"ifind_contract_day": {}})
+    assert (
+        changed_day.provider.row_spec.source_identity
+        != BASELINE_NO_PLAN_SOURCES["ifind_contract_day"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -455,27 +537,25 @@ def test_source_identity_binds_plan_and_keeps_semantic_inputs(monkeypatch, provi
         ("ifind_contract_bars", FUTURE_BAR_MINUTE, "CFFEX.IF2612", 5, 2),
     ],
 )
-def test_plan_day_additions_change_source_and_physical_cells_still_fetch_directly(
+def test_no_plan_cold_warm_and_expansion_reuse_only_no_plan_cache(
     monkeypatch, tmp_path, provider_id, capability, symbol, interval, expected_rows
 ):
     vendor = RecordingVendor()
 
-    def forbid_costs(*a, **k):
-        raise AssertionError("physical fetch attempted execution-cost lookup")
+    def forbid_transport(*a, **k):
+        raise AssertionError("offline no-plan test attempted vendor HTTP")
 
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    monkeypatch.setattr(IfindClient, "fetch_execution_costs", forbid_costs)
-    monkeypatch.setattr(
-        client_module,
-        "_post",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("vendor HTTP attempted")),
-    )
-    cell = CoverageCell(capability, DAY, symbol, interval)
+    monkeypatch.setattr(client_module, "_post", forbid_transport)
+    cell1 = CoverageCell(capability, DAY, symbol, interval)
+    cell2 = CoverageCell(capability, OTHER_DAY, symbol, interval)
     cache_dir = tmp_path / "cache"
-    plan1 = {DAY.isoformat(): ["IF2701.CFE"]}
-    reg1 = discover(provider_id, {provider_id: {"contracts_by_day": plan1}})
+    settings = {provider_id: {"historical_database": True}}
+    reg1 = discover(provider_id, settings)
+    no_plan_source = reg1.provider.row_spec.source
+
     first = select_preflight(
-        {cell},
+        {cell1},
         [provider_id],
         {provider_id: reg1},
         work_dir=tmp_path / "first-work",
@@ -485,6 +565,7 @@ def test_plan_day_additions_change_source_and_physical_cells_still_fetch_directl
     assert first.manifest["status"] == "success"
     calls_after_first = len(vendor.calls)
     assert calls_after_first > 0
+    assert first.manifest["source_counters"]["dispatches"] > 0
     first_rows = [
         row
         for rev in first.revisions
@@ -492,9 +573,10 @@ def test_plan_day_additions_change_source_and_physical_cells_still_fetch_directl
     ]
     assert len(first_rows) == expected_rows
     assert all(row["symbol"] == symbol for row in first_rows)
+    assert {r.revision.record.source for r in first.revisions} == {no_plan_source}
 
     warm = select_preflight(
-        {cell},
+        {cell1},
         [provider_id],
         {provider_id: reg1},
         work_dir=tmp_path / "warm-work",
@@ -502,217 +584,138 @@ def test_plan_day_additions_change_source_and_physical_cells_still_fetch_directl
         persist_manifest=False,
     )[1]
     assert len(vendor.calls) == calls_after_first
+    assert warm.manifest["source_counters"]["dispatches"] == 0
     assert [r.revision.record.revision_id for r in warm.revisions] == [
         r.revision.record.revision_id for r in first.revisions
     ]
 
-    expanded_plan = {**plan1, OTHER_DAY.isoformat(): ["IF2701.CFE", "IH2612.CFE"]}
-    reg2 = discover(provider_id, {provider_id: {"contracts_by_day": expanded_plan}})
-    assert reg2.provider.row_spec.source != reg1.provider.row_spec.source
-    second = select_preflight(
-        {cell},
+    expanded = select_preflight(
+        {cell1, cell2},
         [provider_id],
-        {provider_id: reg2},
-        work_dir=tmp_path / "second-work",
+        {provider_id: reg1},
+        work_dir=tmp_path / "expanded-work",
         cache_dir=cache_dir,
         persist_manifest=False,
     )[1]
-    assert second.manifest["status"] == "success"
+    assert expanded.manifest["status"] == "success"
     assert len(vendor.calls) > calls_after_first
-    assert all(r.revision.record.source == reg2.provider.row_spec.source for r in second.revisions)
-    second_rows = [
-        row
-        for rev in second.revisions
-        for _, _, row in reg2.provider.iter_events(rev.revision, capability)
+    new_day_text = OTHER_DAY.isoformat()
+    expansion_calls = [
+        p
+        for ep, p in vendor.calls[calls_after_first:]
+        if ep in ("cmd_history_quotation", "high_frequency") and p.get("indicators") != "amount"
     ]
-    assert len(second_rows) == expected_rows
-    assert all(row["symbol"] == symbol for row in second_rows)
+    assert expansion_calls
+    for payload in expansion_calls:
+        day_text = payload.get("startdate") or payload["starttime"][:10]
+        assert day_text == new_day_text
+    assert all(r.revision.record.source == no_plan_source for r in expanded.revisions)
+    covered = set().union(*(reg1.provider.coverage(r.revision).cells for r in expanded.revisions))
+    assert covered == {cell1, cell2}
 
-    pinned_source = _BatchSource(
-        reg2,
-        reg2.capabilities[capability],
-        "strict_local",
-        tmp_path / "pin-work",
-        tmp_path / "pin-target",
-        on_gap="reject",
-    )
-    first_root = Path(first.revisions[0].revision._root)
-    with pytest.raises(ValueError, match="revision identity mismatch"):
-        preflight(
-            {cell},
-            SourceSpec(pinned_source, revisions=(first_root,)),
+    # Re-discovering with the same no-plan settings (or an active binding) keeps the same
+    # source identity and warm revision.
+    reg2 = discover(provider_id, settings)
+    assert reg2.provider.row_spec.source == no_plan_source
+    calls_before_bound_warm = len(vendor.calls)
+    with contract_binding_scope(
+        ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2701",)})
+    ):
+        bound_warm = select_preflight(
+            {cell1},
+            [provider_id],
+            {provider_id: reg2},
+            work_dir=tmp_path / "bound-warm-work",
+            cache_dir=cache_dir,
             persist_manifest=False,
-        )
+        )[1]
+    assert len(vendor.calls) == calls_before_bound_warm
+    assert [r.revision.record.revision_id for r in bound_warm.revisions] == [
+        r.revision.record.revision_id for r in first.revisions
+    ]
 
 
-@pytest.mark.parametrize(
-    ("provider_id", "capability", "interval"),
-    [
+def test_no_plan_and_old_plan_revisions_share_cache_without_mixing_or_pin_crossing(
+    monkeypatch, tmp_path
+):
+    for provider_id, capability, interval in (
         ("ifind_contract_day", FUTURE_BAR, None),
         ("ifind_contract_bars", FUTURE_BAR_MINUTE, 5),
-    ],
-)
-def test_product_plans_never_share_or_merge_cache_coverage(
-    monkeypatch, tmp_path, provider_id, capability, interval
-):
-    vendor = RecordingVendor()
-
-    def forbid_transport(*a, **k):
-        raise AssertionError("offline product plan test attempted vendor HTTP")
-
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    monkeypatch.setattr(client_module, "_post", forbid_transport)
-    cell = CoverageCell(capability, DAY, "CFFEX.IF", interval)
-    plan_a = {DAY.isoformat(): ["IF2612.CFE"]}
-    plan_b = {DAY.isoformat(): ["IF2701.CFE"]}
-    reg_a = discover(
-        provider_id,
-        {provider_id: {"contracts_by_day": plan_a, "historical_database": True}},
-    )
-    reg_b = discover(
-        provider_id,
-        {provider_id: {"contracts_by_day": plan_b, "historical_database": True}},
-    )
-    assert reg_a.provider.row_spec.source != reg_b.provider.row_spec.source
-    cache_dir = tmp_path / "shared-cache"
-
-    result_a = select_preflight(
-        {cell},
-        [provider_id],
-        {provider_id: reg_a},
-        work_dir=tmp_path / "work-a1",
-        cache_dir=cache_dir,
-        persist_manifest=False,
-    )[1]
-    assert result_a.manifest["status"] == "success"
-    rows_a = [
-        row
-        for rev in result_a.revisions
-        for _, _, row in reg_a.provider.iter_events(rev.revision, capability)
-    ]
-    expected_field = "instrument" if interval else "symbol"
-    assert rows_a and {r[expected_field] for r in rows_a} == {"CFFEX.IF2612"}
-    assert all(r["subject"] == "CFFEX.IF" and r["product"] == "CFFEX.IF" for r in rows_a)
-    assert all(reg_a.provider.row_spec.cell_key(r) == cell for r in rows_a)
-    covered_a = set().union(
-        *(reg_a.provider.coverage(r.revision).cells for r in result_a.revisions)
-    )
-    assert covered_a == {cell}
-
-    vendor.calls.clear()
-    result_b = select_preflight(
-        {cell},
-        [provider_id],
-        {provider_id: reg_b},
-        work_dir=tmp_path / "work-b",
-        cache_dir=cache_dir,
-        persist_manifest=False,
-    )[1]
-    assert result_b.manifest["status"] == "success"
-    assert vendor.calls, "plan B must fetch its own contract rather than reuse plan A cache"
-    codes_b = {
-        code
-        for ep, p in vendor.calls
-        if ep in ("cmd_history_quotation", "basic_data_service", "high_frequency")
-        for code in p["codes"].split(",")
-    }
-    assert codes_b == {"IF2701.CFE"}
-    rows_b = [
-        row
-        for rev in result_b.revisions
-        for _, _, row in reg_b.provider.iter_events(rev.revision, capability)
-    ]
-    assert rows_b and {r[expected_field] for r in rows_b} == {"CFFEX.IF2701"}
-    assert "CFFEX.IF2612" not in {r[expected_field] for r in rows_b}
-    assert all(r["subject"] == "CFFEX.IF" and r["product"] == "CFFEX.IF" for r in rows_b)
-    assert all(reg_b.provider.row_spec.cell_key(r) == cell for r in rows_b)
-    covered_b = set().union(
-        *(reg_b.provider.coverage(r.revision).cells for r in result_b.revisions)
-    )
-    assert covered_b == {cell}
-    assert all(
-        rev.revision.record.source == reg_b.provider.row_spec.source for rev in result_b.revisions
-    )
-    ids_a = {r.revision.record.revision_id for r in result_a.revisions}
-    ids_b = {r.revision.record.revision_id for r in result_b.revisions}
-    assert ids_a.isdisjoint(ids_b)
-
-    vendor.calls.clear()
-    result_a2 = select_preflight(
-        {cell},
-        [provider_id],
-        {provider_id: reg_a},
-        work_dir=tmp_path / "work-a2",
-        cache_dir=cache_dir,
-        persist_manifest=False,
-    )[1]
-    assert not vendor.calls
-    assert {r.revision.record.revision_id for r in result_a2.revisions} == ids_a
-    rows_a2 = [
-        row
-        for rev in result_a2.revisions
-        for _, _, row in reg_a.provider.iter_events(rev.revision, capability)
-    ]
-    assert rows_a2 and {r[expected_field] for r in rows_a2} == {"CFFEX.IF2612"}
-
-    for reg, cell_spec, other_root in (
-        (reg_b, cell, result_a.revisions[0].revision._root),
-        (reg_a, cell, result_b.revisions[0].revision._root),
     ):
-        pinned = _BatchSource(
-            reg,
-            reg.capabilities[capability],
-            "strict_local",
-            tmp_path / f"pin-work-{id(other_root)}",
-            tmp_path / f"pin-target-{id(other_root)}",
-            on_gap="reject",
+        vendor = RecordingVendor()
+        monkeypatch.setattr(IfindClient, "_query", vendor.query)
+        old_root, new_reg, _legacy_reg, old_source, _record = _publish_old_plan_revision(
+            monkeypatch, tmp_path / f"setup-{provider_id}", provider_id, minute=bool(interval)
         )
+        assert old_source != new_reg.provider.row_spec.source
+        monkeypatch.setattr(IfindClient, "_query", vendor.query)
+        old_before = tree_digests(old_root)
+        cache_dir = old_root.parent.parent
+        cell = CoverageCell(capability, DAY, "CFFEX.IF2612", interval)
+
+        local = select_preflight(
+            {cell},
+            [provider_id],
+            {provider_id: new_reg},
+            work_dir=tmp_path / f"local-work-{provider_id}",
+            cache_dir=cache_dir,
+            persist_manifest=False,
+        )[1]
+        assert local.manifest["status"] == "success"
+        assert vendor.calls
+        assert all(r.revision._root != old_root for r in local.revisions)
+        assert {r.revision.record.source for r in local.revisions} == {
+            new_reg.provider.row_spec.source
+        }
+        new_root = Path(local.revisions[0].revision._root)
+        new_before = tree_digests(new_root)
+
+        def forbid(*a, **k):
+            raise AssertionError("strict_local pin check attempted network/vendor access")
+
+        monkeypatch.setattr(IfindClient, "_query", forbid)
+        monkeypatch.setattr(client_module, "_post", forbid)
+
+        own_pin = select_preflight(
+            {cell},
+            [provider_id],
+            {provider_id: new_reg},
+            work_dir=tmp_path / f"own-pin-work-{provider_id}",
+            cache_dir=None,
+            read_policy="strict_local",
+            revisions=(new_root,),
+            persist_manifest=False,
+        )[1]
+        assert own_pin.manifest["strict_local_zero_host_live"] is True
+        assert own_pin.manifest["source_counters"]["dispatches"] == 0
+
         with pytest.raises(ValueError, match="revision identity mismatch"):
             preflight(
-                {cell_spec},
-                SourceSpec(pinned, revisions=(other_root,)),
+                {cell},
+                SourceSpec(
+                    _BatchSource(
+                        new_reg,
+                        new_reg.capabilities[capability],
+                        "strict_local",
+                        tmp_path / f"pin-work-{provider_id}",
+                        tmp_path / f"pin-target-{provider_id}",
+                        on_gap="reject",
+                    ),
+                    revisions=(old_root,),
+                ),
                 persist_manifest=False,
             )
+        assert tree_digests(old_root) == old_before
+        assert tree_digests(new_root) == new_before
 
 
-def _old_day_plan_bound_source(plan, historical_database):
-    return providers._digest_identity(
-        "ifind_contract_day",
-        {
-            "contracts_by_day": plan,
-            "historical_database": historical_database,
-            "commodity_history": providers._commodity_source_identity(),
-            "product_identity_version": providers.PRODUCT_IDENTITY_VERSION,
-        },
-    )
-
-
-def _old_minute_plan_bound_source(plan, historical_database):
-    return providers._digest_identity(
-        "ifind_contract_bars",
-        {
-            "contracts_by_day": plan,
-            "session_start": "09:30",
-            "session_end": "15:00",
-            "historical_database": historical_database,
-            "product_identity_version": providers.PRODUCT_IDENTITY_VERSION,
-        },
-    )
-
-
-def _publish_plan_bound_revision(monkeypatch, tmp_path, cache_dir, *, minute):
-    vendor = RecordingVendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    provider_id = "ifind_contract_bars" if minute else "ifind_contract_day"
+def _publish_old_plan_revision(monkeypatch, tmp_path, provider_id, *, minute):
+    monkeypatch.setattr(IfindClient, "_query", RecordingVendor().query)
     capability = FUTURE_BAR_MINUTE if minute else FUTURE_BAR
-    settings = {"contracts_by_day": PLAN, "historical_database": True}
-    new_reg = discover(provider_id, {provider_id: settings})
+    settings = {provider_id: {"historical_database": True}}
+    new_reg = discover(provider_id, settings)
     spec = new_reg.provider.row_spec
-    old_source = (
-        _old_minute_plan_bound_source(PLAN, True)
-        if minute
-        else _old_day_plan_bound_source(PLAN, True)
-    )
+    old_source = OLD_PLAN_SOURCES[provider_id]
     assert spec.source != old_source
     cell = CoverageCell(capability, DAY, "CFFEX.IF2612", 5 if minute else None)
     if minute:
@@ -759,55 +762,120 @@ def _publish_plan_bound_revision(monkeypatch, tmp_path, cache_dir, *, minute):
         [provider_id],
         {provider_id: legacy_reg},
         work_dir=tmp_path / f"legacy-work-{provider_id}",
-        cache_dir=cache_dir,
+        cache_dir=tmp_path / f"legacy-cache-{provider_id}",
         persist_manifest=False,
     )[1]
     legacy_root = Path(result.revisions[0].revision._root)
     assert legacy_root.is_dir()
-    return legacy_root, new_reg, old_source
+    record = result.revisions[0].revision.record
+    return legacy_root, new_reg, legacy_reg, old_source, record
 
 
-@pytest.mark.parametrize("minute", [False, True])
-def test_legacy_plan_bound_revisions_not_silently_mixed(monkeypatch, tmp_path, minute):
-    cache_dir = tmp_path / "cache"
-    legacy_root, new_reg, old_source = _publish_plan_bound_revision(
-        monkeypatch, tmp_path, cache_dir, minute=minute
+@pytest.mark.parametrize("provider_id", ["ifind_contract_day", "ifind_contract_bars"])
+def test_old_plan_pins_untouched_and_readable_only_with_writing_source(
+    monkeypatch, tmp_path, provider_id
+):
+    from joseph_dal.preflight import IncompatibleRevisionError
+
+    capability = FUTURE_BAR if provider_id == "ifind_contract_day" else FUTURE_BAR_MINUTE
+    interval = None if capability == FUTURE_BAR else 5
+    cell = CoverageCell(capability, DAY, "CFFEX.IF2612", interval)
+    legacy_root, new_reg, writing_reg, old_source, record = _publish_old_plan_revision(
+        monkeypatch, tmp_path / "publish", provider_id, minute=interval is not None
     )
-    before = tree_digests(legacy_root)
-    capability = FUTURE_BAR_MINUTE if minute else FUTURE_BAR
-    cell = CoverageCell(capability, DAY, "CFFEX.IF2612", 5 if minute else None)
-    provider_id = new_reg.provider_id
-    providers_map = {provider_id: new_reg}
+    assert new_reg.provider.row_spec.source != old_source
+    assert record.source == old_source
+    pin_file = tmp_path / f"{provider_id}-pin.json"
+    pin_file.write_text(record.to_json(), encoding="utf-8")
+    root_before = tree_digests(legacy_root)
+    pin_before = pin_file.read_bytes()
 
-    monkeypatch.setattr(IfindClient, "_query", RecordingVendor().query)
-    local_first = select_preflight(
+    def forbid(*a, **k):
+        raise AssertionError("strict_local pin read attempted credentials or network")
+
+    monkeypatch.setattr("joseph_api.resolve_auth", forbid)
+    monkeypatch.setattr(IfindClient, "_query", forbid)
+    monkeypatch.setattr(client_module, "_post", forbid)
+
+    with pytest.raises(IncompatibleRevisionError, match="revision identity mismatch"):
+        select_preflight(
+            {cell},
+            [provider_id],
+            {provider_id: new_reg},
+            work_dir=tmp_path / "new-strict-work",
+            cache_dir=None,
+            read_policy="strict_local",
+            revisions=(legacy_root,),
+            expected_record=record,
+            persist_manifest=False,
+        )
+    assert tree_digests(legacy_root) == root_before
+    assert pin_file.read_bytes() == pin_before
+
+    _, offline = select_preflight(
         {cell},
         [provider_id],
-        providers_map,
-        work_dir=tmp_path / "lf-work",
+        {provider_id: writing_reg},
+        work_dir=tmp_path / "writing-strict-work",
+        cache_dir=None,
+        read_policy="strict_local",
+        revisions=(legacy_root,),
+        expected_record=record,
+        persist_manifest=False,
+    )
+    assert offline.manifest["status"] == "success"
+    assert offline.manifest["strict_local_zero_host_live"] is True
+    assert offline.manifest["source_counters"]["dispatches"] == 0
+    rows = [
+        row
+        for rev in offline.revisions
+        for _, _, row in writing_reg.provider.iter_events(rev.revision, capability)
+    ]
+    assert len(rows) == (2 if interval else 1)
+    assert all(r["symbol"] == "CFFEX.IF2612" for r in rows)
+    assert tree_digests(legacy_root) == root_before
+    assert pin_file.read_bytes() == pin_before
+
+
+@pytest.mark.parametrize("provider_id", ["ifind_contract_day", "ifind_contract_bars"])
+def test_no_plan_local_first_misses_old_plan_source_cache(monkeypatch, tmp_path, provider_id):
+    capability = FUTURE_BAR if provider_id == "ifind_contract_day" else FUTURE_BAR_MINUTE
+    interval = None if capability == FUTURE_BAR else 5
+    legacy_root, new_reg, _writing_reg, old_source, _record = _publish_old_plan_revision(
+        monkeypatch, tmp_path / "legacy", provider_id, minute=interval is not None
+    )
+    before = tree_digests(legacy_root)
+    vendor = RecordingVendor()
+    monkeypatch.setattr(IfindClient, "_query", vendor.query)
+    cell = CoverageCell(capability, DAY, "CFFEX.IF2612", interval)
+    cache_dir = legacy_root.parent.parent
+
+    cold = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: new_reg},
+        work_dir=tmp_path / f"cold-work-{provider_id}",
         cache_dir=cache_dir,
         persist_manifest=False,
     )[1]
-    assert local_first.manifest["status"] == "success"
-    assert all(r.revision._root != legacy_root for r in local_first.revisions)
-    assert {r.revision.record.source for r in local_first.revisions} == {
-        new_reg.provider.row_spec.source
-    }
+    assert cold.manifest["status"] == "success"
+    assert vendor.calls
+    assert all(r.revision._root != legacy_root for r in cold.revisions)
+    assert {r.revision.record.source for r in cold.revisions} == {new_reg.provider.row_spec.source}
     assert new_reg.provider.row_spec.source != old_source
     assert tree_digests(legacy_root) == before
 
-    source = _BatchSource(
-        new_reg,
-        new_reg.capabilities[capability],
-        "strict_local",
-        tmp_path / "pin-work",
-        tmp_path / "pin-target",
-        on_gap="reject",
-    )
-    with pytest.raises(ValueError, match="revision identity mismatch"):
-        preflight(
-            {cell},
-            SourceSpec(source, revisions=(legacy_root,)),
-            persist_manifest=False,
-        )
+    calls_after_cold = len(vendor.calls)
+    warm = select_preflight(
+        {cell},
+        [provider_id],
+        {provider_id: new_reg},
+        work_dir=tmp_path / f"warm-work-{provider_id}",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert len(vendor.calls) == calls_after_cold
+    assert {r.revision.record.revision_id for r in warm.revisions} == {
+        r.revision.record.revision_id for r in cold.revisions
+    }
     assert tree_digests(legacy_root) == before

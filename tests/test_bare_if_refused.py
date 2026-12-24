@@ -63,12 +63,7 @@ def test_bare_product_cells_refused_before_credentials(
         if provider_id == "ifind_contract_catalog":
             settings = {provider_id: {"trusted_cffex_http": True}}
         else:
-            settings = {
-                provider_id: {
-                    "contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]},
-                    "historical_database": True,
-                }
-            }
+            settings = {provider_id: {"historical_database": True}}
     reg = discover(provider_id, settings)
     cell = CoverageCell(capability, DAY, bare, interval)
     with pytest.raises(ValueError) as exc:

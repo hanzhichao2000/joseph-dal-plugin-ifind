@@ -537,14 +537,14 @@ def fetch_catalog_result(cells, *, client, historical_database=False, source="ex
     return RowFetchResult(rows, frozenset(cells - covered), completeness=completeness)
 
 
-def fetch_execution_costs(cells, *, client, contracts_by_day, historical_database=False):
+def fetch_execution_costs(cells, *, client, resolved_by_day, historical_database=False):
     """Fetch execution costs only for explicitly resolved contracts on requested days."""
     from .costs import _cost_row
 
     for cell in sorted(cells, key=lambda c: c.day):
         if cell.capability_id != EXECUTION_COSTS or cell.day is None or cell.symbol is not None:
             raise ValueError("expected dated execution-cost cells without symbols")
-        configured = _lookup_day(contracts_by_day, cell.day)
+        configured = _lookup_day(resolved_by_day, cell.day)
         if configured is None:
             raise ValueError("unconfigured execution-cost demand")
         contracts = tuple(sorted(set(configured)))

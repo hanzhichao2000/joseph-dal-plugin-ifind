@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from joseph_dal import CoverageCell, discover_batch_providers, select_preflight
 from joseph_dal.batch import _BatchSource
+from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
 from joseph_dal.exceptions import DalHostError, ProviderDiscoveryError
 from joseph_dal.execution_costs import ExecutionCostInputs
 from joseph_dal.preflight import SourceSpec, preflight
@@ -120,7 +121,7 @@ def test_discovery_with_empty_settings_does_not_resolve_credentials(monkeypatch)
     reg = regs["ifind_execution_costs"]
     assert reg.provider_id == "ifind_execution_costs"
     assert reg.provider.row_spec.capability_id == "execution-costs"
-    with pytest.raises(ValueError, match="contracts_by_day"):
+    with pytest.raises(ValueError, match="contracts_by_day|binding"):
         reg.provider.row_spec.fetch({CELL})
 
 
@@ -140,14 +141,13 @@ def test_invalid_settings_rejected_at_discovery():
 def test_unconfigured_demand_fails_before_credentials(monkeypatch):
     resolver = Mock()
     monkeypatch.setattr("joseph_api.resolve_auth", resolver)
-    settings = {
-        "ifind_execution_costs": {
-            "contracts_by_day": {DAY.isoformat(): list(CODES)},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_execution_costs": {"historical_database": True}}
     reg = discover(settings, provider_ids={"ifind_execution_costs"})["ifind_execution_costs"]
-    with pytest.raises(ValueError, match="unconfigured execution-cost demand"):
+    binding = ContractBinding(by_day={DAY: ("CFFEX.IF2612", "CFFEX.IF2701")})
+    with (
+        contract_binding_scope(binding),
+        pytest.raises(ValueError, match="unconfigured execution-cost demand"),
+    ):
         reg.provider.row_spec.fetch(
             {CoverageCell("execution-costs", DAY + timedelta(days=1), None)}
         )
@@ -167,12 +167,7 @@ def test_cost_factory_ingest_preflight_stream_and_replay(tmp_path, monkeypatch):
         },
     )()
     monkeypatch.setattr("joseph_api.resolve_auth", resolver)
-    settings = {
-        "ifind_execution_costs": {
-            "contracts_by_day": {DAY.isoformat(): list(CODES)},
-            "historical_database": True,
-        }
-    }
+    settings = {"ifind_execution_costs": {"historical_database": True}}
     discovered = discover(settings, provider_ids={"ifind_execution_costs"})
     reg = discovered["ifind_execution_costs"]
 
@@ -189,7 +184,9 @@ def test_cost_factory_ingest_preflight_stream_and_replay(tmp_path, monkeypatch):
         tmp_path / "target",
         on_gap="reject",
     )
-    (root,) = tuple(source.acquire(frozenset({CELL})))
+    binding = ContractBinding(by_day={DAY: ("CFFEX.IF2612", "CFFEX.IF2701")})
+    with contract_binding_scope(binding):
+        (root,) = tuple(source.acquire(frozenset({CELL})))
     result = preflight({CELL}, SourceSpec(source, revisions=(root,)), persist_manifest=False)
     revision = result.revisions[0].revision
     events = list(reg.provider.iter_events(revision, "execution-costs"))
@@ -237,35 +234,23 @@ def test_historical_cost_clock_is_distinct_from_observation(monkeypatch):
         assert item.availability_convention == "effective-day-pre-open-not-real-time-arrival"
 
 
-def test_cost_source_identity_changes_with_settings():
+def test_no_plan_cost_source_identity_changes_only_with_semantic_settings():
     base = discover(
-        {
-            "ifind_execution_costs": {
-                "contracts_by_day": {DAY.isoformat(): list(CODES)},
-                "historical_database": False,
-            }
-        },
+        {"ifind_execution_costs": {}},
         provider_ids={"ifind_execution_costs"},
     )["ifind_execution_costs"]
-    changed = discover(
-        {
-            "ifind_execution_costs": {
-                "contracts_by_day": {DAY.isoformat(): ["IF2612.CFE"]},
-                "historical_database": False,
-            }
-        },
+    same = discover(
+        {"ifind_execution_costs": {"historical_database": False}},
         provider_ids={"ifind_execution_costs"},
     )["ifind_execution_costs"]
     historical = discover(
-        {
-            "ifind_execution_costs": {
-                "contracts_by_day": {DAY.isoformat(): list(CODES)},
-                "historical_database": True,
-            }
-        },
+        {"ifind_execution_costs": {"historical_database": True}},
         provider_ids={"ifind_execution_costs"},
     )["ifind_execution_costs"]
-    assert base.provider.row_spec.source != changed.provider.row_spec.source
+    assert base.provider.row_spec.source == same.provider.row_spec.source
+    assert base.provider.row_spec.source == (
+        "ifind-execution-costs:728f1fa56e3e0bf51d480277c6113493126d71a050f1827bdfddabb6ba43b986"
+    )
     assert base.provider.row_spec.source != historical.provider.row_spec.source
 
 

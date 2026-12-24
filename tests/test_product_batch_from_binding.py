@@ -107,11 +107,17 @@ def test_physical_cell_keeps_physical_key_with_a_binding_active(vendor, tmp_path
     assert reg.provider.row_spec.cell_key(row) == cell
 
 
-def test_without_binding_product_cells_still_need_a_plan_or_are_refused(
+def test_without_binding_product_cells_fail_with_migration_diagnostic(
     forbid_credentials_and_transport,
 ):
+    for provider_id, capability, interval in (
+        ("ifind_contract_day", FUTURE_BAR, None),
+        ("ifind_contract_bars", FUTURE_BAR_MINUTE, 5),
+    ):
+        reg = discover(provider_id, {provider_id: {}})
+        with pytest.raises(ValueError) as exc:
+            reg.provider.row_spec.fetch({CoverageCell(capability, DAY, "CFFEX.IF", interval)})
+        assert "binding" in str(exc.value) and "contracts_by_day" in str(exc.value)
     reg = discover("ifind_contract_day", {"ifind_contract_day": {}})
-    with pytest.raises(ValueError, match="unconfigured"):
-        reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")})
     with pytest.raises(ValueError, match="commodity product-batch"):
         reg.provider.row_spec.fetch({CoverageCell(FUTURE_BAR, DAY, "SHFE.rb")})
