@@ -116,17 +116,12 @@ identity; see the migration section below.
   be nonempty, contain the cell day and list at least one matching CFFEX contract for
   the product. Physical daily and minute cells map directly to their single vendor
   contract via `vendor_contract_from_canonical` and `validate_daily_contract` without
-  any `contracts_by_day` presence or membership lookup. Contract bars and execution
-  costs remain CFFEX-only. Daily production rows accept a canonical CFFEX product-batch
-  cell (`CFFEX.IF`) or a supported canonical physical cell (`CFFEX.IF2501`, `SHFE.rb2503`,
-  `SHFE.ag2506`, `DCE.m2503`, `DCE.cs2503`); raw vendor symbols such as `IF2501.CFE` are
-  rejected as cell identities before credentials are resolved. Other-market entries may
-  remain unused in a CFFEX-only request. Commodity cells require a canonical physical
-  symbol and reject product batches. An absent or empty plan is accepted at discovery and
-  fails at fetch only when a product-batch bar or minute cell is requested, with a
-  readable error naming `contracts_by_day`. `execution-costs` cells remain day-only and
-  still require `contracts_by_day` for every requested day unless a binding supplies the
-  contracts.
+  any `contracts_by_day` presence or membership lookup. Minute bars and execution
+  costs remain CFFEX-only. Daily bars accept a DAL-bound commodity product such as
+  `SHFE.rb` or a supported physical cell such as `SHFE.rb2503`. Without a binding,
+  commodity product cells are rejected. Raw vendor codes such as `IF2501.CFE` belong
+  in the optional plan, never in cell identities. Day-only execution costs need a
+  binding or a plan entry for each requested day.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
   `Asia/Shanghai` for minute bars; seconds or microseconds are rejected. Defaults are
   `09:30` and `15:00`; both must align to the grid of the requested cell interval (whole
@@ -176,7 +171,12 @@ identity; see the migration section below.
   in-memory monthly archive reuse for CFFEX contract catalog reads only. The calendar
   provider accepts only `marketcode`, not these settings.
 
-For example, a DAL source-data file can configure rows for offline or authorized acquisition:
+For a Batch request with catalog bindings, omit `contracts_by_day`. DAL derives the
+contracts for the requested trading day. The plugin maps those contracts to vendor
+codes. This acquisition step does not select a main contract.
+
+The following standalone ingest example supplies an explicit plan because it has
+no catalog binding:
 
 ```json
 {"dal":{"providers":{
@@ -315,9 +315,9 @@ setting is absent.
 
 Product cells for `future-bar`, `future-bar-minute` and exchange-mode
 `future-contract-catalog` use exchange-qualified product identities such as `CFFEX.IF`
-(exchange catalog and product-batch bars remain CFFEX-only). Restricted commodity
+(exchange catalog and minute bars remain CFFEX-only). Restricted commodity
 identities `SHFE.rb`, `SHFE.ag`, `DCE.m` and `DCE.cs` are accepted as `ifind_sector`
-catalog cells and as canonical `product` on commodity physical rows.
+catalog cells, DAL-bound daily product cells and canonical `product` values on physical rows.
 
 Bare product cells such as `IF` (and bare commodity codes such as `m` or `rb`) are retired
 and rejected before credential resolution, client construction or vendor calls with a
@@ -360,8 +360,8 @@ synthetic fixtures.
 
 For direct physical-cell acquisition, physical daily and minute cells no longer read
 `contracts_by_day` at fetch time: their vendor contract comes from the canonical cell
-symbol, with no plan presence, day or membership lookup. Plan-based product-batch cells
-still read `contracts_by_day` until catalog-derived binding replaces that lookup, so
+symbol, with no plan presence, day or membership lookup. CFFEX product cells use the DAL
+binding first and consult `contracts_by_day` only when that cell has no binding. Both
 `ifind_contract_day` and `ifind_contract_bars` keep `contracts_by_day` in their
 `source_identity` digest and also fold in `cell_source_version`
 (`direct-physical-cells-v1`) alongside `product_identity_version`
@@ -382,7 +382,7 @@ physical rows fetched under a plan) fails source equality under this build. Cons
 - unpinned `local_first` demand misses legacy plan-bound entries, fetches once cold under
   the new identity and then serves warm from the new revision;
 - physical cells with unchanged plan and semantic settings reuse warm cache normally.
-  Because `contracts_by_day` remains in the spec-level digest until binding lands,
+  Because `contracts_by_day` remains in the spec-level digest,
   adding unrelated plan days also changes `source` and refetches physical rows once under
   the new identity rather than reusing the previous plan's cached revision.
 

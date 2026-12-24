@@ -334,6 +334,29 @@ def test_unconfigured_settings_validate_before_credentials_or_io(
 
 
 @pytest.mark.parametrize(
+    "provider_id", ["ifind_contract_day", "ifind_contract_bars", "ifind_execution_costs"]
+)
+def test_contract_plan_identity_is_stable_and_rejects_duplicates(provider_id):
+    def source(codes):
+        settings = {provider_id: {"contracts_by_day": {DAY.isoformat(): codes}}}
+        return discover(provider_id, settings).provider.row_spec.source_identity
+
+    codes = ["IF2612.CFE", "IC2612.CFE"]
+    assert source(codes) == source(codes[::-1])
+    assert source(codes) != source(codes[:1])
+    with pytest.raises(ProviderDiscoveryError):
+        source(codes[:1] * 2)
+
+
+def test_invalid_contract_plan_date_preserves_factory_errors():
+    settings = {"contracts_by_day": {"invalid": ["IF2612.CFE"]}}
+    with pytest.raises(ValueError, match="ISO dates"):
+        providers._create_contract_day(credentials=None, **settings)
+    with pytest.raises(TypeError, match="ISO dates"):
+        providers.costs._create(credentials=None, **settings)
+
+
+@pytest.mark.parametrize(
     ("provider_id", "settings"),
     [
         ("ifind_contract_day", {"contracts_by_day": ["IF2612.CFE"]}),
