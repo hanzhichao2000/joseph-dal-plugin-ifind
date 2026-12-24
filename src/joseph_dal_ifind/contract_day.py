@@ -5,6 +5,7 @@ from datetime import date, datetime, time
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
+from joseph_dal.contract_binding import current_contract_binding
 from pydantic import AwareDatetime, Field, model_validator
 
 from .model import Number, PhysicalContractCode, _Payload
@@ -141,6 +142,30 @@ def reject_commodity_product_batch(symbol: str) -> None:
             f"commodity product-batch cell {symbol} is not yet supported; "
             "use its canonical physical contract cells"
         )
+
+
+def bound_vendor_contracts(cell) -> tuple[str, ...] | None:
+    """Vendor codes for the contracts DAL bound to this cell; None when it has no binding."""
+    binding = current_contract_binding()
+    if binding is None or not isinstance(cell.symbol, str):
+        return None
+    if CANONICAL_PRODUCT.fullmatch(cell.symbol) is None:
+        return None
+    bound = binding.for_cell(cell)
+    if bound is None:
+        return None
+    vendors = tuple(vendor_contract_from_binding(contract) for contract in bound)
+    for contract, vendor in zip(bound, vendors, strict=True):
+        if canonical_contract_product(vendor) != cell.symbol:
+            raise ValueError(f"bound contract {contract!r} does not belong to {cell.symbol}")
+    return vendors
+
+
+def vendor_contract_from_binding(contract: str) -> str:
+    try:
+        return vendor_contract_from_canonical(contract)
+    except ValueError:
+        raise ValueError(f"bound contract {contract!r} cannot be mapped to a vendor code") from None
 
 
 def validate_daily_contract(

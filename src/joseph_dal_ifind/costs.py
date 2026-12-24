@@ -6,12 +6,18 @@ from datetime import date
 from typing import Annotated, Literal, Self
 
 from joseph_dal.capability_ids import EXECUTION_COSTS as CAPABILITY
+from joseph_dal.contract_binding import current_contract_binding
 from joseph_dal.coverage import CoverageCell
 from joseph_dal.row_provider import RowProviderFactory, RowProviderSpec
 from joseph_dal.schemas import EXECUTION_COSTS as EXECUTION_COSTS_SCHEMA
 from pydantic import AwareDatetime, Field, model_validator
 
-from .contract_day import _normalized_symbol, contract_product, preopen_availability
+from .contract_day import (
+    _normalized_symbol,
+    contract_product,
+    preopen_availability,
+    vendor_contract_from_binding,
+)
 from .model import AUTH, ContractCode, Number, _Payload
 
 Nonnegative = Annotated[Number, Field(ge=0)]
@@ -189,15 +195,25 @@ def _create(*, credentials, contracts_by_day=None, historical_database=False):
         cells = frozenset(cells)
         if not cells:
             return ()
-        if not plan:
+        binding = current_contract_binding()
+        if not plan and binding is None:
             raise ValueError("ifind_execution_costs is unconfigured: set contracts_by_day")
+        resolved = {}
         for cell in cells:
-            if (
-                cell.capability_id != CAPABILITY
-                or cell.day is None
-                or cell.symbol is not None
-                or cell.day not in plan
-            ):
+            if cell.capability_id != CAPABILITY or cell.day is None or cell.symbol is not None:
+                raise ValueError("unconfigured execution-cost demand")
+            bound = binding.for_cell(cell) if binding is not None else None
+            if bound is not None:
+                vendors = tuple(vendor_contract_from_binding(code) for code in bound)
+                for code, vendor in zip(bound, vendors, strict=True):
+                    if not vendor.endswith(".CFE"):
+                        raise ValueError(
+                            f"bound contract {code!r} cannot be mapped to a CFFEX vendor code"
+                        )
+                resolved[cell.day] = vendors
+            elif plan and cell.day in plan:
+                resolved[cell.day] = plan[cell.day]
+            else:
                 raise ValueError("unconfigured execution-cost demand")
         from .client import IfindClient
         from .row_fetch import fetch_execution_costs
@@ -206,7 +222,7 @@ def _create(*, credentials, contracts_by_day=None, historical_database=False):
         return fetch_execution_costs(
             cells,
             client=client,
-            contracts_by_day=plan,
+            contracts_by_day=resolved,
             historical_database=historical_database,
         )
 
