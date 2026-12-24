@@ -327,7 +327,6 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
         source_digest=daily["response_sha256"],
         open_interest=daily["open_interest"],
         availability=daily["field_known_at"],
-        amount_basis=daily["amount_basis"],
     )
     before = daily["known_at"] - timedelta(seconds=1)
     market = MarketDay(
