@@ -5,6 +5,7 @@ from joseph_dal.capability_ids import FUTURE_BAR
 from test_legacy_cache_not_merged import (
     DAY_SETTINGS,
     LEGACY_DAY_SOURCE,
+    PRODUCT_BINDING,
     publish_legacy_day,
     tree_digests,
 )
@@ -32,6 +33,7 @@ def test_legacy_only_cache_fetches_fresh_under_new_identity(monkeypatch, tmp_pat
         work_dir=tmp_path / "cold-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=PRODUCT_BINDING,
     )[1]
     assert cold.manifest["status"] == "success"
     assert vendor.calls, "legacy-only cache must not satisfy the canonical demand"
@@ -56,6 +58,7 @@ def test_legacy_only_cache_fetches_fresh_under_new_identity(monkeypatch, tmp_pat
         work_dir=tmp_path / "warm-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=PRODUCT_BINDING,
     )[1]
     assert warm.manifest["status"] == "success"
     assert len(vendor.calls) == call_count

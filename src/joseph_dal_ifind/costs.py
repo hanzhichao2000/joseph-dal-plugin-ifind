@@ -14,8 +14,6 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import (
     _normalized_symbol,
-    _parse_plan,
-    _plan_identity,
     preopen_availability,
     vendor_contract_from_binding,
 )
@@ -132,19 +130,23 @@ def _encode_identity(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _source_identity(plan, historical_database):
+def _source_identity(historical_database):
     identity = {
-        "contracts_by_day": _plan_identity(plan),
+        "contracts_by_day": None,
         "historical_database": historical_database,
     }
     return "ifind-execution-costs:" + hashlib.sha256(_encode_identity(identity)).hexdigest()
 
 
 def _create(*, credentials, contracts_by_day=None, historical_database=False):
+    if contracts_by_day is not None:
+        raise ValueError(
+            "contracts_by_day is retired; use DAL catalog binding for product/day-only "
+            "cost cells or canonical physical cells for direct daily/minute acquisition"
+        )
     if type(historical_database) is not bool:
         raise ValueError("historical_database must be a bool")
-    plan = _parse_plan(contracts_by_day, execution_costs=True)
-    source = _source_identity(plan, historical_database)
+    source = _source_identity(historical_database)
     state = {}
 
     def resolve_token():
@@ -158,26 +160,32 @@ def _create(*, credentials, contracts_by_day=None, historical_database=False):
         cells = frozenset(cells)
         if not cells:
             return ()
-        binding = current_contract_binding()
-        if not plan and binding is None:
-            raise ValueError("ifind_execution_costs is unconfigured: set contracts_by_day")
-        resolved = {}
         for cell in cells:
             if cell.capability_id != CAPABILITY or cell.day is None or cell.symbol is not None:
                 raise ValueError("unconfigured execution-cost demand")
-            bound = binding.for_cell(cell) if binding is not None else None
-            if bound is not None:
-                vendors = tuple(vendor_contract_from_binding(code) for code in bound)
-                for code, vendor in zip(bound, vendors, strict=True):
-                    if not vendor.endswith(".CFE"):
-                        raise ValueError(
-                            f"bound contract {code!r} cannot be mapped to a CFFEX vendor code"
-                        )
-                resolved[cell.day] = vendors
-            elif plan and cell.day in plan:
-                resolved[cell.day] = plan[cell.day]
-            else:
-                raise ValueError("unconfigured execution-cost demand")
+        binding = current_contract_binding()
+        if binding is None:
+            raise ValueError(
+                "unconfigured execution-cost demand: day-only cells require DAL catalog "
+                "binding (current_contract_binding); contracts_by_day fallback is retired; "
+                "migrate to catalog binding"
+            )
+        resolved = {}
+        for cell in cells:
+            bound = binding.for_cell(cell)
+            if not bound:
+                raise ValueError(
+                    f"unconfigured execution-cost demand for {cell.day.isoformat()}: "
+                    "missing or empty catalog binding entry after contracts_by_day "
+                    "retirement; migrate to catalog binding"
+                )
+            vendors = tuple(vendor_contract_from_binding(code) for code in bound)
+            for code, vendor in zip(bound, vendors, strict=True):
+                if not vendor.endswith(".CFE"):
+                    raise ValueError(
+                        f"bound contract {code!r} cannot be mapped to a CFFEX vendor code"
+                    )
+            resolved[cell.day] = vendors
         from .client import IfindClient
         from .row_fetch import fetch_execution_costs
 
@@ -185,7 +193,7 @@ def _create(*, credentials, contracts_by_day=None, historical_database=False):
         return fetch_execution_costs(
             cells,
             client=client,
-            contracts_by_day=resolved,
+            resolved_by_day=resolved,
             historical_database=historical_database,
         )
 

@@ -3,13 +3,14 @@ from datetime import date
 import pytest
 from joseph_dal import CoverageCell, select_preflight
 from joseph_dal.capability_ids import FUTURE_BAR, FUTURE_BAR_MINUTE
+from joseph_dal.contract_binding import ContractBinding
 from test_providers import Vendor, discover
 
 from joseph_dal_ifind import client as client_module
 from joseph_dal_ifind.client import IfindClient
 
 DAY = date(2026, 12, 4)
-PLAN = {DAY.isoformat(): ["IF2612.CFE", "IF2701.CFE"]}
+BINDING = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")})
 
 
 @pytest.mark.parametrize(
@@ -29,7 +30,7 @@ def test_new_format_revisions_warm_serve_canonical_demand(
         "_post",
         lambda *a, **k: pytest.fail("offline warm test attempted vendor HTTP"),
     )
-    settings = {provider_id: {"contracts_by_day": PLAN, "historical_database": True}}
+    settings = {provider_id: {"historical_database": True}}
     reg = discover(provider_id, settings)
     cell = CoverageCell(capability, DAY, symbol, interval)
     cache_dir = tmp_path / "cache"
@@ -41,6 +42,7 @@ def test_new_format_revisions_warm_serve_canonical_demand(
         work_dir=tmp_path / "first-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=BINDING,
     )[1]
     assert first.manifest["status"] == "success"
     assert vendor.calls
@@ -58,6 +60,7 @@ def test_new_format_revisions_warm_serve_canonical_demand(
         work_dir=tmp_path / "second-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=BINDING,
     )[1]
     assert after_first > 0
     assert second.manifest["status"] == "success"
@@ -75,10 +78,9 @@ def test_new_format_revisions_warm_serve_canonical_demand(
         assert reg.provider.row_spec.cell_key(row) == cell
 
 
-def test_same_plan_day_expansion_fetches_only_uncovered_day(monkeypatch, tmp_path):
+def test_no_plan_day_expansion_fetches_only_uncovered_day(monkeypatch, tmp_path):
     day1 = date(2026, 12, 3)
     day2 = DAY
-    plan = {day1.isoformat(): ["IF2612.CFE"], day2.isoformat(): ["IF2612.CFE"]}
     calls = []
 
     def query(self, endpoint, payload):
@@ -152,21 +154,33 @@ def test_same_plan_day_expansion_fetches_only_uncovered_day(monkeypatch, tmp_pat
     monkeypatch.setattr(IfindClient, "_query", query)
     reg = discover(
         "ifind_contract_day",
-        {"ifind_contract_day": {"contracts_by_day": plan, "historical_database": True}},
+        {"ifind_contract_day": {"historical_database": True}},
     )
-    cell1 = CoverageCell(FUTURE_BAR, day1, "CFFEX.IF")
-    cell2 = CoverageCell(FUTURE_BAR, day2, "CFFEX.IF")
+    cell1 = CoverageCell(FUTURE_BAR, day1, "CFFEX.IF2612")
+    cell2 = CoverageCell(FUTURE_BAR, day2, "CFFEX.IF2612")
     cache_dir = tmp_path / "cache"
-    select_preflight(
+    first = select_preflight(
         {cell1},
         ["ifind_contract_day"],
         {"ifind_contract_day": reg},
         work_dir=tmp_path / "w1",
         cache_dir=cache_dir,
         persist_manifest=False,
-    )
+    )[1]
     after_first = len(calls)
     assert after_first > 0
+    warm = select_preflight(
+        {cell1},
+        ["ifind_contract_day"],
+        {"ifind_contract_day": reg},
+        work_dir=tmp_path / "w-warm",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert len(calls) == after_first
+    assert {r.revision.record.revision_id for r in warm.revisions} == {
+        r.revision.record.revision_id for r in first.revisions
+    }
     expanded = select_preflight(
         {cell1, cell2},
         ["ifind_contract_day"],

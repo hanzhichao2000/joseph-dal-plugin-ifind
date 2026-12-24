@@ -34,10 +34,7 @@ from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClie
 from .contract_day import (
     CANONICAL_PRODUCT,
     SHANGHAI,
-    _parse_plan,
-    _plan_identity,
     bound_vendor_contracts,
-    canonical_contract_product,
     reject_bare_product,
     reject_commodity_product_batch,
     validate_daily_contract,
@@ -199,12 +196,16 @@ def _create_contract_day(
     contracts_by_day=None,
     historical_database=False,
 ):
+    if contracts_by_day is not None:
+        raise ValueError(
+            "contracts_by_day is retired; use DAL catalog binding for product/day-only "
+            "cost cells or canonical physical cells for direct daily/minute acquisition"
+        )
     _require_bool(historical_database, "historical_database")
-    plan = _parse_plan(contracts_by_day)
     source = _digest_identity(
         "ifind_contract_day",
         {
-            "contracts_by_day": _plan_identity(plan),
+            "contracts_by_day": None,
             "historical_database": historical_database,
             "commodity_history": _commodity_source_identity(),
             "product_identity_version": PRODUCT_IDENTITY_VERSION,
@@ -241,26 +242,11 @@ def _create_contract_day(
                     raise ValueError(f"no bound contracts for {cell.symbol} on {cell.day}")
                 contracts_by_cell[cell] = bound
             elif CANONICAL_PRODUCT.fullmatch(cell.symbol):
-                if not plan:
-                    raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
-                day_contracts = plan.get(cell.day)
-                if day_contracts is None:
-                    raise ValueError(
-                        f"ifind_contract_day is unconfigured for {cell.day.isoformat()}"
-                    )
-                matching = tuple(
-                    code
-                    for code in day_contracts
-                    if code.endswith(".CFE") and canonical_contract_product(code) == cell.symbol
+                raise ValueError(
+                    f"unconfigured {cell.symbol} product cell: DAL catalog binding "
+                    "(current_contract_binding) is required after contracts_by_day "
+                    "retirement; migrate to catalog binding or canonical physical cells"
                 )
-                for code in matching:
-                    _require_cffex_production(code)
-                if not matching:
-                    raise ValueError(
-                        f"ifind_contract_day has no configured contract for {cell.symbol} "
-                        f"on {cell.day.isoformat()}"
-                    )
-                contracts_by_cell[cell] = matching
             else:
                 vendor = vendor_contract_from_canonical(cell.symbol)
                 validate_daily_contract(cell.day, vendor, historical_database=historical_database)
@@ -421,16 +407,17 @@ def _create_contract_bars(
     session_end="15:00",
     historical_database=False,
 ):
+    if contracts_by_day is not None:
+        raise ValueError(
+            "contracts_by_day is retired; use DAL catalog binding for product/day-only "
+            "cost cells or canonical physical cells for direct daily/minute acquisition"
+        )
     _require_bool(historical_database, "historical_database")
-    plan = _parse_plan(contracts_by_day)
-    for codes in (plan or {}).values():
-        for code in codes:
-            _require_cffex_production(code)
     start = _parse_time(session_start, "session_start")
     end = _parse_time(session_end, "session_end")
     _session_bounds(date(2000, 1, 3), start, end, min(CONTRACT_BAR_INTERVALS))
     identity = {
-        "contracts_by_day": _plan_identity(plan),
+        "contracts_by_day": None,
         "session_start": start.isoformat(timespec="minutes"),
         "session_end": end.isoformat(timespec="minutes"),
         "historical_database": historical_database,
@@ -475,24 +462,11 @@ def _create_contract_bars(
                     _require_cffex_production(vendor)
                 demands.append((cell, bound, bounds))
             elif re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
-                if not plan:
-                    raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
-                day_contracts = plan.get(cell.day)
-                if day_contracts is None:
-                    raise ValueError(
-                        f"ifind_contract_bars is unconfigured for {cell.day.isoformat()}"
-                    )
-                matching = tuple(
-                    code
-                    for code in day_contracts
-                    if canonical_contract_product(code) == cell.symbol
+                raise ValueError(
+                    f"unconfigured {cell.symbol} product cell: DAL catalog binding "
+                    "(current_contract_binding) is required after contracts_by_day "
+                    "retirement; migrate to catalog binding or canonical physical cells"
                 )
-                if not matching:
-                    raise ValueError(
-                        f"ifind_contract_bars has no configured contract for {cell.symbol} "
-                        f"on {cell.day.isoformat()}"
-                    )
-                demands.append((cell, matching, bounds))
             else:
                 vendor = vendor_contract_from_canonical(cell.symbol)
                 validate_daily_contract(cell.day, vendor, historical_database=historical_database)

@@ -8,6 +8,7 @@ import pytest
 from joseph_dal import CoverageCell, select_preflight
 from joseph_dal.batch import _BatchSource
 from joseph_dal.capability_ids import FUTURE_BAR, FUTURE_BAR_MINUTE
+from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
 from joseph_dal.preflight import SourceSpec, preflight
 from joseph_dal.row_registration import register_row_provider
 from joseph_dal.schemas import default_registry
@@ -18,18 +19,11 @@ from joseph_dal_ifind.row_fetch import fetch_bars, fetch_contract_day
 
 DAY = date(2026, 12, 4)
 CODES = ["IF2612.CFE", "IF2701.CFE"]
-DAY_SETTINGS = {
-    "ifind_contract_day": {
-        "contracts_by_day": {DAY.isoformat(): CODES},
-        "historical_database": True,
-    }
-}
-MINUTE_SETTINGS = {
-    "ifind_contract_bars": {
-        "contracts_by_day": {DAY.isoformat(): CODES},
-        "historical_database": True,
-    }
-}
+DAY_SETTINGS = {"ifind_contract_day": {"historical_database": True}}
+MINUTE_SETTINGS = {"ifind_contract_bars": {"historical_database": True}}
+PRODUCT_BINDING = ContractBinding(
+    by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")}
+)
 LEGACY_DAY_SOURCE = (
     "ifind_contract_day:5fb8b5f9096f48271efcc9967451e7d1d2113ddaf9ad4f9df9a30ac74d0cafed"
 )
@@ -169,6 +163,7 @@ def test_local_first_never_covers_or_merges_legacy_product_revision(monkeypatch,
         work_dir=tmp_path / "canonical-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=PRODUCT_BINDING,
     )[1]
     rows = _read_all(new_reg, FUTURE_BAR, result)
     assert rows and all(r["product"] == "CFFEX.IF" and r["subject"] == "CFFEX.IF" for r in rows)
@@ -209,6 +204,7 @@ def test_local_first_never_covers_legacy_physical_or_minute_revisions(monkeypatc
         work_dir=tmp_path / "minute-work",
         cache_dir=cache_dir,
         persist_manifest=False,
+        contract_binding=PRODUCT_BINDING,
     )[1]
     min_rows = _read_all(new_min_reg, FUTURE_BAR_MINUTE, min_result)
     assert min_rows and all(r["subject"] == "CFFEX.IF" for r in min_rows)
@@ -229,7 +225,7 @@ def test_explicit_legacy_pin_not_read_under_new_identity(monkeypatch, tmp_path):
         tmp_path / "pinned-target",
         on_gap="reject",
     )
-    with pytest.raises(ValueError):
+    with contract_binding_scope(PRODUCT_BINDING), pytest.raises(ValueError):
         preflight(
             {cell},
             SourceSpec(source, revisions=(legacy_root,)),
