@@ -57,6 +57,17 @@ VENDOR_DAILY_SYMBOL = re.compile(r"^([A-Z]{1,3})([0-9]{2}(?:0[1-9]|1[0-2]))\.(CF
 _EXCHANGE_SUFFIX = {"CFE": "CFFEX", "DCE": "DCE", "SHF": "SHFE"}
 _SUFFIX_EXCHANGE = {value: key for key, value in _EXCHANGE_SUFFIX.items()}
 _COMMODITY_PRODUCTS = {"SHFE": {"rb", "ag"}, "DCE": {"m", "cs"}}
+CANONICAL_PRODUCT = re.compile(r"^(CFFEX|SHFE|DCE)\.[A-Za-z]{1,3}$")
+_BARE_COMMODITY_PRODUCTS = {
+    "rb": "SHFE.rb",
+    "ag": "SHFE.ag",
+    "m": "DCE.m",
+    "cs": "DCE.cs",
+    "RB": "SHFE.rb",
+    "AG": "SHFE.ag",
+    "M": "DCE.m",
+    "CS": "DCE.cs",
+}
 
 
 def _parse_vendor_contract(contract: str) -> tuple[str, str, str]:
@@ -93,6 +104,43 @@ def vendor_contract_from_canonical(symbol: str) -> str:
 
 def contract_product(contract: str) -> str:
     return _parse_vendor_contract(contract)[1]
+
+
+def canonical_contract_product(contract: str) -> str:
+    """Map a supported vendor physical contract to its canonical product identity."""
+    exchange, product, _ = _parse_vendor_contract(contract)
+    return f"{exchange}.{product}"
+
+
+def bare_product_replacement(symbol: str) -> str | None:
+    if not isinstance(symbol, str) or not symbol or "." in symbol:
+        return None
+    if symbol in _BARE_COMMODITY_PRODUCTS:
+        return _BARE_COMMODITY_PRODUCTS[symbol]
+    if re.fullmatch(r"[A-Z]{1,3}", symbol):
+        return f"CFFEX.{symbol}"
+    return None
+
+
+def reject_bare_product(symbol: str) -> None:
+    replacement = bare_product_replacement(symbol)
+    if replacement is not None:
+        raise ValueError(
+            f"bare product {symbol!r} is retired for new acquisition; "
+            f"migrate to canonical exchange-qualified product {replacement!r}"
+        )
+
+
+def reject_commodity_product_batch(symbol: str) -> None:
+    if (
+        isinstance(symbol, str)
+        and CANONICAL_PRODUCT.fullmatch(symbol) is not None
+        and not symbol.startswith("CFFEX.")
+    ):
+        raise ValueError(
+            f"commodity product-batch cell {symbol} is not yet supported; "
+            "use its canonical physical contract cells"
+        )
 
 
 def validate_daily_contract(

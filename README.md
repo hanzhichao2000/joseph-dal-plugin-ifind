@@ -16,8 +16,10 @@ codes with the correct suffix. The trade date must be strictly before the Shangh
 date, `historical_database` must be false, and each physical cell must select exactly its
   configured contract. Other products, product-batch commodity cells, commodity catalog
   paths outside the explicit iFinD sector mode, execution costs and minute commodity paths
-  remain rejected. CFFEX product-batch and physical behavior is unchanged, including
-  CFFEX-only requests with unused multi-market settings.
+  remain rejected. CFFEX product-batch demands use the exchange-qualified product cell
+  (`CFFEX.IF`), physical cells use canonical physical symbols, and commodity physical
+  cells keep their canonical physical selection rules with canonical exchange-qualified
+  `product` on rows.
 
 The commodity path uses one `cmd_history_quotation` request with daily interval, `CPS=1`,
 `Fill=Omit` and `open,high,low,close,volume,amount,openInterest,settlement`. It preserves
@@ -98,11 +100,12 @@ revisions.
 - `contracts_by_day`: object mapping canonical ISO dates to nonempty unique lists of
   physical vendor contract codes, for example
   `{"2025-01-02": ["IF2501.CFE"]}`. Contract bars and execution costs remain CFFEX-only.
-  Daily production rows accept a CFFEX product-batch cell (`IF`) or a supported canonical
-  physical cell (`CFFEX.IF2501`, `SHFE.rb2503`, `SHFE.ag2506`, `DCE.m2503`, `DCE.cs2503`);
-  raw vendor symbols such as `IF2501.CFE` are rejected as cell identities before credentials
-  are resolved. Other-market entries may remain unused in a CFFEX-only daily request.
-  Commodity cells require an exact configured physical contract and reject product batches.
+  Daily production rows accept a canonical CFFEX product-batch cell (`CFFEX.IF`) or a
+  supported canonical physical cell (`CFFEX.IF2501`, `SHFE.rb2503`, `SHFE.ag2506`,
+  `DCE.m2503`, `DCE.cs2503`); raw vendor symbols such as `IF2501.CFE` are rejected as cell
+  identities before credentials are resolved. Other-market entries may remain unused in a
+  CFFEX-only daily request. Commodity cells require an exact configured physical contract
+  and reject product batches.
   An absent or empty plan is accepted at discovery and fails at fetch with a readable error
   naming `contracts_by_day`.
 - `session_start` and `session_end`: whole-minute `HH:MM` or `HH:MM:SS` local times in
@@ -171,20 +174,22 @@ joseph-dal ingest --provider ifind_execution_costs --capability execution-costs 
 ```
 
 Minute cells require the explicit interval:
-`'[{"day":"2025-01-02","symbol":"IF","interval":5}]'` for contract bars or
+`'[{"day":"2025-01-02","symbol":"CFFEX.IF","interval":5}]'` for contract bars or
 `'[{"day":"2025-01-02","symbol":"000300.SH","interval":5}]'` for index bars.
 
 ## Row semantics
 
 - `future-bar`: daily rows carry the canonical exchange-qualified contract symbol
-  (`CFFEX.IF2612`), product (`IF`), OHLC, volume, open interest, settlement, lifecycle
-  dates, multiplier and optional margin rate. A product-batch cell (`IF`) returns rows
-  for every configured contract of that product/day, with a `subject` marker equal to
-  the product and `row.symbol` set to the canonical physical identity; multiple rows per
-  product cell are supported by DAL row storage. A canonical physical cell
-  (`CFFEX.IF2612`) returns exactly one row with `row.symbol == cell.symbol` and no
-  product-batch marker. Raw vendor symbols (`IF2612.CFE`) are not accepted as demand
-  identities. Turnover is probed separately: a positive vendor amount is
+  (`CFFEX.IF2612`), canonical exchange-qualified `product` (`CFFEX.IF`, or `SHFE.rb` for
+  restricted commodity rows), OHLC, volume, open interest, settlement, lifecycle dates,
+  multiplier and optional margin rate. A canonical product-batch cell (`CFFEX.IF`) returns
+  rows for every configured contract of that product/day, with `subject` and `product`
+  both equal to `CFFEX.IF` and `row.symbol` set to the canonical physical identity;
+  multiple rows per product cell are supported by DAL row storage. A canonical physical
+  cell (`CFFEX.IF2612`) returns exactly one row with `row.symbol == cell.symbol`, canonical
+  `product` (`CFFEX.IF`) and no `subject` marker, so `cell_key` maps it to the physical
+  cell while product rows map to the product cell. Raw vendor symbols (`IF2612.CFE`) are
+  not accepted as demand identities. Turnover is probed separately: a positive vendor amount is
   `vendor_reported`; an absent amount is estimated only from volume, multiplier and
   typical price with explicit estimator metadata, otherwise named in `missing`.
   Historical-database mode uses the declared post-EOD convention; live mode uses the
@@ -215,8 +220,10 @@ Minute cells require the explicit interval:
 - `execution-costs`: rows carry fee components, raw acquisition provenance and either the
   observed clock or the historical effective-day pre-open convention. Rows are compatible
   with DAL `ExecutionCostInputs`.
-- `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` and OHLCV for the
-  product cell at explicit interval 5.
+- `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` (canonical
+  physical symbol such as `CFFEX.IF2612`) and OHLCV for the product cell at explicit
+  interval 5, with canonical `subject` and `product` (`CFFEX.IF`) and `cell_key` mapping
+  to the canonical minute product cell.
 - `spot-bar-minute`: index rows accept only the bounded verified exchange-qualified
   index identities (`000001.SH`, `000016.SH`, `000300.SH`, `000688.SH`, `000852.SH`,
   `000905.SH`, `399001.SZ`, `399006.SZ`); stocks, ETFs and unverified or malformed
@@ -245,6 +252,39 @@ Minute cells require the explicit interval:
 
 No synthetic fallback is produced when vendor data, retained evidence or a supported
 setting is absent.
+
+## Product identity migration and cache compatibility
+
+Product cells for `future-bar`, `future-bar-minute` and exchange-mode
+`future-contract-catalog` use exchange-qualified product identities such as `CFFEX.IF`
+(exchange catalog and product-batch bars remain CFFEX-only). Restricted commodity
+identities `SHFE.rb`, `SHFE.ag`, `DCE.m` and `DCE.cs` are accepted as `ifind_sector`
+catalog cells and as canonical `product` on commodity physical rows.
+
+Bare product cells such as `IF` (and bare commodity codes such as `m` or `rb`) are retired
+and rejected before credential resolution, client construction or vendor calls with a
+migration `ValueError` naming the bare value as retired and the canonical replacement (for
+example `IF` to `CFFEX.IF`). The host/plugin does not silently translate bare cells.
+
+Row `product` and `subject` values on product-batch bars and `subject`/`product` on minute
+product rows are canonical exchange-qualified strings. Physical daily rows keep their
+physical `symbol` cell key and now carry canonical `product` (for example `CFFEX.IF` instead
+of `IF` on CFFEX physical rows, and `SHFE.rb` instead of `RB` on SHFE physical rows).
+
+Because physical daily rows and minute rows changed identity/content under the same
+`contracts_by_day` plan digest, `ifind_contract_day` and `ifind_contract_bars` fold a
+`product_identity_version` (`exchange-qualified-product-v1`) into their `source_identity`
+digests (so `COMMODITY_MAPPING_VERSION`-fed commodity history still applies alongside it).
+Catalog and contract-observation rows already used canonical cell/product keys (or no
+product field), so their source identities are unchanged. Legacy bare-product and legacy
+`product='IF'` physical revisions written by earlier builds have a different `source` and:
+
+- never cover a canonical demand under `local_first` discovery and are never merged with
+  new-format rows;
+- are never rewritten by this plugin;
+- stay readable only with the earlier plugin build that wrote them (explicit legacy pins
+  under the new build are refused on identity mismatch). Named incompatibility diagnostics
+  for legacy pins and `local_first` candidates belong to DAL's admission layer.
 
 ## Contract authority
 

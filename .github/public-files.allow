@@ -21,7 +21,9 @@ src/joseph_dal_ifind/row_fetch.py
 src/joseph_dal_ifind/shfe_units.py
 src/joseph_dal_ifind/universe.py
 tests/conftest.py
+tests/test_bare_if_refused.py
 tests/test_calendar.py
+tests/test_canonical_product_cells.py
 tests/test_capabilities_universe.py
 tests/test_catalog.py
 tests/test_client.py
@@ -32,8 +34,11 @@ tests/test_daily_quotes.py
 tests/test_execution_costs.py
 tests/test_index_constituents.py
 tests/test_index_identity.py
+tests/test_legacy_cache_not_merged.py
 tests/test_member_sample.py
 tests/test_member_series.py
+tests/test_new_format_warm.py
+tests/test_old_cache_upgrade_first_cold.py
 tests/test_providers.py
 tests/test_row_fetch.py
 tests/test_sector_catalog.py

@@ -20,7 +20,7 @@ from joseph_dal_ifind.client import IfindError
 from joseph_dal_ifind.row_fetch import fetch_contract_day, register_fetch
 
 DAY = date(2025, 1, 2)
-CELL = CoverageCell(FUTURE_BAR, DAY, "IF")
+CELL = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
 CODE = "IF2501.CFE"
 
 

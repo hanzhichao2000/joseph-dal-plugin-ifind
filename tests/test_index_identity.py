@@ -379,7 +379,7 @@ def test_row_fetch_index_daily_rejects_unverified_identity():
 def test_row_fetch_bars_future_instrument_uses_contract_product(monkeypatch):
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "IF", 5)
+    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
     start, end = _bar_window()
     rows = list(
         fetch_bars(
@@ -391,14 +391,14 @@ def test_row_fetch_bars_future_instrument_uses_contract_product(monkeypatch):
         )
     )
     assert len(rows) == 2
-    assert all(row["subject"] == "IF" and row["symbol"] == "CFFEX.IF2612" for row in rows)
+    assert all(row["subject"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612" for row in rows)
     assert any(call[0] == "high_frequency" for call in vendor.calls)
 
 
 def test_row_fetch_bars_future_mismatch_rejects_before_vendor(monkeypatch):
     vendor = Vendor()
     monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "IF", 5)
+    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
     start, end = _bar_window()
     with pytest.raises(ValueError, match="contract does not match product"):
         next(

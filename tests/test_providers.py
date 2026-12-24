@@ -286,13 +286,13 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
         (
             "ifind_contract_day",
             FUTURE_BAR,
-            CoverageCell(FUTURE_BAR, DAY, "IF"),
+            CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF"),
             "contracts_by_day",
         ),
         (
             "ifind_contract_bars",
             FUTURE_BAR_MINUTE,
-            CoverageCell(FUTURE_BAR_MINUTE, DAY, "IF", 5),
+            CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5),
             "contracts_by_day",
         ),
         (
@@ -346,7 +346,11 @@ def test_provided_invalid_settings_rejected_at_discovery(provider_id, settings):
 @pytest.mark.parametrize(
     ("provider_id", "capability", "cell"),
     [
-        ("ifind_contract_bars", FUTURE_BAR_MINUTE, CoverageCell(FUTURE_BAR_MINUTE, DAY, "IF", 3)),
+        (
+            "ifind_contract_bars",
+            FUTURE_BAR_MINUTE,
+            CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 3),
+        ),
         ("ifind_index_bars", SPOT_BAR_MINUTE, CoverageCell(SPOT_BAR_MINUTE, DAY, INDEX, 3)),
     ],
 )
@@ -368,13 +372,13 @@ def test_minute_contract_bars_decode_with_explicit_interval(monkeypatch, tmp_pat
         }
     }
     registration = discover("ifind_contract_bars", settings)
-    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "IF", 5)
+    cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, "CFFEX.IF", 5)
     result, events = ingest_and_stream(
         registration, FUTURE_BAR_MINUTE, {cell}, tmp_path, expected_events=2
     )
     revision = result.revisions[0].revision
     assert registration.provider.coverage(revision).cells == {cell}
-    assert all(row["interval"] == 5 and row["subject"] == "IF" for row in events)
+    assert all(row["interval"] == 5 and row["subject"] == "CFFEX.IF" for row in events)
     assert {row["instrument"] for row in events} == {"CFFEX.IF2612"}
     for row in events:
         assert all(row[field] is not None for field in ("open", "high", "low", "close", "volume"))
@@ -414,10 +418,10 @@ def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tm
         }
     }
     registration = discover("ifind_contract_day", settings)
-    cell = CoverageCell(FUTURE_BAR, DAY, "IF")
+    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
     _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
     row = events[0]
-    assert row["product"] == "IF" and row["symbol"] == "CFFEX.IF2612"
+    assert row["product"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612"
     assert row["amount"] == 1234 and row["amount_basis"] == "vendor_reported"
     assert row["known_at"] == datetime.fromisoformat("2026-12-04T17:00:00+08:00")
     assert row["listing_date"] == date(2026, 4, 20)
@@ -743,7 +747,7 @@ def test_authority_admission_binds_lineage_to_admitted_source(monkeypatch, tmp_p
         }
     }
     day_reg = discover("ifind_contract_day", settings)
-    cell = CoverageCell(FUTURE_BAR, DAY, "IF")
+    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
     source = _BatchSource(
         day_reg,
         day_reg.capabilities[FUTURE_BAR],
@@ -953,7 +957,7 @@ def test_unverified_commodity_production_requests_fail_before_side_effects(
         registration.provider.row_spec.fetch(frozenset(cells))
 
 
-@pytest.mark.parametrize("cell_symbol", ["CFFEX.IF2612", "IF"])
+@pytest.mark.parametrize("cell_symbol", ["CFFEX.IF2612", "CFFEX.IF"])
 def test_cffex_only_request_ignores_unused_commodity_configuration(
     monkeypatch, tmp_path, cell_symbol
 ):
@@ -971,8 +975,8 @@ def test_cffex_only_request_ignores_unused_commodity_configuration(
     cell = CoverageCell(FUTURE_BAR, DAY, cell_symbol)
     _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
     assert events[0]["symbol"] == "CFFEX.IF2612"
-    if cell_symbol == "IF":
-        assert events[0]["subject"] == "IF"
+    if cell_symbol == "CFFEX.IF":
+        assert events[0]["subject"] == "CFFEX.IF"
     else:
         assert "subject" not in events[0]
 
@@ -1086,7 +1090,7 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
         physical_rows.append(stream.next())
     assert len(physical_rows) == 2
     assert {row["symbol"] for row in physical_rows} == {cell.symbol for cell in physical_cells}
-    assert {row["product"] for row in physical_rows} == {"IF"}
+    assert {row["product"] for row in physical_rows} == {"CFFEX.IF"}
     assert all("subject" not in row for row in physical_rows)
 
     observation_stream = admitted.stream(CONTRACT_OBSERVATION)
@@ -1144,16 +1148,18 @@ def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
         emitted_cell, _, row = scoped[0]
         assert emitted_cell == cell
         assert row["symbol"] == cell.symbol
-        assert row["product"] == "IF"
+        assert row["product"] == "CFFEX.IF"
         assert "subject" not in row
         assert reg.provider.row_spec.cell_key(row) == cell
 
-    product_cell = CoverageCell(FUTURE_BAR, DAY, "IF")
+    product_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
     _, product_rows = ingest_and_stream(
         reg, FUTURE_BAR, {product_cell}, tmp_path / "product", expected_events=2
     )
     assert {row["symbol"] for row in product_rows} == {"CFFEX.IF2612", "CFFEX.IF2701"}
-    assert all(row["product"] == "IF" and row["subject"] == "IF" for row in product_rows)
+    assert all(
+        row["product"] == "CFFEX.IF" and row["subject"] == "CFFEX.IF" for row in product_rows
+    )
     for row in product_rows:
         assert reg.provider.row_spec.cell_key(row) == product_cell
 
