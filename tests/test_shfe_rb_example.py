@@ -1,6 +1,6 @@
 """Offline SHFE.rb small-window example with recorded synthetic fixtures."""
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,7 +9,7 @@ from joseph_dal.capability_ids import FUTURE_BAR
 from joseph_dal.contract_binding import ContractBinding
 from joseph_dal.exceptions import DalHostError
 from joseph_dal.preflight import GapError
-from test_commodity_offline import FIELDS, response
+from test_commodity_offline import FIELDS
 from test_providers import discover
 
 from joseph_dal_ifind import client as client_module
@@ -35,10 +35,32 @@ def calls(monkeypatch):
 
     def query(self, endpoint, payload):
         recorded.append((payload["codes"], payload["startdate"]))
-        table = dict(FIELDS)
-        if payload["codes"] in missing:
-            table = {**FIELDS, "amount": [None], "settlement": [None]}
-        return response(payload["codes"], day=date.fromisoformat(payload["startdate"]), table=table)
+        codes = payload["codes"].split(",")
+        start = date.fromisoformat(payload["startdate"])
+        end = date.fromisoformat(payload["enddate"])
+        days = []
+        current = start
+        while current <= end:
+            days.append(current)
+            current += timedelta(days=1)
+        tables = []
+        for code in codes:
+            missing_fields = code in missing
+            columns = {name: [] for name in FIELDS}
+            for day in days:
+                row = (
+                    {**FIELDS, "amount": [None], "settlement": [None]} if missing_fields else FIELDS
+                )
+                for name in FIELDS:
+                    columns[name].append(row[name][0])
+            tables.append(
+                {
+                    "thscode": code,
+                    "time": [day.isoformat() for day in days],
+                    "table": columns,
+                }
+            )
+        return {"tables": tables}
 
     missing = set()
     recorded.missing = missing
@@ -74,7 +96,7 @@ def test_cold_then_warm_then_partial(calls, tmp_path):
     assert sorted(r["symbol"] for r in rows) == list(CONTRACTS)
     assert all(r["product"] == "SHFE.rb" and r["subject"] == "SHFE.rb" for r in rows)
     assert {reg.provider.row_spec.cell_key(r) for r in rows} == {CELL1}
-    assert sorted(calls) == [("RB2610.SHF", "2026-12-03"), ("RB2701.SHF", "2026-12-03")]
+    assert sorted(calls) == [("RB2610.SHF,RB2701.SHF", "2026-12-03")]
 
     calls.clear()
     _, warm = admit(tmp_path, {CELL1}, "warm")
@@ -82,7 +104,7 @@ def test_cold_then_warm_then_partial(calls, tmp_path):
     assert warm.revisions[0].revision.record == cold.revisions[0].revision.record
 
     reg, partial = admit(tmp_path, {CELL1, CELL2}, "partial")
-    assert sorted(calls) == [("RB2610.SHF", "2026-12-04"), ("RB2701.SHF", "2026-12-04")]
+    assert sorted(calls) == [("RB2610.SHF,RB2701.SHF", "2026-12-04")]
     assert len(read_rows(reg, partial)) == 4
 
 

@@ -207,7 +207,9 @@ class IfindClient:
                     "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
                 },
             )
-            return _parse_commodity_day_response(response, trade_date, contract, datetime.now(UTC))
+            return _parse_commodity_day_response(
+                response, trade_date, contract, _commodity_observed_at()
+            )
         validate_closed_trade_date(trade_date)
         day = trade_date.isoformat()
         daily = self._query(
@@ -233,6 +235,77 @@ class IfindClient:
                     trade_date, contract, product, daily_values, historical_database
                 )
         raise IfindError("iFinD returned empty, invalid or mismatched daily quotes")
+
+    def fetch_commodity_days(
+        self,
+        requests,
+        *,
+        historical_database: bool = False,
+    ) -> tuple[ContractDaySample, ...]:
+        """Fetch deduplicated (day, commodity vendor contract) pairs in bounded chunks."""
+        pairs = set()
+        for item in requests:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise ValueError("expected (day, vendor contract) pairs")
+            day, contract = item
+            if not isinstance(contract, str) or contract.endswith(".CFE"):
+                raise ValueError("commodity acquisition requires commodity physical contracts")
+            validate_daily_contract(day, contract, historical_database=historical_database)
+            pairs.add((day, contract))
+        if not pairs:
+            return ()
+
+        codes_by_day: dict[date, set[str]] = {}
+        for day, code in sorted(pairs):
+            codes_by_day.setdefault(day, set()).add(code)
+        groups: dict[tuple[str, ...], set[date]] = {}
+        for day, codes in sorted(codes_by_day.items()):
+            key = tuple(sorted(codes))
+            groups.setdefault(key, set()).add(day)
+
+        samples_by_pair: dict[tuple[date, str], ContractDaySample] = {}
+        for group_codes, group_days in sorted(groups.items()):
+            code_chunks = [
+                group_codes[index : index + 10] for index in range(0, len(group_codes), 10)
+            ]
+            quarter_days: dict[tuple[int, int], list[date]] = {}
+            for day in sorted(group_days):
+                quarter_days.setdefault((day.year, (day.month - 1) // 3), []).append(day)
+            windows = [(days[0], days[-1]) for _, days in sorted(quarter_days.items())]
+            for start, end in windows:
+                for chunk_codes in code_chunks:
+                    chunk_requested = {
+                        (day, code)
+                        for day in group_days
+                        if start <= day <= end
+                        for code in chunk_codes
+                    } & pairs
+                    response = self._query(
+                        DAILY_ENDPOINT,
+                        {
+                            "codes": ",".join(chunk_codes),
+                            "indicators": ",".join(COMMODITY_DAILY_FIELDS),
+                            "startdate": start.isoformat(),
+                            "enddate": end.isoformat(),
+                            "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
+                        },
+                    )
+                    try:
+                        parsed = _parse_commodity_response(
+                            response, chunk_requested, _commodity_observed_at()
+                        )
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        raise IfindError(
+                            "iFinD returned invalid or mismatched commodity daily data"
+                        ) from None
+                    if samples_by_pair.keys() & parsed.keys():
+                        raise IfindError(
+                            "iFinD returned duplicate commodity daily coordinates"
+                        ) from None
+                    samples_by_pair.update(parsed)
+        if set(samples_by_pair) != pairs:
+            raise IfindError("iFinD returned incomplete commodity daily coverage")
+        return tuple(samples_by_pair[pair] for pair in sorted(pairs))
 
     def _fetch_day_metadata(
         self,
@@ -954,96 +1027,152 @@ class IfindClient:
         raise IfindError("iFinD returned invalid or mismatched index bars")
 
 
+def _commodity_observed_at() -> datetime:
+    return datetime.now(UTC)
+
+
 def _parse_commodity_day_response(
     response: dict, trade_date: date, contract: str, observed_at: datetime
 ) -> ContractDaySample:
     """Parse one restricted historical response with an independently supplied acquisition clock."""
     try:
-        product = validate_daily_contract(trade_date, contract)
-        if not isinstance(observed_at, datetime) or observed_at.utcoffset() is None:
-            raise ValueError("commodity acquisition clock must be timezone-aware")
-        response_sha256 = hashlib.sha256(
-            json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-        ).hexdigest()
+        validate_daily_contract(trade_date, contract)
         tables = response["tables"]
         if not isinstance(tables, list) or len(tables) != 1:
             raise ValueError("expected exactly one commodity table")
         series = tables[0]
         if series["thscode"] != contract or series["time"] != [trade_date.isoformat()]:
             raise ValueError("commodity response coordinates differ from the request")
-        table = series["table"]
-        if not isinstance(table, dict) or table.keys() != set(COMMODITY_DAILY_FIELDS):
-            raise ValueError("commodity response fields differ from the request")
-        raw = {name: _single_value(table, name) for name in COMMODITY_DAILY_FIELDS}
-        if any(raw[name] is None for name in (*FIELDS, "openInterest")):
-            raise ValueError("commodity response is missing required values")
-        numbers = {
-            name: _native_number(table, name)
-            for name in COMMODITY_DAILY_FIELDS
-            if raw[name] is not None
-        }
-        if any(numbers[name] <= 0 for name in ("open", "high", "low", "close")):
-            raise ValueError("commodity prices must be positive")
-        if raw["settlement"] is not None and numbers["settlement"] <= 0:
-            raise ValueError("commodity settlement must be positive")
-        if any(numbers[name] < 0 for name in ("volume", "openInterest")):
-            raise ValueError("commodity volume or open interest is negative")
-        amount = numbers.get("amount")
-        if amount is not None and amount < 0:
-            raise ValueError("commodity amount is negative")
-        values = {
-            "open": numbers["open"],
-            "high": numbers["high"],
-            "low": numbers["low"],
-            "close": numbers["close"],
-            "volume": numbers["volume"],
-            "open_interest": numbers["openInterest"],
-            "settle": numbers.get("settlement"),
-            "listing_date": None,
-            "maturity_date": None,
-            "multiplier": None,
-            **dict.fromkeys(MARGIN_RATE_FIELDS),
-        }
-        source_fields = {
-            "open": "open",
-            "high": "high",
-            "low": "low",
-            "close": "close",
-            "volume": "volume",
-            "open_interest": "openInterest",
-            "settle": "settlement",
-        }
-        row = ContractDayRow(
-            day=trade_date,
-            product=product,
-            symbol=contract,
-            **values,
-            availability={
-                name: observed_at if values[name] is not None else None for name in DAY_FIELDS
-            },
-            provenance={
-                name: FieldSource(endpoint=DAILY_ENDPOINT, source_field=source, unit="ifind-native")
-                for name, source in source_fields.items()
-                if values[name] is not None
-            },
-            missing={name: "missing" for name, value in values.items() if value is None},
-        )
-        return ContractDaySample(
-            trade_date=trade_date,
-            contract=contract,
-            rows=(row,),
-            observed_at=observed_at,
-            amount=amount,
-            amount_source=(
-                FieldSource(endpoint=DAILY_ENDPOINT, source_field="amount", unit="ifind-native")
-                if amount is not None
-                else None
-            ),
-            amount_available_at=observed_at if amount is not None else None,
-            response_sha256=response_sha256,
-        )
+        samples = _parse_commodity_response(response, {(trade_date, contract)}, observed_at)
+        return samples[(trade_date, contract)]
     except (KeyError, TypeError, ValueError, OverflowError):
         raise IfindError("iFinD returned invalid or mismatched commodity daily data") from None
+
+
+def _parse_commodity_response(
+    response: dict,
+    requested: set[tuple[date, str]] | frozenset[tuple[date, str]],
+    observed_at: datetime,
+) -> dict[tuple[date, str], ContractDaySample]:
+    if not isinstance(observed_at, datetime) or observed_at.utcoffset() is None:
+        raise ValueError("commodity acquisition clock must be timezone-aware")
+    products = {pair: validate_daily_contract(*pair) for pair in requested}
+    response_sha256 = hashlib.sha256(
+        json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+    tables = response["tables"]
+    if not isinstance(tables, list):
+        raise TypeError("expected commodity tables")
+    samples: dict[tuple[date, str], ContractDaySample] = {}
+    for series in tables:
+        if not isinstance(series, dict):
+            raise TypeError("expected commodity series object")
+        code = series["thscode"]
+        times = series["time"]
+        table = series["table"]
+        if not isinstance(code, str) or not isinstance(times, list) or not isinstance(table, dict):
+            raise TypeError("invalid commodity series shape")
+        if table.keys() != set(COMMODITY_DAILY_FIELDS):
+            raise ValueError("commodity response fields differ from the request")
+        if any(
+            not isinstance(table[name], list) or len(table[name]) != len(times)
+            for name in COMMODITY_DAILY_FIELDS
+        ):
+            raise ValueError("commodity field length differs from time axis")
+        days = []
+        for text in times:
+            if not isinstance(text, str):
+                raise TypeError("commodity time entry must be a date string")
+            day = date.fromisoformat(text)
+            if day.isoformat() != text:
+                raise ValueError("commodity time entry must be a canonical ISO date")
+            days.append(day)
+        for index, day in enumerate(days):
+            pair = (day, code)
+            if pair not in products:
+                continue
+            if pair in samples:
+                raise ValueError("duplicate requested commodity coordinate")
+            raw = {name: table[name][index] for name in COMMODITY_DAILY_FIELDS}
+            samples[pair] = _commodity_sample_from_values(
+                day, code, products[pair], raw, observed_at, response_sha256
+            )
+    if samples.keys() != set(products):
+        raise ValueError("missing requested commodity coordinates")
+    return samples
+
+
+def _commodity_sample_from_values(
+    trade_date: date,
+    contract: str,
+    product: str,
+    raw: dict[str, object],
+    observed_at: datetime,
+    response_sha256: str,
+) -> ContractDaySample:
+    if any(raw[name] is None for name in (*FIELDS, "openInterest")):
+        raise ValueError("commodity response is missing required values")
+    numbers = {name: _native_value(value) for name, value in raw.items() if value is not None}
+    if any(numbers[name] <= 0 for name in ("open", "high", "low", "close")):
+        raise ValueError("commodity prices must be positive")
+    if raw["settlement"] is not None and numbers["settlement"] <= 0:
+        raise ValueError("commodity settlement must be positive")
+    if any(numbers[name] < 0 for name in ("volume", "openInterest")):
+        raise ValueError("commodity volume or open interest is negative")
+    amount = numbers.get("amount")
+    if amount is not None and amount < 0:
+        raise ValueError("commodity amount is negative")
+    values = {
+        "open": numbers["open"],
+        "high": numbers["high"],
+        "low": numbers["low"],
+        "close": numbers["close"],
+        "volume": numbers["volume"],
+        "open_interest": numbers["openInterest"],
+        "settle": numbers.get("settlement"),
+        "listing_date": None,
+        "maturity_date": None,
+        "multiplier": None,
+        **dict.fromkeys(MARGIN_RATE_FIELDS),
+    }
+    source_fields = {
+        "open": "open",
+        "high": "high",
+        "low": "low",
+        "close": "close",
+        "volume": "volume",
+        "open_interest": "openInterest",
+        "settle": "settlement",
+    }
+    row = ContractDayRow(
+        day=trade_date,
+        product=product,
+        symbol=contract,
+        **values,
+        availability={
+            name: observed_at if values[name] is not None else None for name in DAY_FIELDS
+        },
+        provenance={
+            name: FieldSource(endpoint=DAILY_ENDPOINT, source_field=source, unit="ifind-native")
+            for name, source in source_fields.items()
+            if values[name] is not None
+        },
+        missing={name: "missing" for name, value in values.items() if value is None},
+    )
+    return ContractDaySample(
+        trade_date=trade_date,
+        contract=contract,
+        rows=(row,),
+        observed_at=observed_at,
+        amount=amount,
+        amount_source=(
+            FieldSource(endpoint=DAILY_ENDPOINT, source_field="amount", unit="ifind-native")
+            if amount is not None
+            else None
+        ),
+        amount_available_at=observed_at if amount is not None else None,
+        response_sha256=response_sha256,
+    )
 
 
 def _daily_tables(response: dict, contracts: tuple[str, ...], day: str) -> dict[str, dict]:
@@ -1123,7 +1252,10 @@ def _optional_native_number(table: dict, field: str) -> float | None:
 
 
 def _native_number(table: dict, field: str) -> float:
-    value = _single_value(table, field)
+    return _native_value(_single_value(table, field))
+
+
+def _native_value(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError("expected a finite native numeric field")
     return float(value)

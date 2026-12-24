@@ -32,6 +32,20 @@ rate are explicitly unsupported in this slice. Native numeric units are not conv
 qualified as tonnes, lots or currency. Rows retain the parsed response content SHA-256 and
 acquisition timestamp as evidence.
 
+Commodity daily `future-bar` cells pre-fetch their non-CFE `(day, contract)` pairs once per
+fetch on one shared client through `cmd_history_quotation`. Exact pairs are deduplicated and
+days are grouped by their identical sorted contract set; each group is chunked into sorted
+code groups of at most 10 codes and calendar-quarter date windows (`min_day` to `max_day`),
+one request per code/window chunk with `Interval=D`, `CPS=1` and `Fill=Omit`. Sparse days
+with different contract sets are never combined into a Cartesian request. Each chunk
+response is SHA-256 hashed and stamped with its acquisition clock, parsed with the same
+value, provenance, clock and missing-amount/settlement rules as the singleton parser, and
+filtered to exact requested `(day, contract)` pairs; unrequested response coordinates are
+dropped and never published. A missing, duplicated or mismatched requested pair, or an
+invalid field/value, fails the entire fetch closed with no partial rows. `basic_data_service`
+remains single-date and unverified for batching; commodity batching never calls it and CFFEX
+cells keep their existing daily/turnover/`basic_data_service` path.
+
 Production daily, observation and catalog providers validate the entire request before
 credentials, real clients or transport. Unsupported or mixed-invalid requests fail without
   partial acquisition. Acquisition-time visibility does not prove historical publication,
@@ -405,8 +419,9 @@ Bound contracts are mapped to vendor codes before any credential use or vendor c
 bound contract that cannot be mapped, or that does not belong to the requested product,
 fails the fetch and is named in the error. Product rows carry canonical `product` and
 `subject` with the physical contract in `symbol`; minute product cells honor the cell
-interval (1 or 5). Daily bars for a bound commodity product (`SHFE.rb`) are fetched one
-vendor request per contract. Bound minute bars and execution costs stay CFFEX-only, and
+interval (1 or 5). Daily bars for a bound commodity product (`SHFE.rb`) pre-fetch their commodity pairs
+through the batched `cmd_history_quotation` path described above. Bound minute bars and
+execution costs stay CFFEX-only, and
 a bound commodity contract there is refused before any call. A binding does not change
 any source identity. Missing fields are reported only through `missing`; there is no
 recovery loop in the plugin. `tests/test_shfe_rb_example.py` is an offline `SHFE.rb`

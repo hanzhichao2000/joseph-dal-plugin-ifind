@@ -140,6 +140,26 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             if contracts != (vendor,):
                 raise ValueError("physical daily cell requires exactly its configured contract")
             validate_daily_contract(cell.day, vendor, historical_database=historical_database)
+    commodity_pairs = sorted(
+        {
+            (cell.day, code)
+            for cell in cells
+            for code in contracts_by_cell.get(cell, ())
+            if not code.endswith(".CFE")
+        }
+    )
+    commodity_samples = {}
+    if commodity_pairs:
+        fetched = client.fetch_commodity_days(
+            commodity_pairs, historical_database=historical_database
+        )
+        for sample in fetched:
+            key = (sample.trade_date, sample.contract)
+            if key in commodity_samples:
+                raise ValueError("duplicate commodity sample from batch client")
+            commodity_samples[key] = sample
+        if set(commodity_samples) != set(commodity_pairs):
+            raise ValueError("commodity batch response does not match requested pairs")
     buffered = []
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if (
@@ -177,13 +197,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 cell.day, contracts, historical_database=historical_database
             )
         else:
-            samples = tuple(
-                sample
-                for code in contracts
-                for sample in client.fetch_contract_days(
-                    cell.day, (code,), historical_database=historical_database
-                )
-            )
+            samples = tuple(commodity_samples[(cell.day, code)] for code in contracts)
         if {sample.contract for sample in samples} != set(contracts) or len(samples) != len(
             contracts
         ):
