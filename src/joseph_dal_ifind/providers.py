@@ -352,7 +352,7 @@ def _create_contract_catalog(
             "clock": "observed",
         }
     else:
-        identity = {"historical_database": historical_database}
+        identity = {"historical_database": historical_database, "catalog_completeness": 1}
     source_identity = _digest_identity("ifind_contract_catalog", identity)
     resolve_token, auth_source = _lazy_credentials(credentials)
 

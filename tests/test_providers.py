@@ -504,6 +504,69 @@ def test_contract_catalog_provider_and_complete_empty_cell(monkeypatch, tmp_path
     )
 
 
+def _catalog_preflight(monkeypatch, tmp_path, cells):
+    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
+    monkeypatch.setattr(
+        IfindClient,
+        "_fetch_exchange_enumeration",
+        lambda self, day, product: make_enumeration(
+            day, product, [CODE] if product == "CFFEX.IF" else []
+        ),
+    )
+    registration = discover(
+        "ifind_contract_catalog", {"ifind_contract_catalog": {"trusted_cffex_http": True}}
+    )
+    source = _BatchSource(
+        registration,
+        registration.capabilities[FUTURE_CONTRACT_CATALOG],
+        "local_first",
+        tmp_path / "work",
+        tmp_path / "target",
+        on_gap="reject",
+    )
+    roots = tuple(source.acquire(frozenset(cells)))
+    return preflight(set(cells), SourceSpec(source, revisions=roots), persist_manifest=False)
+
+
+def test_catalog_completeness_reaches_dal_admission(monkeypatch, tmp_path):
+    from joseph_dal.universe_filter import admitted_catalog
+
+    dated = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IF")
+    empty = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IM")
+    result = _catalog_preflight(monkeypatch, tmp_path, {dated, empty})
+    cutoff = datetime.now(UTC) + timedelta(days=1)
+    rows, _ = admitted_catalog(result, dated, cutoff)
+    assert [row["symbol"] for row in rows] == ["CFFEX.IF2612"]
+    assert admitted_catalog(result, empty, cutoff)[0] == []
+    with pytest.raises(ValueError, match="invalid catalog completeness evidence"):
+        admitted_catalog(result, dated, datetime(2026, 12, 4, 0, tzinfo=UTC))
+
+
+def test_catalog_completeness_missing_row_fails_closed():
+    from joseph_dal_ifind import row_fetch
+
+    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IF")
+    other = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IM")
+    enumeration = make_enumeration(CAT_DAY, "CFFEX.IF", [])
+    sample = SimpleNamespace(
+        rows=(),
+        completeness=(
+            SimpleNamespace(day=CAT_DAY, product="CFFEX.IM", known_at=datetime.now(UTC)),
+        ),
+        enumerations=(enumeration,),
+    )
+    client_stub = SimpleNamespace(fetch_catalog=lambda day, product, **kwargs: sample)
+    with pytest.raises(ValueError, match="exactly one completeness row"):
+        row_fetch.fetch_catalog_result({cell}, client=client_stub)
+    assert other.symbol == "CFFEX.IM"
+
+
+def test_contract_catalog_source_identity_is_versioned():
+    registration = discover("ifind_contract_catalog")
+    legacy = providers._digest_identity("ifind_contract_catalog", {"historical_database": False})
+    assert registration.provider.row_spec.source != legacy
+
+
 def test_calendar_provider_decodes_calendar_rows(monkeypatch, tmp_path):
     known = datetime(2026, 12, 3, 18, tzinfo=day_tz())
     row = CalendarRow(day=DAY, is_trading=True, timestamp=known, known_at=known)

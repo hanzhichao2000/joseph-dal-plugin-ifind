@@ -366,7 +366,9 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
         },
     )
     assert exchange_historical.provider.row_spec.source_identity == (
-        provider_module._digest_identity("ifind_contract_catalog", {"historical_database": True})
+        provider_module._digest_identity(
+            "ifind_contract_catalog", {"historical_database": True, "catalog_completeness": 1}
+        )
     )
 
     monkeypatch.setattr(
@@ -644,7 +646,7 @@ def test_sector_unlisted_cell_is_covered_empty_through_provider(monkeypatch, tmp
 
 def test_sector_source_identity_exchange_compatibility_and_cache_isolation(monkeypatch, tmp_path):
     exchange_identity = provider_module._digest_identity(
-        "ifind_contract_catalog", {"historical_database": False}
+        "ifind_contract_catalog", {"historical_database": False, "catalog_completeness": 1}
     )
     default = discover("ifind_contract_catalog")
     explicit = discover(

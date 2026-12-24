@@ -232,7 +232,9 @@ index bars.
   `symbol` (`CFFEX.IF2612`) and lifecycle dates with independent field clocks. The
   canonical row symbol lets DAL catalog-to-future-bar and catalog-to-contract-observation
   admission project directly to canonical physical cells. A complete empty product cell is
-  attested as covered-empty rather than missing in exchange mode. Explicit
+  attested as covered-empty rather than missing in exchange mode. Exchange mode also passes
+  each requested cell's validated completeness `known_at` to DAL so catalog admission can
+  accept the revision; sector mode passes none. Explicit
   `source="ifind_sector"` rows use p03291 sector constituents for the supported products,
   keep only contracts whose per-contract listing/maturity dates (queried for the requested
   target day) contain that day, use canonical physical symbols and the observed

@@ -464,17 +464,31 @@ def validate_catalog_cells(cells, *, source="exchange"):
     return cells
 
 
-def _catalog_samples(cells, *, client, historical_database, source):
-    """Yield (cell, row) per row; (cell, None) marks a sector cell emptied by lifecycle."""
+def _catalog_samples(cells, *, client, historical_database, source, completeness=None):
+    """Yield (cell, row) per row; (cell, None) marks a sector cell emptied by lifecycle.
+
+    For the exchange source, `completeness` (when given) collects each requested cell's
+    validated completeness `known_at` from the same sample.
+    """
     cells = validate_catalog_cells(cells, source=source)
     for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
         if source == "ifind_sector":
             sample = client.fetch_sector_catalog(cell.day, cell.symbol)
             rows = sample.rows
         else:
-            rows = client.fetch_catalog(
+            sample = client.fetch_catalog(
                 cell.day, cell.symbol, historical_database=historical_database
-            ).rows
+            )
+            rows = sample.rows
+            if completeness is not None:
+                known = [
+                    item.known_at
+                    for item in sample.completeness
+                    if (item.day, item.product) == (cell.day, cell.symbol)
+                ]
+                if len(known) != 1:
+                    raise ValueError("catalog sample needs exactly one completeness row per cell")
+                completeness[cell] = known[0]
         for row in rows:
             if (row.day, row.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
@@ -486,7 +500,7 @@ def _catalog_samples(cells, *, client, historical_database, source):
 
 
 def fetch_catalog(cells, *, client, historical_database=False, source="exchange"):
-    """Yield future-contract-catalog rows without claiming completeness in row storage."""
+    """Yield future-contract-catalog rows; completeness is returned by fetch_catalog_result."""
     for _, row in _catalog_samples(
         cells, client=client, historical_database=historical_database, source=source
     ):
@@ -495,13 +509,18 @@ def fetch_catalog(cells, *, client, historical_database=False, source="exchange"
 
 
 def fetch_catalog_result(cells, *, client, historical_database=False, source="exchange"):
-    """Return rows and explicitly covered empty catalog cells."""
+    """Return rows, covered-empty cells and, for the exchange source, per-cell completeness."""
     cells = validate_catalog_cells(cells, source=source)
     rows = []
     covered = set()
     empty = set()
+    completeness = {}
     for cell, row in _catalog_samples(
-        cells, client=client, historical_database=historical_database, source=source
+        cells,
+        client=client,
+        historical_database=historical_database,
+        source=source,
+        completeness=completeness,
     ):
         if row is None:
             empty.add(cell)
@@ -510,7 +529,9 @@ def fetch_catalog_result(cells, *, client, historical_database=False, source="ex
         rows.append(_catalog_row(row))
     if source == "ifind_sector":
         return RowFetchResult(rows, frozenset(empty))
-    return RowFetchResult(rows, frozenset(cells - covered))
+    if completeness.keys() != cells:
+        raise ValueError("catalog completeness must cover every requested cell")
+    return RowFetchResult(rows, frozenset(cells - covered), completeness=completeness)
 
 
 def fetch_execution_costs(cells, *, client, contracts_by_day, historical_database=False):
