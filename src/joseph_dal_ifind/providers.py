@@ -57,6 +57,7 @@ from .row_fetch import (
 )
 
 PRODUCT_IDENTITY_VERSION = "exchange-qualified-product-v1"
+DIRECT_PHYSICAL_IDENTITY_VERSION = "direct-physical-cells-v1"
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 
 
@@ -122,12 +123,6 @@ def _parse_plan(contracts_by_day):
                 contract_product(code)
         plan[day] = tuple(sorted(codes))
     return plan
-
-
-def _plan_identity(plan):
-    if plan is None:
-        return None
-    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
 
 
 def _parse_time(value, name):
@@ -237,10 +232,10 @@ def _create_contract_day(
     source = _digest_identity(
         "ifind_contract_day",
         {
-            "contracts_by_day": _plan_identity(plan),
             "historical_database": historical_database,
             "commodity_history": _commodity_source_identity(),
             "product_identity_version": PRODUCT_IDENTITY_VERSION,
+            "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -253,8 +248,6 @@ def _create_contract_day(
             if isinstance(cell.symbol, str):
                 reject_bare_product(cell.symbol)
             reject_commodity_product_batch(cell.symbol)
-        if not plan:
-            raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
         contracts_by_cell = {}
         for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
             if (
@@ -267,10 +260,14 @@ def _create_contract_day(
                     "expected dated future-bar product or canonical physical cells "
                     "such as CFFEX.IF2612"
                 )
-            day_contracts = plan.get(cell.day)
-            if day_contracts is None:
-                raise ValueError(f"ifind_contract_day is unconfigured for {cell.day.isoformat()}")
             if CANONICAL_PRODUCT.fullmatch(cell.symbol):
+                if not plan:
+                    raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
+                day_contracts = plan.get(cell.day)
+                if day_contracts is None:
+                    raise ValueError(
+                        f"ifind_contract_day is unconfigured for {cell.day.isoformat()}"
+                    )
                 matching = tuple(
                     code
                     for code in day_contracts
@@ -287,11 +284,6 @@ def _create_contract_day(
             else:
                 vendor = vendor_contract_from_canonical(cell.symbol)
                 validate_daily_contract(cell.day, vendor, historical_database=historical_database)
-                if vendor not in day_contracts:
-                    raise ValueError(
-                        f"ifind_contract_day has no configured contract {cell.symbol} "
-                        f"on {cell.day.isoformat()}"
-                    )
                 contracts_by_cell[cell] = (vendor,)
         client = IfindClient(resolve_token())
         return RowFetchResult(
@@ -457,11 +449,11 @@ def _create_contract_bars(
     source = _digest_identity(
         "ifind_contract_bars",
         {
-            "contracts_by_day": _plan_identity(plan),
             "session_start": start.isoformat(timespec="minutes"),
             "session_end": end.isoformat(timespec="minutes"),
             "historical_database": historical_database,
             "product_identity_version": PRODUCT_IDENTITY_VERSION,
+            "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -474,34 +466,44 @@ def _create_contract_bars(
             if isinstance(cell.symbol, str):
                 reject_bare_product(cell.symbol)
             reject_commodity_product_batch(cell.symbol)
-        if not plan:
-            raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
         demands = []
         for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "", c.interval or 0)):
             if (
                 cell.capability_id != FUTURE_BAR_MINUTE
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) is None
+                or not cell.symbol
                 or cell.interval != 5
             ):
                 raise ValueError(
-                    "ifind_contract_bars requires canonical CFFEX product cells "
-                    "such as CFFEX.IF and interval 5"
-                )
-            day_contracts = plan.get(cell.day)
-            if day_contracts is None:
-                raise ValueError(f"ifind_contract_bars is unconfigured for {cell.day.isoformat()}")
-            matching = tuple(
-                code for code in day_contracts if canonical_contract_product(code) == cell.symbol
-            )
-            if not matching:
-                raise ValueError(
-                    f"ifind_contract_bars has no configured contract for {cell.symbol} "
-                    f"on {cell.day.isoformat()}"
+                    "ifind_contract_bars requires canonical CFFEX product or physical cells "
+                    "such as CFFEX.IF or CFFEX.IF2612 and interval 5"
                 )
             bounds = _session_bounds(cell.day, start, end)
-            demands.append((cell, matching, bounds))
+            if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
+                if not plan:
+                    raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
+                day_contracts = plan.get(cell.day)
+                if day_contracts is None:
+                    raise ValueError(
+                        f"ifind_contract_bars is unconfigured for {cell.day.isoformat()}"
+                    )
+                matching = tuple(
+                    code
+                    for code in day_contracts
+                    if canonical_contract_product(code) == cell.symbol
+                )
+                if not matching:
+                    raise ValueError(
+                        f"ifind_contract_bars has no configured contract for {cell.symbol} "
+                        f"on {cell.day.isoformat()}"
+                    )
+                demands.append((cell, matching, bounds))
+            else:
+                vendor = vendor_contract_from_canonical(cell.symbol)
+                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
+                _require_cffex_production(vendor)
+                demands.append((cell, (vendor,), bounds))
         client = IfindClient(resolve_token())
         rows = []
         for cell, contracts, bounds in demands:
@@ -521,7 +523,8 @@ def _create_contract_bars(
         day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
         if isinstance(day, str):
             day = date.fromisoformat(day)
-        return CoverageCell(FUTURE_BAR_MINUTE, day, row["subject"], row["interval"])
+        symbol = row.get("subject") if row.get("subject") is not None else row["symbol"]
+        return CoverageCell(FUTURE_BAR_MINUTE, day, symbol, row["interval"])
 
     return _spec(
         "ifind_contract_bars",
