@@ -1142,3 +1142,64 @@ def test_commodity_preflight_warm_partial_and_day_expansion(monkeypatch, tmp_pat
     assert uncached.manifest["status"] == "success"
     assert len(vendor_calls) == 1
     assert {p["codes"] for p in vendor_calls} == {"M2503.DCE,RB2503.SHF"}
+
+
+def test_commodity_batch_overlapping_groups_require_only_own_group_pairs(monkeypatch):
+    a, b, c = "AG2503.SHF", "M2503.DCE", "RB2503.SHF"
+    jan5, jan15, jan25 = date(2026, 1, 5), date(2026, 1, 15), date(2026, 1, 25)
+    requested = {
+        (jan5, a),
+        (jan5, b),
+        (jan25, a),
+        (jan25, b),
+        (jan15, a),
+        (jan15, c),
+    }
+    payloads = []
+
+    def query(self, endpoint, payload):
+        payloads.append(payload)
+        codes = set(payload["codes"].split(","))
+        assert codes != {a, b, c}, "different contract-set groups must not merge"
+        if codes == {a, b}:
+            return _multi_response(payload, all_days=[jan5, jan25])
+        if codes == {a, c}:
+            return _multi_response(payload, all_days=[jan15])
+        raise AssertionError(f"unexpected cross-group request: {payload}")
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    samples = IfindClient("fake").fetch_commodity_days(sorted(requested))
+    assert {(s.trade_date, s.contract) for s in samples} == requested
+    assert len(samples) == 6
+    for sample in samples:
+        assert sample.rows[0].close == _point_values(sample.contract, sample.trade_date)["close"][0]
+    assert len(payloads) == 2
+
+
+def test_commodity_batch_duplicate_chunk_key_with_different_close_fails_closed(monkeypatch):
+    from joseph_dal_ifind import client as client_module
+
+    a = "AG2503.SHF"
+    d1, d2 = date(2026, 1, 5), date(2026, 4, 6)
+    pairs = [(d1, a), (d2, a)]
+
+    def query(self, endpoint, payload):
+        return _multi_response(payload)
+
+    real_parse = client_module._parse_commodity_response
+    first_pair_samples = {}
+
+    def overlapping_parse(response, requested, observed_at):
+        parsed = real_parse(response, requested, observed_at)
+        if not first_pair_samples:
+            first_pair_samples.update(parsed)
+            return parsed
+        original = first_pair_samples[(d1, a)]
+        changed_row = original.rows[0].model_copy(update={"close": original.rows[0].close + 999})
+        conflicting = original.model_copy(update={"rows": (changed_row,)})
+        return {**parsed, (d1, a): conflicting}
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    monkeypatch.setattr(client_module, "_parse_commodity_response", overlapping_parse)
+    with pytest.raises(IfindError, match="duplicate"):
+        IfindClient("fake").fetch_commodity_days(pairs)

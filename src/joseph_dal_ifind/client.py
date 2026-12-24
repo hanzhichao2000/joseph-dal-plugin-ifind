@@ -276,9 +276,10 @@ class IfindClient:
                 for chunk_codes in code_chunks:
                     chunk_requested = {
                         (day, code)
-                        for day, code in pairs
-                        if code in chunk_codes and start <= day <= end
-                    }
+                        for day in group_days
+                        if start <= day <= end
+                        for code in chunk_codes
+                    } & pairs
                     response = self._query(
                         DAILY_ENDPOINT,
                         {
@@ -296,6 +297,10 @@ class IfindClient:
                     except (KeyError, TypeError, ValueError, OverflowError):
                         raise IfindError(
                             "iFinD returned invalid or mismatched commodity daily data"
+                        ) from None
+                    if samples_by_pair.keys() & parsed.keys():
+                        raise IfindError(
+                            "iFinD returned duplicate commodity daily coordinates"
                         ) from None
                     samples_by_pair.update(parsed)
         if set(samples_by_pair) != pairs:
