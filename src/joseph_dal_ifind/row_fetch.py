@@ -323,10 +323,16 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
         if cell.capability_id == FUTURE_BAR_MINUTE:
             reject_bare_product(cell.symbol)
             reject_commodity_product_batch(cell.symbol)
-            if not re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) or (
-                canonical_contract_product(instrument) != cell.symbol
-            ):
-                raise ValueError("contract does not match product")
+            if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
+                if canonical_contract_product(instrument) != cell.symbol:
+                    raise ValueError("contract does not match product")
+            else:
+                vendor = vendor_contract_from_canonical(cell.symbol)
+                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
+                if not vendor.endswith(".CFE"):
+                    raise ValueError("unsupported DCE/SHFE production acquisition; expected CFFEX")
+                if instrument != vendor:
+                    raise ValueError("contract does not match physical cell")
         else:
             if not isinstance(instrument, str) or instrument != cell.symbol:
                 raise ValueError("index instrument mapping differs from requested cell")
@@ -338,8 +344,8 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             sample = client.fetch_bars(
                 cell.day, instrument, start, end, historical_database=historical_database
             )
-            symbol = f"CFFEX.{instrument.removesuffix('.CFE')}"
-            subject = cell.symbol
+            symbol = canonical_physical_symbol(instrument)
+            subject = cell.symbol if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) else None
         else:
             product = INDEX_PRODUCTS.get(instrument)
             sample = client.fetch_index_bars(
@@ -387,9 +393,10 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
                 "availability_convention": sample.availability_convention,
                 **{name: getattr(bar, name) for name in ("open", "high", "low", "close", "volume")},
             }
-            if subject is not None:
-                row["subject"] = subject
-                row["product"] = subject
+            if cell.capability_id == FUTURE_BAR_MINUTE:
+                if subject is not None:
+                    row["subject"] = subject
+                row["product"] = canonical_contract_product(instrument)
             else:
                 row["asset_type"] = "INDEX"
                 row["tradable"] = False
@@ -714,12 +721,10 @@ def _cell_key(capability):
             return CoverageCell(capability, day, symbol)
         if capability in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE):
             if capability == FUTURE_BAR_MINUTE:
-                symbol = (
-                    row.get("subject")
-                    or row.get("product")
-                    or row.get("cell_symbol")
-                    or row.get("symbol")
-                )
+                if row.get("subject") is not None:
+                    symbol = row["subject"]
+                else:
+                    symbol = row.get("symbol") or row.get("cell_symbol") or row.get("product")
             else:
                 symbol = row.get("instrument") or row.get("symbol") or row.get("cell_symbol")
             if not isinstance(symbol, str) or not symbol:
