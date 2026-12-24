@@ -109,7 +109,7 @@ def test_history_parser_preserves_fields_provenance_and_acquisition_clock(contra
     assert row.provenance["settle"].source_field == "settlement"
     assert row.availability["close"] == CLOCK
     assert row.availability["settle"] == CLOCK
-    assert set(row.missing) == {"listing_date", "maturity_date", "multiplier"}
+    assert set(row.missing) == {"listing_date", "maturity_date", "multiplier", "margin_rate"}
     assert set(row.availability) == set(DAY_FIELDS)
 
 

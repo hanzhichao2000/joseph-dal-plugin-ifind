@@ -70,6 +70,8 @@ BASIC_DAY_FIELDS = {
     "listing_date": ("ths_contract_listed_date_future", (), "calendar-date"),
     "maturity_date": ("ths_last_td_date_future", ("TD",), "calendar-date"),
     "multiplier": ("ths_contract_multiplier", ("TD",), "ifind-native"),
+    # The vendor reports the long-side deposit in percent; rows carry a ratio.
+    "margin_rate": ("ths_contract_long_deposit_future", ("TD",), "ratio"),
 }
 
 
@@ -343,6 +345,8 @@ class IfindClient:
                         value = date.fromisoformat(value)
                     elif name == "maturity_date":
                         value = datetime.strptime(value, "%Y%m%d").date()
+                    elif name == "margin_rate":
+                        value = float(value) / 100
                     source[name] = FieldSource(
                         endpoint=BASIC_ENDPOINT, source_field=field, unit=unit
                     )
@@ -989,6 +993,7 @@ def _parse_commodity_day_response(
             "listing_date": None,
             "maturity_date": None,
             "multiplier": None,
+            "margin_rate": None,
         }
         source_fields = {
             "open": "open",

@@ -28,7 +28,7 @@ native values and the actual acquisition clock; `openInterest` maps to `open_int
 `settlement` to `settle` without claiming equivalence to CFFEX basic-data indicators.
 Amount is reported from the same response without a turnover probe or estimation. Missing
 amount and settlement remain missing, while listing/maturity dates, multiplier and margin
-rate are explicitly unsupported in this slice. Native numeric units are not converted or
+rate are explicitly unsupported in this slice (reported as missing). Native numeric units are not converted or
 qualified as tonnes, lots or currency. Rows retain the parsed response content SHA-256 and
 acquisition timestamp as evidence.
 
@@ -207,7 +207,8 @@ index bars.
 - `future-bar`: daily rows carry the canonical exchange-qualified contract symbol
   (`CFFEX.IF2612`), canonical exchange-qualified `product` (`CFFEX.IF`, or `SHFE.rb` for
   restricted commodity rows), OHLC, volume, open interest, settlement, lifecycle dates,
-  multiplier and optional margin rate. A canonical product-batch cell (`CFFEX.IF`) returns
+  multiplier and margin rate (a ratio from `ths_contract_long_deposit_future`, vendor percent / 100;
+  a missing vendor value is named in `missing`). A canonical product-batch cell (`CFFEX.IF`) returns
   rows for every configured contract of that product/day, with `subject` and `product`
   both equal to `CFFEX.IF` and `row.symbol` set to the canonical physical identity;
   multiple rows per product cell are supported by DAL row storage. A canonical physical

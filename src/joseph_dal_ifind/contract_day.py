@@ -23,8 +23,8 @@ DAY_FIELDS = (
     "listing_date",
     "maturity_date",
     "multiplier",
+    "margin_rate",
 )
-OPTIONAL_DAY_FIELDS = ("margin_rate",)
 
 Nonnegative = Annotated[Number, Field(ge=0)]
 Positive = Annotated[Number, Field(gt=0)]
@@ -201,20 +201,13 @@ class ContractDayRow(_Payload):
     listing_date: date | None
     maturity_date: date | None
     multiplier: Positive | None
-    margin_rate: Positive | None = None
+    margin_rate: Positive | None
     availability: dict[str, AwareDatetime | None]
     provenance: dict[str, FieldSource]
     missing: dict[str, Literal["missing", "unsupported"]]
 
     def active_fields(self) -> tuple[str, ...]:
-        return DAY_FIELDS + tuple(
-            name
-            for name in OPTIONAL_DAY_FIELDS
-            if getattr(self, name) is not None
-            or name in self.availability
-            or name in self.provenance
-            or name in self.missing
-        )
+        return DAY_FIELDS
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
