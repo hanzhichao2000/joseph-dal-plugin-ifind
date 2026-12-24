@@ -22,6 +22,7 @@ from joseph_dal_ifind.client import IfindClient, IfindError
 from joseph_dal_ifind.contract_day import (
     DAY_FIELDS,
     SHANGHAI,
+    canonical_contract_product,
     canonical_physical_symbol,
     contract_product,
     vendor_contract_from_canonical,
@@ -304,7 +305,7 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     )
     daily = daily_events[0]
     assert daily["symbol"] == canonical
-    assert daily["product"] == contract_product(contract)
+    assert daily["product"] == canonical_contract_product(contract)
     assert daily["amount"] == 1234
     assert daily["amount_basis"] == "vendor_reported"
     assert daily["amount_estimator"] is None
@@ -431,5 +432,15 @@ def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path
             "contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]},
             "historical_database": False,
             "commodity_history": source,
+            "product_identity_version": provider_module.PRODUCT_IDENTITY_VERSION,
         },
     )
+    legacy_identity = provider_module._digest_identity(
+        "ifind_contract_day",
+        {
+            "contracts_by_day": {DAY.isoformat(): ["M2503.DCE"]},
+            "historical_database": False,
+            "commodity_history": source,
+        },
+    )
+    assert identity != legacy_identity

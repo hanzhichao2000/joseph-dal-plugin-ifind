@@ -30,10 +30,14 @@ from joseph_dal.schemas import (
 from .catalog import SECTOR_BLOCKS
 from .client import DAILY_ENDPOINT, IfindError, _daily_tables, _single_value
 from .contract_day import (
+    CANONICAL_PRODUCT,
     DAY_FIELDS,
     SHANGHAI,
+    canonical_contract_product,
     canonical_physical_symbol,
     contract_product,
+    reject_bare_product,
+    reject_commodity_product_batch,
     validate_daily_contract,
     vendor_contract_from_canonical,
 )
@@ -41,7 +45,6 @@ from .index_identity import validate_index_symbol
 
 INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}
 _DAILY_MISSING = ("adj_close", "dividend", "split", "payment")
-_FUTURE_BAR_PRODUCT = re.compile(r"^[A-Z]{1,3}$")
 
 
 def _as_date(value):
@@ -115,11 +118,14 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             or not cell.symbol
         ):
             raise ValueError("expected dated future-bar product or canonical physical cells")
+        if isinstance(cell.symbol, str):
+            reject_bare_product(cell.symbol)
+        reject_commodity_product_batch(cell.symbol)
         contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
-        if _FUTURE_BAR_PRODUCT.fullmatch(cell.symbol):
+        if CANONICAL_PRODUCT.fullmatch(cell.symbol):
             if not contracts or any(not code.endswith(".CFE") for code in contracts):
                 raise ValueError("commodity product-batch cells are unsupported")
-            if any(contract_product(code) != cell.symbol for code in contracts):
+            if any(canonical_contract_product(code) != cell.symbol for code in contracts):
                 raise ValueError("contracts must match the requested product")
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
@@ -139,17 +145,19 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 "expected dated future-bar product or canonical physical cells such as CFFEX.IF2612"
             )
         contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
-        if _FUTURE_BAR_PRODUCT.fullmatch(cell.symbol):
+        if CANONICAL_PRODUCT.fullmatch(cell.symbol):
             binding = "product"
             product = cell.symbol
-            if not contracts or any(contract_product(code) != product for code in contracts):
+            if not contracts or any(
+                canonical_contract_product(code) != product for code in contracts
+            ):
                 raise ValueError("contracts must match the requested product")
             if len({code.rsplit(".", 1)[-1] for code in contracts}) != 1:
                 raise ValueError("ambiguous product cell across exchanges")
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
             binding = "physical"
-            product = contract_product(vendor)
+            product = canonical_contract_product(vendor)
             if contracts != (vendor,):
                 raise ValueError("physical daily cell requires exactly its configured contract")
         turnover = (
@@ -171,7 +179,10 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             symbol = canonical_physical_symbol(sample.contract)
             if binding == "physical" and symbol != cell.symbol:
                 raise ValueError("physical daily response differs from the requested contract")
-            if source.product != product:
+            if (
+                source.product != contract_product(source.symbol)
+                or canonical_contract_product(source.symbol) != product
+            ):
                 raise ValueError("contract day response product mismatch")
             row = {name: getattr(source, name) for name in DAY_FIELDS}
             active = [*DAY_FIELDS, "margin_rate"]
@@ -196,7 +207,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             row.update(
                 day=cell.day,
                 symbol=symbol,
-                product=source.product,
+                product=product,
                 margin_rate=source.margin_rate,
                 known_at=known_at,
                 timestamp=known_at,
@@ -310,7 +321,11 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
         instrument = instruments[cell]
         start, end = intervals[cell]
         if cell.capability_id == FUTURE_BAR_MINUTE:
-            if contract_product(instrument) != cell.symbol:
+            reject_bare_product(cell.symbol)
+            reject_commodity_product_batch(cell.symbol)
+            if not re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) or (
+                canonical_contract_product(instrument) != cell.symbol
+            ):
                 raise ValueError("contract does not match product")
         else:
             if not isinstance(instrument, str) or instrument != cell.symbol:
@@ -374,6 +389,7 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             }
             if subject is not None:
                 row["subject"] = subject
+                row["product"] = subject
             else:
                 row["asset_type"] = "INDEX"
                 row["tradable"] = False
@@ -388,6 +404,9 @@ def _catalog_row(source):
 
 def validate_catalog_cells(cells, *, source="exchange"):
     cells = frozenset(cells)
+    for cell in cells:
+        if isinstance(cell.symbol, str):
+            reject_bare_product(cell.symbol)
     if source == "exchange":
         for cell in cells:
             if (
@@ -685,9 +704,13 @@ def _cell_key(capability):
                 raise ValueError("catalog rows require product identity")
             return CoverageCell(capability, day, symbol)
         if capability == FUTURE_BAR:
-            symbol = row.get("product") or row.get("subject") or row.get("cell_symbol")
+            symbol = (
+                row.get("subject")
+                if row.get("subject") is not None
+                else row.get("symbol") or row.get("cell_symbol")
+            )
             if not isinstance(symbol, str) or not symbol:
-                raise ValueError("future-bar rows require product identity")
+                raise ValueError("future-bar rows require cell identity")
             return CoverageCell(capability, day, symbol)
         if capability in (FUTURE_BAR_MINUTE, SPOT_BAR_MINUTE):
             if capability == FUTURE_BAR_MINUTE:

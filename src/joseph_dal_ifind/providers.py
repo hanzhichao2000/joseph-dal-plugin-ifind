@@ -32,8 +32,12 @@ from . import costs
 from .catalog import SECTOR_BLOCKS, SECTOR_SOURCE
 from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClient
 from .contract_day import (
+    CANONICAL_PRODUCT,
     SHANGHAI,
+    canonical_contract_product,
     contract_product,
+    reject_bare_product,
+    reject_commodity_product_batch,
     validate_daily_contract,
     vendor_contract_from_canonical,
 )
@@ -52,7 +56,7 @@ from .row_fetch import (
     validate_catalog_cells,
 )
 
-_PRODUCT = re.compile(r"^[A-Z]{1,3}$")
+PRODUCT_IDENTITY_VERSION = "exchange-qualified-product-v1"
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 
 
@@ -236,6 +240,7 @@ def _create_contract_day(
             "contracts_by_day": _plan_identity(plan),
             "historical_database": historical_database,
             "commodity_history": _commodity_source_identity(),
+            "product_identity_version": PRODUCT_IDENTITY_VERSION,
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -244,6 +249,10 @@ def _create_contract_day(
         cells = frozenset(cells)
         if not cells:
             return RowFetchResult(())
+        for cell in cells:
+            if isinstance(cell.symbol, str):
+                reject_bare_product(cell.symbol)
+            reject_commodity_product_batch(cell.symbol)
         if not plan:
             raise ValueError("ifind_contract_day is unconfigured: set contracts_by_day")
         contracts_by_cell = {}
@@ -261,11 +270,11 @@ def _create_contract_day(
             day_contracts = plan.get(cell.day)
             if day_contracts is None:
                 raise ValueError(f"ifind_contract_day is unconfigured for {cell.day.isoformat()}")
-            if _PRODUCT.fullmatch(cell.symbol):
+            if CANONICAL_PRODUCT.fullmatch(cell.symbol):
                 matching = tuple(
                     code
                     for code in day_contracts
-                    if code.endswith(".CFE") and contract_product(code) == cell.symbol
+                    if code.endswith(".CFE") and canonical_contract_product(code) == cell.symbol
                 )
                 for code in matching:
                     _require_cffex_production(code)
@@ -452,6 +461,7 @@ def _create_contract_bars(
             "session_start": start.isoformat(timespec="minutes"),
             "session_end": end.isoformat(timespec="minutes"),
             "historical_database": historical_database,
+            "product_identity_version": PRODUCT_IDENTITY_VERSION,
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -460,6 +470,10 @@ def _create_contract_bars(
         cells = frozenset(cells)
         if not cells:
             return RowFetchResult(())
+        for cell in cells:
+            if isinstance(cell.symbol, str):
+                reject_bare_product(cell.symbol)
+            reject_commodity_product_batch(cell.symbol)
         if not plan:
             raise ValueError("ifind_contract_bars is unconfigured: set contracts_by_day")
         demands = []
@@ -468,15 +482,18 @@ def _create_contract_bars(
                 cell.capability_id != FUTURE_BAR_MINUTE
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or _PRODUCT.fullmatch(cell.symbol) is None
+                or re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) is None
                 or cell.interval != 5
             ):
-                raise ValueError("ifind_contract_bars requires five-minute product cells")
+                raise ValueError(
+                    "ifind_contract_bars requires canonical CFFEX product cells "
+                    "such as CFFEX.IF and interval 5"
+                )
             day_contracts = plan.get(cell.day)
             if day_contracts is None:
                 raise ValueError(f"ifind_contract_bars is unconfigured for {cell.day.isoformat()}")
             matching = tuple(
-                code for code in day_contracts if contract_product(code) == cell.symbol
+                code for code in day_contracts if canonical_contract_product(code) == cell.symbol
             )
             if not matching:
                 raise ValueError(
