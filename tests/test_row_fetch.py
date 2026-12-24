@@ -54,6 +54,10 @@ class Client:
             maturity_date=date(2025, 1, 17),
             multiplier=300,
             margin_rate=None,
+            margin_rate_long=None,
+            margin_rate_short=None,
+            hedge_margin_rate_long=None,
+            hedge_margin_rate_short=None,
             availability={"close": datetime(2025, 1, 2, 9, tzinfo=UTC)},
             provenance={},
         )
@@ -65,6 +69,10 @@ class Client:
                 availability_convention=None,
             ),
         )
+
+
+MARGINS = ("margin_rate_long", "margin_rate_short")
+HEDGE = ("hedge_margin_rate_long", "hedge_margin_rate_short")
 
 
 def fetch(client):
@@ -83,7 +91,7 @@ def test_probe_then_estimate_and_missing():
         "1",
         False,
     )
-    assert row["missing"] == ["margin_rate"]
+    assert row["missing"] == ["margin_rate_long", "margin_rate_short", *HEDGE, "margin_rate"]
 
 
 def test_reported_and_invalid_turnover():
@@ -103,7 +111,7 @@ def test_missing_amount_is_diagnosed_when_multiplier_unavailable():
 
     row = fetch(MissingMultiplier(None))
     assert row["amount"] is None and row["amount_basis"] is None
-    assert set(row["missing"]) == {"amount", "margin_rate", "multiplier"}
+    assert set(row["missing"]) == {"amount", "margin_rate", "multiplier", *MARGINS, *HEDGE}
 
 
 def test_unlabelled_estimate_is_refused_by_dal_admission():

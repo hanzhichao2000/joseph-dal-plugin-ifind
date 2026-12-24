@@ -31,7 +31,22 @@ BASIC = {
     "ths_last_td_date_future": ["20261218"],
     "ths_contract_multiplier": [300],
     "ths_contract_long_deposit_future": [12.0],
+    "ths_contract_short_deposit_future": [14.0],
+    "ths_hedging_contract_long_deposit_future": [0.1],
+    "ths_hedging_contract_short_deposit_future": [0.08],
 }
+MARGIN_INDICATORS = (
+    "ths_contract_long_deposit_future",
+    "ths_contract_short_deposit_future",
+    "ths_hedging_contract_long_deposit_future",
+    "ths_hedging_contract_short_deposit_future",
+)
+MARGIN_FIELDS = (
+    "margin_rate_long",
+    "margin_rate_short",
+    "hedge_margin_rate_long",
+    "hedge_margin_rate_short",
+)
 
 
 @pytest.fixture
@@ -76,10 +91,10 @@ def vendor(monkeypatch):
                     {"indicator": "ths_contract_listed_date_future", "indiparams": []},
                     {"indicator": "ths_last_td_date_future", "indiparams": [DAY.isoformat()]},
                     {"indicator": "ths_contract_multiplier", "indiparams": [DAY.isoformat()]},
-                    {
-                        "indicator": "ths_contract_long_deposit_future",
-                        "indiparams": [DAY.isoformat()],
-                    },
+                    *(
+                        {"indicator": name, "indiparams": [DAY.isoformat()]}
+                        for name in MARGIN_INDICATORS
+                    ),
                 ],
             }
         return responses[endpoint]
@@ -103,11 +118,27 @@ def test_verified_field_mapping(sample):
         "ths_settle_adj_future",
         "ifind-native",
     )
-    assert row.margin_rate == 0.12
-    assert row.provenance["margin_rate"].source_field == "ths_contract_long_deposit_future"
-    assert row.provenance["margin_rate"].unit == "ratio"
     assert row.availability == dict.fromkeys(DAY_FIELDS)
     assert row.missing == {}
+    assert row.margin_rate is None and "margin_rate" not in row.provenance
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.12, 0.14, 0.1, 0.08]
+    for name, indicator in zip(MARGIN_FIELDS, MARGIN_INDICATORS, strict=True):
+        assert (row.provenance[name].source_field, row.provenance[name].unit) == (
+            indicator,
+            "ratio",
+        )
+
+
+def test_speculative_percent_and_hedging_ratio_scales_both_land_as_ratio(vendor):
+    table = vendor["basic_data_service"]["tables"][0]["table"]
+    table.update(
+        ths_contract_long_deposit_future=[12.0],
+        ths_contract_short_deposit_future=[12.0],
+        ths_hedging_contract_long_deposit_future=[0.12],
+        ths_hedging_contract_short_deposit_future=[0.12],
+    )
+    row = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE).rows[0]
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.12] * 4
 
 
 def test_historical_database_convention(vendor):
@@ -117,40 +148,24 @@ def test_historical_database_convention(vendor):
     assert all(
         clock.isoformat() == "2026-12-04T17:00:00+08:00" for clock in row.availability.values()
     )
-    assert row.margin_rate == 0.12
-    assert row.availability["margin_rate"] == post_eod_availability(DAY)["margin_rate"]
+    assert all(row.availability[name] == post_eod_availability(DAY)[name] for name in MARGIN_FIELDS)
     assert value.availability_convention == "database-post-eod-not-real-time-arrival"
     assert value.observed_at is not None and value.observed_at > max(row.availability.values())
 
 
 @pytest.mark.parametrize("vendor_value", [None, "absent"])
-def test_missing_vendor_margin_keeps_row_and_names_it(vendor, vendor_value):
+def test_missing_vendor_margin_keeps_row_and_names_only_that_field(vendor, vendor_value):
     table = vendor["basic_data_service"]["tables"][0]["table"]
     if vendor_value is None:
-        table["ths_contract_long_deposit_future"] = [None]
+        table["ths_hedging_contract_short_deposit_future"] = [None]
     else:
-        del table["ths_contract_long_deposit_future"]
+        del table["ths_hedging_contract_short_deposit_future"]
     value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
     row = value.rows[0]
-    assert row.margin_rate is None and row.multiplier == 300
-    assert row.missing == {"margin_rate": "missing"}
-    assert row.availability["margin_rate"] is None
-
-
-def test_old_shape_row_without_margin_is_a_required_field_gap():
-    from dataclasses import replace
-
-    from joseph_dal.row_provider import missing_required_fields
-    from joseph_dal.schemas import default_registry
-
-    schema = default_registry().for_capability("future-bar")
-    required = replace(
-        schema, optional_fields=tuple(f for f in schema.optional_fields if f != "margin_rate")
-    )
-    old_row = {name: 1 for name in required.required_fields}
-    old_row.update(multiplier=300, margin_rate=None, missing=["margin_rate"])
-    assert missing_required_fields(required, old_row) == ("margin_rate",)
-    assert missing_required_fields(required, {**old_row, "margin_rate": 0.12, "missing": []}) == ()
+    assert row.hedge_margin_rate_short is None and row.multiplier == 300
+    assert (row.margin_rate_short, row.hedge_margin_rate_long) == (0.14, 0.1)
+    assert row.missing == {"hedge_margin_rate_short": "missing"}
+    assert row.availability["hedge_margin_rate_short"] is None
 
 
 def test_historical_database_partial_fields_keep_missing_diagnostics(vendor):

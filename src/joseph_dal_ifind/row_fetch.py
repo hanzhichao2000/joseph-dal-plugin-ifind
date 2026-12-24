@@ -200,7 +200,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             ):
                 raise ValueError("contract day response product mismatch")
             row = {name: getattr(source, name) for name in DAY_FIELDS}
-            active = list(DAY_FIELDS)
+            active = [*DAY_FIELDS, "margin_rate"]
             if historical_database:
                 clocks = {
                     name: source.availability.get(name)
@@ -223,6 +223,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 day=cell.day,
                 symbol=symbol,
                 product=product,
+                margin_rate=source.margin_rate,
                 known_at=known_at,
                 timestamp=known_at,
                 field_known_at=clocks,
@@ -278,7 +279,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             row.update(amount=amount, amount_basis=basis, **metadata)
             if amount is not None:
                 row["field_known_at"] = {**row["field_known_at"], "amount": known_at}
-            missing = [name for name in (*DAY_FIELDS, "amount") if row[name] is None]
+            missing = [name for name in (*DAY_FIELDS, "margin_rate", "amount") if row[name] is None]
             if binding == "product":
                 row["subject"] = product
             if missing:

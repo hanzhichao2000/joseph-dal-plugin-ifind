@@ -109,7 +109,15 @@ def test_history_parser_preserves_fields_provenance_and_acquisition_clock(contra
     assert row.provenance["settle"].source_field == "settlement"
     assert row.availability["close"] == CLOCK
     assert row.availability["settle"] == CLOCK
-    assert set(row.missing) == {"listing_date", "maturity_date", "multiplier", "margin_rate"}
+    assert set(row.missing) == {
+        "listing_date",
+        "maturity_date",
+        "multiplier",
+        "margin_rate_long",
+        "margin_rate_short",
+        "hedge_margin_rate_long",
+        "hedge_margin_rate_short",
+    }
     assert set(row.availability) == set(DAY_FIELDS)
 
 
@@ -313,7 +321,16 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     assert daily["provenance"]["amount"]["source_field"] == "amount"
     assert daily["field_known_at"]["amount"] == daily["known_at"]
     assert daily["known_at"].tzinfo is not None
-    assert {"listing_date", "maturity_date", "multiplier", "margin_rate"} <= set(daily["missing"])
+    assert {
+        "listing_date",
+        "maturity_date",
+        "multiplier",
+        "margin_rate",
+        "margin_rate_long",
+        "margin_rate_short",
+        "hedge_margin_rate_long",
+        "hedge_margin_rate_short",
+    } <= set(daily["missing"])
     assert "amount" not in daily["missing"]
     bar = ContractBar(
         symbol=canonical,
@@ -442,6 +459,7 @@ def test_commodity_dal_cache_reuses_same_physical_revision(monkeypatch, tmp_path
             "commodity_history": source,
             "product_identity_version": provider_module.PRODUCT_IDENTITY_VERSION,
             "cell_source_version": provider_module.DIRECT_PHYSICAL_IDENTITY_VERSION,
+            "margin_rate_version": provider_module.CONTRACT_DAY_MARGIN_VERSION,
         },
     )
     plan_bound_identity = provider_module._digest_identity(

@@ -59,6 +59,7 @@ from .row_fetch import (
 
 PRODUCT_IDENTITY_VERSION = "exchange-qualified-product-v1"
 DIRECT_PHYSICAL_IDENTITY_VERSION = "direct-physical-cells-v1"
+CONTRACT_DAY_MARGIN_VERSION = "directional-margin-rates-v1"
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
 
 
@@ -244,6 +245,7 @@ def _create_contract_day(
             "commodity_history": _commodity_source_identity(),
             "product_identity_version": PRODUCT_IDENTITY_VERSION,
             "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
+            "margin_rate_version": CONTRACT_DAY_MARGIN_VERSION,
         },
     )
     resolve_token, auth_source = _lazy_credentials(credentials)

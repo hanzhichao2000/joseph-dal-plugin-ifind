@@ -217,6 +217,9 @@ class Vendor:
                             "ths_last_td_date_future": ["20261218"],
                             "ths_contract_multiplier": [300],
                             "ths_contract_long_deposit_future": [12.0],
+                            "ths_contract_short_deposit_future": [14.0],
+                            "ths_hedging_contract_long_deposit_future": [0.1],
+                            "ths_hedging_contract_short_deposit_future": [0.08],
                         },
                     }
                     for code in codes
@@ -429,9 +432,26 @@ def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tm
     assert row["known_at"] == datetime.fromisoformat("2026-12-04T17:00:00+08:00")
     assert row["listing_date"] == date(2026, 4, 20)
     assert row["maturity_date"] == date(2026, 12, 18)
-    assert row["multiplier"] == 300.0 and row["margin_rate"] == 0.12
-    assert "margin_rate" not in row.get("missing", ())
-    assert row["field_known_at"]["margin_rate"] == row["known_at"]
+    assert row["multiplier"] == 300.0 and row["margin_rate"] is None
+    assert "margin_rate" in row["missing"]
+    margins = ("margin_rate_long", "margin_rate_short")
+    margins += ("hedge_margin_rate_long", "hedge_margin_rate_short")
+    assert [row[name] for name in margins] == [0.12, 0.14, 0.1, 0.08]
+    assert all(row["field_known_at"][name] == row["known_at"] for name in margins)
+    assert not set(margins) & set(row["missing"])
+    previous = providers._digest_identity(
+        "ifind_contract_day",
+        {
+            "contracts_by_day": providers._plan_identity(
+                providers._parse_plan(settings["ifind_contract_day"]["contracts_by_day"])
+            ),
+            "historical_database": True,
+            "commodity_history": providers._commodity_source_identity(),
+            "product_identity_version": providers.PRODUCT_IDENTITY_VERSION,
+            "cell_source_version": providers.DIRECT_PHYSICAL_IDENTITY_VERSION,
+        },
+    )
+    assert registration.provider.row_spec.source_identity != previous
 
 
 def test_contract_observation_provider_keeps_field_clocks(monkeypatch, tmp_path):
@@ -584,7 +604,7 @@ def test_calendar_provider_decodes_calendar_rows(monkeypatch, tmp_path):
     cell = CoverageCell(TRADING_CALENDAR, DAY, None)
     _, events = ingest_and_stream(registration, TRADING_CALENDAR, {cell}, tmp_path)
     assert events[0]["is_trading"] is True
-    assert events[0]["timestamp"] == known
+    assert datetime.fromisoformat(events[0]["timestamp"]) == known
 
 
 def day_tz():
