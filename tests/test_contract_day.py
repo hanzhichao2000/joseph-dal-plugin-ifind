@@ -30,7 +30,23 @@ BASIC = {
     "ths_contract_listed_date_future": ["2026-04-20"],
     "ths_last_td_date_future": ["20261218"],
     "ths_contract_multiplier": [300],
+    "ths_contract_long_deposit_future": [12.0],
+    "ths_contract_short_deposit_future": [14.0],
+    "ths_hedging_contract_long_deposit_future": [0.1],
+    "ths_hedging_contract_short_deposit_future": [0.08],
 }
+MARGIN_INDICATORS = (
+    "ths_contract_long_deposit_future",
+    "ths_contract_short_deposit_future",
+    "ths_hedging_contract_long_deposit_future",
+    "ths_hedging_contract_short_deposit_future",
+)
+MARGIN_FIELDS = (
+    "margin_rate_long",
+    "margin_rate_short",
+    "hedge_margin_rate_long",
+    "hedge_margin_rate_short",
+)
 
 
 @pytest.fixture
@@ -75,6 +91,10 @@ def vendor(monkeypatch):
                     {"indicator": "ths_contract_listed_date_future", "indiparams": []},
                     {"indicator": "ths_last_td_date_future", "indiparams": [DAY.isoformat()]},
                     {"indicator": "ths_contract_multiplier", "indiparams": [DAY.isoformat()]},
+                    *(
+                        {"indicator": name, "indiparams": [DAY.isoformat()]}
+                        for name in MARGIN_INDICATORS
+                    ),
                 ],
             }
         return responses[endpoint]
@@ -100,6 +120,25 @@ def test_verified_field_mapping(sample):
     )
     assert row.availability == dict.fromkeys(DAY_FIELDS)
     assert row.missing == {}
+    assert row.margin_rate is None and "margin_rate" not in row.provenance
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.12, 0.14, 0.1, 0.08]
+    for name, indicator in zip(MARGIN_FIELDS, MARGIN_INDICATORS, strict=True):
+        assert (row.provenance[name].source_field, row.provenance[name].unit) == (
+            indicator,
+            "ratio",
+        )
+
+
+def test_speculative_percent_and_hedging_ratio_scales(vendor):
+    table = vendor["basic_data_service"]["tables"][0]["table"]
+    table.update(
+        ths_contract_long_deposit_future=[7.0],
+        ths_contract_short_deposit_future=[7.0],
+        ths_hedging_contract_long_deposit_future=[0.06],
+        ths_hedging_contract_short_deposit_future=[0.06],
+    )
+    row = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE).rows[0]
+    assert [getattr(row, name) for name in MARGIN_FIELDS] == [0.07, 0.07, 0.06, 0.06]
 
 
 def test_historical_database_convention(vendor):
@@ -109,8 +148,24 @@ def test_historical_database_convention(vendor):
     assert all(
         clock.isoformat() == "2026-12-04T17:00:00+08:00" for clock in row.availability.values()
     )
+    assert all(row.availability[name] == post_eod_availability(DAY)[name] for name in MARGIN_FIELDS)
     assert value.availability_convention == "database-post-eod-not-real-time-arrival"
     assert value.observed_at is not None and value.observed_at > max(row.availability.values())
+
+
+@pytest.mark.parametrize("vendor_value", [None, "absent"])
+def test_missing_vendor_margin_keeps_row_and_names_only_that_field(vendor, vendor_value):
+    table = vendor["basic_data_service"]["tables"][0]["table"]
+    if vendor_value is None:
+        table["ths_hedging_contract_short_deposit_future"] = [None]
+    else:
+        del table["ths_hedging_contract_short_deposit_future"]
+    value = client.IfindClient(SECRET).fetch_contract_day(DAY, CODE, historical_database=True)
+    row = value.rows[0]
+    assert row.hedge_margin_rate_short is None and row.multiplier == 300
+    assert (row.margin_rate_short, row.hedge_margin_rate_long) == (0.14, 0.1)
+    assert row.missing == {"hedge_margin_rate_short": "missing"}
+    assert row.availability["hedge_margin_rate_short"] is None
 
 
 def test_historical_database_partial_fields_keep_missing_diagnostics(vendor):

@@ -23,6 +23,10 @@ DAY_FIELDS = (
     "listing_date",
     "maturity_date",
     "multiplier",
+    "margin_rate_long",
+    "margin_rate_short",
+    "hedge_margin_rate_long",
+    "hedge_margin_rate_short",
 )
 OPTIONAL_DAY_FIELDS = ("margin_rate",)
 
@@ -202,6 +206,10 @@ class ContractDayRow(_Payload):
     maturity_date: date | None
     multiplier: Positive | None
     margin_rate: Positive | None = None
+    margin_rate_long: Positive | None
+    margin_rate_short: Positive | None
+    hedge_margin_rate_long: Positive | None
+    hedge_margin_rate_short: Positive | None
     availability: dict[str, AwareDatetime | None]
     provenance: dict[str, FieldSource]
     missing: dict[str, Literal["missing", "unsupported"]]

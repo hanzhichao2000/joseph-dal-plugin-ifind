@@ -117,7 +117,7 @@ def test_listing_day_daily_physical_cell_fetches_directly_without_plan(
             0,
             tzinfo=ZoneInfo("Asia/Shanghai"),
         )
-        assert row["known_at"] == post_eod and row["timestamp"] == post_eod
+        assert row["known_at"] == post_eod and datetime.fromisoformat(row["timestamp"]) == post_eod
         assert all(clock == post_eod for clock in row["field_known_at"].values())
         assert row["availability_convention"] == "database-post-eod-not-real-time-arrival"
     else:
