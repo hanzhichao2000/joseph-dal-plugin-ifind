@@ -14,7 +14,8 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import (
     _normalized_symbol,
-    contract_product,
+    _parse_plan,
+    _plan_identity,
     preopen_availability,
     vendor_contract_from_binding,
 )
@@ -131,44 +132,6 @@ def _encode_identity(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _canonical_plan(contracts_by_day):
-    if contracts_by_day is None:
-        return None
-    if not isinstance(contracts_by_day, dict):
-        raise TypeError("contracts_by_day must map ISO dates to contract lists")
-    if not contracts_by_day:
-        return {}
-    plan = {}
-    for text, codes in contracts_by_day.items():
-        if not isinstance(text, str):
-            raise TypeError("contracts_by_day keys must be ISO dates")
-        try:
-            day = date.fromisoformat(text)
-        except ValueError:
-            raise TypeError("contracts_by_day keys must be ISO dates") from None
-        if day.isoformat() != text:
-            raise ValueError("contracts_by_day keys must be canonical ISO dates")
-        if (
-            not isinstance(codes, (list, tuple))
-            or not codes
-            or any(not isinstance(code, str) for code in codes)
-            or len(set(codes)) != len(codes)
-        ):
-            raise ValueError("contracts_by_day requires unique contracts per ISO date")
-        for code in codes:
-            if not code.endswith(".CFE"):
-                raise ValueError("execution costs require physical CFFEX futures contracts")
-            contract_product(code)
-        plan[day] = tuple(sorted(codes))
-    return plan
-
-
-def _plan_identity(plan):
-    if plan is None:
-        return None
-    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
-
-
 def _source_identity(plan, historical_database):
     identity = {
         "contracts_by_day": _plan_identity(plan),
@@ -180,7 +143,7 @@ def _source_identity(plan, historical_database):
 def _create(*, credentials, contracts_by_day=None, historical_database=False):
     if type(historical_database) is not bool:
         raise ValueError("historical_database must be a bool")
-    plan = _canonical_plan(contracts_by_day)
+    plan = _parse_plan(contracts_by_day, execution_costs=True)
     source = _source_identity(plan, historical_database)
     state = {}
 

@@ -34,9 +34,10 @@ from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClie
 from .contract_day import (
     CANONICAL_PRODUCT,
     SHANGHAI,
+    _parse_plan,
+    _plan_identity,
     bound_vendor_contracts,
     canonical_contract_product,
-    contract_product,
     reject_bare_product,
     reject_commodity_product_batch,
     validate_daily_contract,
@@ -94,43 +95,6 @@ def _require_bool(value, name):
 def _require_cffex_production(contract):
     if not contract.endswith(".CFE"):
         raise ValueError("unsupported DCE/SHFE production acquisition; expected CFFEX")
-
-
-def _parse_plan(contracts_by_day):
-    if contracts_by_day is None:
-        return None
-    if not isinstance(contracts_by_day, dict):
-        raise TypeError("contracts_by_day must map ISO dates to contract lists")
-    if not contracts_by_day:
-        return {}
-    plan = {}
-    for text, codes in contracts_by_day.items():
-        if not isinstance(text, str):
-            raise TypeError("contracts_by_day keys must be ISO dates")
-        try:
-            day = date.fromisoformat(text)
-        except ValueError:
-            raise ValueError("contracts_by_day keys must be ISO dates") from None
-        if day.isoformat() != text:
-            raise ValueError("contracts_by_day keys must be canonical ISO dates")
-        if (
-            not isinstance(codes, (list, tuple))
-            or not codes
-            or any(not isinstance(code, str) for code in codes)
-            or len(set(codes)) != len(codes)
-        ):
-            raise ValueError("contracts_by_day requires unique contracts per ISO date")
-        for code in codes:
-            if code.endswith(".CFE"):
-                contract_product(code)
-        plan[day] = tuple(sorted(codes))
-    return plan
-
-
-def _plan_identity(plan):
-    if plan is None:
-        return None
-    return {day.isoformat(): list(codes) for day, codes in sorted(plan.items())}
 
 
 def _parse_time(value, name):
