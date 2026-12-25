@@ -113,6 +113,25 @@ stock-daily provider. The console script `joseph-ifind` was also removed. Plugin
 pinned revision modules and legacy-adapter registration are absent; DAL owns revisions,
 receipts and lineage.
 
+### Minute request batching
+
+Set `minute_batch_size` separately on `ifind_contract_bars` (1 or 5 minutes)
+and `ifind_index_bars` (5 minutes). The default of 1 keeps the original
+single-cell transport. Values 2 through 16 cap the number of distinct
+instrument/date pairs per request. The cap is a local guard, not a vendor
+quota. For example, a value of 4 can fetch two contracts over two adjacent
+dates in one call when DAL supplies all four cells together.
+
+The provider separates periods and combines matching rosters on consecutive
+calendar dates only for 09:30–15:00 equity index and equity index futures
+sessions. Short windows and other futures stay within one date. Physical
+and product requests share a fetch while keeping their own coverage.
+A missing day, mismatched code, invalid field or duplicate timestamp fails
+the fetch without an automatic retry. A nonempty day does not prove that
+every expected minute traded. Batching does not change source identity,
+visibility rules or the fields requested. Fewer HTTP requests do not imply
+fewer billed data points. Multi-code responses have been tested offline only.
+
 ### Settings contracts
 
 Settings are JSON-friendly and optional during discovery. Source identity includes

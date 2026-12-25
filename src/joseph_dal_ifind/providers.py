@@ -52,6 +52,7 @@ from .row_fetch import (
     fetch_index_daily,
     fetch_member_positions,
     fetch_observations,
+    minute_rows,
     validate_catalog_cells,
 )
 
@@ -399,6 +400,73 @@ def _create_contract_observation(*, credentials, historical_database=False):
 CONTRACT_BAR_INTERVALS = (1, 5)
 
 
+def _validate_minute_batch_size(size):
+    if type(size) is not int or not 1 <= size <= 16:
+        raise ValueError("minute_batch_size must be an integer from 1 to 16")
+
+
+def _minute_batches(demands, size):
+    """Group equal daily rosters only. Never bridge an unrequested date."""
+    by_interval = {}
+    for cell, codes, bounds in demands:
+        days = by_interval.setdefault(cell.interval, {})
+        days.setdefault(cell.day, (bounds, set()))[1].update(codes)
+    for interval, days in sorted(by_interval.items()):
+        pending = sorted(days, reverse=True)
+        while pending:
+            first = pending.pop()
+            bounds, roster = days[first]
+            windows = [bounds]
+            # A cross-date range includes intermediate sessions. Restrict it to
+            # full daytime equity sessions, never a custom slice or bond future.
+            full = bounds[0].time() == time(9, 30) and bounds[1].time() == time(15)
+            equity = all(
+                not code.endswith(".CFE") or code[:2] in {"IF", "IH", "IC", "IM"} for code in roster
+            )
+            while full and equity and pending and (len(windows) + 1) * len(roster) <= size:
+                day = pending[-1]
+                if (day - windows[-1][0].date()).days != 1 or days[day][1] != roster:
+                    break
+                windows.append(days[pending.pop()][0])
+            codes = sorted(roster)
+            for offset in range(0, len(codes), size):
+                yield interval, codes[offset : offset + size], windows
+
+
+def _minute_result(client, demands, size, historical_database):
+    if size == 1:
+        return RowFetchResult(
+            [
+                row
+                for cell, contracts, bounds in demands
+                for contract in contracts
+                for row in fetch_bars(
+                    frozenset({cell}),
+                    client=client,
+                    instruments={cell: contract},
+                    intervals={cell: bounds},
+                    historical_database=historical_database,
+                )
+            ]
+        )
+    index = demands[0][0].capability_id == SPOT_BAR_MINUTE
+    targets = {}
+    rows = []
+    for cell, contracts, _ in demands:
+        for contract in contracts:
+            bucket = []
+            rows.append(bucket)
+            targets.setdefault((cell.interval, cell.day, contract), []).append((cell, bucket))
+    for interval, codes, windows in _minute_batches(demands, size):
+        batch = client._fetch_minute_batch(
+            codes, windows, interval, index=index, historical_database=historical_database
+        )
+        for (day, code), sample in batch.items():
+            for cell, bucket in targets[interval, day, code]:
+                bucket.extend(minute_rows(cell, code, sample, historical_database))
+    return RowFetchResult([row for bucket in rows for row in bucket])
+
+
 def _create_contract_bars(
     *,
     credentials,
@@ -406,6 +474,7 @@ def _create_contract_bars(
     session_start="09:30",
     session_end="15:00",
     historical_database=False,
+    minute_batch_size=1,
 ):
     if contracts_by_day is not None:
         raise ValueError(
@@ -413,6 +482,7 @@ def _create_contract_bars(
             "cost cells or canonical physical cells for direct daily/minute acquisition"
         )
     _require_bool(historical_database, "historical_database")
+    _validate_minute_batch_size(minute_batch_size)
     start = _parse_time(session_start, "session_start")
     end = _parse_time(session_end, "session_end")
     _session_bounds(date(2000, 1, 3), start, end, min(CONTRACT_BAR_INTERVALS))
@@ -473,19 +543,7 @@ def _create_contract_bars(
                 _require_cffex_production(vendor)
                 demands.append((cell, (vendor,), bounds))
         client = IfindClient(resolve_token())
-        rows = []
-        for cell, contracts, bounds in demands:
-            for contract in contracts:
-                rows.extend(
-                    fetch_bars(
-                        frozenset({cell}),
-                        client=client,
-                        instruments={cell: contract},
-                        intervals={cell: bounds},
-                        historical_database=historical_database,
-                    )
-                )
-        return RowFetchResult(rows)
+        return _minute_result(client, demands, minute_batch_size, historical_database)
 
     def cell_key(row):
         day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
@@ -511,8 +569,10 @@ def _create_index_bars(
     session_start="09:30",
     session_end="15:00",
     historical_database=False,
+    minute_batch_size=1,
 ):
     _require_bool(historical_database, "historical_database")
+    _validate_minute_batch_size(minute_batch_size)
     start = _parse_time(session_start, "session_start")
     end = _parse_time(session_end, "session_end")
     _session_bounds(date(2000, 1, 3), start, end)
@@ -544,20 +604,9 @@ def _create_index_bars(
                 )
             validate_index_symbol(cell.symbol)
             bounds = _session_bounds(cell.day, start, end)
-            demands.append((cell, bounds))
+            demands.append((cell, (cell.symbol,), bounds))
         client = IfindClient(resolve_token())
-        rows = []
-        for cell, bounds in demands:
-            rows.extend(
-                fetch_bars(
-                    frozenset({cell}),
-                    client=client,
-                    instruments={cell: cell.symbol},
-                    intervals={cell: bounds},
-                    historical_database=historical_database,
-                )
-            )
-        return RowFetchResult(rows)
+        return _minute_result(client, demands, minute_batch_size, historical_database)
 
     def cell_key(row):
         day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]

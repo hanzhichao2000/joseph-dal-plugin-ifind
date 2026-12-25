@@ -44,6 +44,7 @@ from .contract_day import (
     validate_daily_contract,
 )
 from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
+from .index_identity import INDEX_PRODUCTS
 from .model import Bars, CandidateSet, ContractList, IndexBars, PriceBar, validate_interval
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
@@ -898,6 +899,67 @@ class IfindClient:
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             raise IfindError("iFinD returned invalid or incomplete catalog fields") from None
+
+    def _fetch_minute_batch(self, codes, windows, interval, *, index, historical_database):
+        """Decode an exact rectangle of code/day pairs planned by the provider."""
+        params = {"Interval": str(interval), "CPS": "no", "Fill": "Original"}
+        start, end = windows[0][0], windows[-1][1]
+        if len(windows) > 1:
+            params.update(startTime=start.strftime("%H:%M:%S"), endTime=end.strftime("%H:%M:%S"))
+        response = self._query(
+            "high_frequency",
+            {
+                "codes": ",".join(codes),
+                "indicators": ",".join(FIELDS),
+                "starttime": start.strftime("%Y-%m-%d %H:%M:%S"),
+                "endtime": end.strftime("%Y-%m-%d %H:%M:%S"),
+                "functionpara": params,
+            },
+        )
+        observed = datetime.now(UTC) if historical_database else None
+        samples = {}
+        try:
+            tables = response["tables"]
+            if not isinstance(tables, list) or len(tables) != len(codes):
+                raise ValueError
+            seen = set()
+            for series in tables:
+                code = series["thscode"]
+                if code not in codes or code in seen:
+                    raise ValueError
+                seen.add(code)
+                times = series["time"]
+                fields = [series["table"][name] for name in FIELDS]
+                if not all(isinstance(column, list) for column in (times, *fields)):
+                    raise ValueError
+                days = {left.date(): [] for left, _ in windows}
+                for stamp, *values in zip(times, *fields, strict=True):
+                    bar = PriceBar(
+                        timestamp=_exchange_time(stamp), **dict(zip(FIELDS, values, strict=True))
+                    )
+                    days[bar.timestamp.date()].append(bar)
+                for left, right in windows:
+                    day = left.date()
+                    args = {
+                        "trade_date": day,
+                        "start": left,
+                        "end": right,
+                        "rows": tuple(days[day]),
+                        "availability_convention": (
+                            "historical-viewpoint-bar-end-not-real-time-arrival"
+                            if historical_database
+                            else None
+                        ),
+                        "observed_at": observed,
+                    }
+                    samples[day, code] = (
+                        IndexBars(index=code, product=INDEX_PRODUCTS.get(code), **args)
+                        if index
+                        else Bars(contract=code, interval=interval, **args)
+                    )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise IfindError("iFinD returned invalid or incomplete minute batch") from None
+        return samples
 
     def fetch_bars(
         self,
