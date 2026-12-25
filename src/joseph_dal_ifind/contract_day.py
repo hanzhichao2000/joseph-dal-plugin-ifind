@@ -97,8 +97,15 @@ def _reject_vendor_contract(contract) -> None:
     raise ValueError("expected a supported physical futures contract")
 
 
-def _parse_vendor_contract(contract: str, reference_date: date) -> tuple[Exchange, str, str]:
-    """Return (exchange, product, YYMM) for a vendor code, with joseph-api deciding shape."""
+def _parse_vendor_contract(
+    contract: str, reference_date: date, maturity_date: date | None = None
+) -> tuple[Exchange, str, str]:
+    """Return (exchange, product, YYMM) for a vendor code, with joseph-api deciding shape.
+
+    A three-digit Zhengzhou year is anchored to the contract's own maturity date when the
+    caller knows it; joseph-api's reference-date rule is only correct before the delivery
+    month starts (it would roll a contract in its delivery month forward by ten years).
+    """
     match = VENDOR_CONTRACT.fullmatch(contract) if isinstance(contract, str) else None
     if match is None:
         _reject_vendor_contract(contract)
@@ -106,8 +113,22 @@ def _parse_vendor_contract(contract: str, reference_date: date) -> tuple[Exchang
         raise TypeError("reference_date must be a date")
     product, digits, suffix = match.groups()
     exchange = SUFFIX_EXCHANGE[suffix]
+    anchored = (
+        maturity_date is not None
+        and exchange is Exchange.CZCE
+        and len(digits) == 3
+        and type(maturity_date) is date
+    )
     try:
-        normalized = normalize_exchange_symbol(f"{product}{digits}", exchange, reference_date)
+        if anchored:
+            normalized = normalize_symbol_case(f"{product}{maturity_date:%y%m}", exchange)
+            if normalized[-3:] != digits:
+                raise ValueError(
+                    f"vendor contract {contract!r} does not match its maturity date "
+                    f"{maturity_date.isoformat()}"
+                )
+        else:
+            normalized = normalize_exchange_symbol(f"{product}{digits}", exchange, reference_date)
     except ValueError as error:
         raise ValueError(
             f"vendor contract {contract!r} is not a valid {exchange.value} symbol: {error}"
@@ -119,9 +140,11 @@ def _parse_vendor_contract(contract: str, reference_date: date) -> tuple[Exchang
     return exchange, normalized[:-4], normalized[-4:]
 
 
-def canonical_physical_symbol(contract: str, *, reference_date: date) -> str:
+def canonical_physical_symbol(
+    contract: str, *, reference_date: date, maturity_date: date | None = None
+) -> str:
     """Normalize a supported vendor contract to its canonical physical identity."""
-    exchange, product, year_month = _parse_vendor_contract(contract, reference_date)
+    exchange, product, year_month = _parse_vendor_contract(contract, reference_date, maturity_date)
     return f"{exchange.value}.{product}{year_month}"
 
 
@@ -188,8 +211,8 @@ def reject_commodity_product_batch(symbol: str) -> None:
         )
 
 
-def bound_vendor_contracts(cell) -> tuple[str, ...] | None:
-    """Vendor codes for the contracts DAL bound to this cell; None when it has no binding."""
+def bound_canonical_contracts(cell) -> dict[str, str] | None:
+    """Vendor code -> canonical contract for the contracts DAL bound to this cell; None if unbound."""
     binding = current_contract_binding()
     if binding is None or not isinstance(cell.symbol, str):
         return None
@@ -198,11 +221,23 @@ def bound_vendor_contracts(cell) -> tuple[str, ...] | None:
     bound = binding.for_cell(cell)
     if bound is None:
         return None
-    vendors = tuple(vendor_contract_from_binding(contract) for contract in bound)
-    for contract, vendor in zip(bound, vendors, strict=True):
+    pairs = {}
+    for contract in bound:
+        vendor = vendor_contract_from_binding(contract)
         if canonical_contract_product(vendor, reference_date=cell.day) != cell.symbol:
             raise ValueError(f"bound contract {contract!r} does not belong to {cell.symbol}")
-    return vendors
+        if vendor in pairs:
+            raise ValueError(
+                f"bound contracts {pairs[vendor]!r} and {contract!r} share vendor code {vendor!r}"
+            )
+        pairs[vendor] = contract
+    return pairs
+
+
+def bound_vendor_contracts(cell) -> tuple[str, ...] | None:
+    """Vendor codes for the contracts DAL bound to this cell; None when it has no binding."""
+    pairs = bound_canonical_contracts(cell)
+    return None if pairs is None else tuple(pairs)
 
 
 def vendor_contract_from_binding(contract: str) -> str:

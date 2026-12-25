@@ -506,8 +506,12 @@ the non-null plan and differ from these no-plan digests:
 Exchange-level rules live in joseph-api: `_EXCHANGE_SPECS` declares each exchange's
 product case and digit pattern, and `normalize_exchange_symbol` expands a Zhengzhou
 three-digit year using the reference date's decade (rolling forward ten years once the
-month has passed). This plugin imports those normalizers and keeps only iFinD-specific
-knowledge: the exchange-to-suffix table (`CFE`, `SHF`, `DCE`, `CZC`, `INE`), the product
+month has passed). That date rule is only correct before a contract's delivery month
+starts: on 2021-05-10 the live contract `MA105.CZC` would roll to `CZCE.MA3105`. Sector
+catalog rows therefore anchor the three-digit year to the contract's own vendor maturity
+date and reject a code that disagrees with it, and daily rows take their identity from the
+canonical cell or the DAL catalog binding instead of re-expanding the vendor code. This
+plugin imports those normalizers and keeps only iFinD-specific knowledge: the exchange-to-suffix table (`CFE`, `SHF`, `DCE`, `CZC`, `INE`), the product
 allowlist (`SECTOR_BLOCKS` keys) and the sector blocks themselves. A suffix may be
 registered only for an exchange whose spec joseph-api declares; the module refuses to
 import otherwise. Vendor codes are uppercase as iFinD returns them (`MA701.CZC`,

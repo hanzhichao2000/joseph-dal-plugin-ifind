@@ -12,6 +12,7 @@ from joseph_dal.coverage import CoverageCell
 from joseph_dal_ifind.catalog import SECTOR_BLOCKS, sector_contract_code
 from joseph_dal_ifind.client import IfindClient, IfindError
 from joseph_dal_ifind.contract_day import (
+    bound_canonical_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
     contract_product,
@@ -214,3 +215,103 @@ def test_incomplete_zhengzhou_daily_range_fails_closed(monkeypatch):
                 cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell
             )
         )
+
+
+# Zhengzhou delivery-month identity (the date rule alone rolls a contract in its delivery month).
+DELIVERY_DAY = date(2021, 5, 10)  # MA105 (May 2021) is live until 2021-05-19
+
+
+def test_delivery_month_zhengzhou_year_is_anchored_to_maturity():
+    assert (
+        canonical_physical_symbol(
+            "MA105.CZC", reference_date=DELIVERY_DAY, maturity_date=date(2021, 5, 19)
+        )
+        == "CZCE.MA2105"
+    )
+    assert canonical_physical_symbol("MA105.CZC", reference_date=DELIVERY_DAY) == "CZCE.MA3105"
+    with pytest.raises(ValueError, match="does not match its maturity date"):
+        canonical_physical_symbol(
+            "MA106.CZC", reference_date=DELIVERY_DAY, maturity_date=date(2021, 5, 19)
+        )
+    assert (
+        canonical_physical_symbol(
+            "RB2105.SHF", reference_date=DELIVERY_DAY, maturity_date=date(2021, 5, 19)
+        )
+        == "SHFE.rb2105"
+    )
+
+
+def test_sector_rows_keep_delivery_month_identity(monkeypatch):
+    lifecycle = {
+        "MA105.CZC": ("2020-05-20", "20210519"),
+        "MA109.CZC": ("2020-09-15", "20210914"),
+        "MA205.CZC": ("2021-05-20", "20220518"),
+    }
+
+    def query(self, endpoint, payload):
+        if endpoint == "data_pool":
+            codes = list(lifecycle)
+            return {
+                "tables": [
+                    {
+                        "table": {
+                            "p03291_f001": [DELIVERY_DAY.strftime("%Y/%m/%d")] * len(codes),
+                            "p03291_f002": codes,
+                            "p03291_f003": ["甲醇"] * len(codes),
+                            "p03291_f004": ["甲醇"] * len(codes),
+                        }
+                    }
+                ]
+            }
+        if endpoint == "basic_data_service":
+            return {
+                "tables": [
+                    {
+                        "thscode": code,
+                        "table": {
+                            "ths_contract_listed_date_future": [listing],
+                            "ths_last_td_date_future": [maturity],
+                        },
+                    }
+                    for code, (listing, maturity) in lifecycle.items()
+                ]
+            }
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DELIVERY_DAY, "CZCE.MA")
+    result = fetch_catalog_result(
+        frozenset({cell}), client=IfindClient("fake"), source="ifind_sector"
+    )
+    assert sorted(r["symbol"] for r in result.rows) == ["CZCE.MA2105", "CZCE.MA2109"]
+
+
+def test_daily_physical_cell_keeps_identity_in_delivery_month(monkeypatch):
+    cells = frozenset({CoverageCell(FUTURE_BAR, DELIVERY_DAY, "CZCE.MA2105")})
+    contracts_by_cell = {cell: ("MA105.CZC",) for cell in cells}
+    monkeypatch.setattr(
+        IfindClient,
+        "_query",
+        lambda self, endpoint, payload: _daily_payload(payload, [DELIVERY_DAY]),
+    )
+    rows = list(
+        fetch_contract_day(cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell)
+    )
+    assert [(r["day"], r["symbol"], r["product"]) for r in rows] == [
+        (DELIVERY_DAY, "CZCE.MA2105", "CZCE.MA")
+    ]
+
+
+def test_bound_canonical_contracts_map_vendor_to_canonical(monkeypatch):
+    cell = CoverageCell(FUTURE_BAR, DELIVERY_DAY, "CZCE.MA")
+
+    class Binding:
+        def for_cell(self, requested):
+            assert requested == cell
+            return ("CZCE.MA2105", "CZCE.MA2109")
+
+    monkeypatch.setattr("joseph_dal_ifind.contract_day.current_contract_binding", lambda: Binding())
+    assert bound_canonical_contracts(cell) == {
+        "MA105.CZC": "CZCE.MA2105",
+        "MA109.CZC": "CZCE.MA2109",
+    }

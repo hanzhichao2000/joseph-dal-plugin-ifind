@@ -34,6 +34,7 @@ from .contract_day import (
     DAY_FIELDS,
     OPTIONAL_DAY_FIELDS,
     SHANGHAI,
+    bound_canonical_contracts,
     bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
@@ -174,6 +175,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 "expected dated future-bar product or canonical physical cells such as CFFEX.IF2612"
             )
         contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
+        canonical_by_vendor = None
         if CANONICAL_PRODUCT.fullmatch(cell.symbol):
             binding = "product"
             product = cell.symbol
@@ -184,6 +186,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
                 raise ValueError("contracts must match the requested product")
             if len({code.rsplit(".", 1)[-1] for code in contracts}) != 1:
                 raise ValueError("ambiguous product cell across exchanges")
+            canonical_by_vendor = bound_canonical_contracts(cell)
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
             binding = "physical"
@@ -209,9 +212,16 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             source = sample.rows[0]
             if source.day != cell.day or source.symbol != sample.contract:
                 raise ValueError("contract day response has mismatched coordinates")
-            symbol = canonical_physical_symbol(sample.contract, reference_date=cell.day)
-            if binding == "physical" and symbol != cell.symbol:
-                raise ValueError("physical daily response differs from the requested contract")
+            if binding == "physical":
+                symbol = cell.symbol
+            elif canonical_by_vendor is not None:
+                symbol = canonical_by_vendor[sample.contract]
+            elif sample.contract.endswith(".CZC"):
+                raise ValueError(
+                    "Zhengzhou product cells require a DAL catalog binding for identity"
+                )
+            else:
+                symbol = canonical_physical_symbol(sample.contract, reference_date=cell.day)
             if (
                 source.product != contract_product(source.symbol, reference_date=cell.day)
                 or canonical_contract_product(source.symbol, reference_date=cell.day) != product
@@ -454,7 +464,9 @@ def minute_rows(cell, instrument, sample, historical_database):
 
 def _catalog_row(source):
     row = {**source.model_dump(), "timestamp": source.known_at}
-    row["symbol"] = canonical_physical_symbol(source.symbol, reference_date=source.day)
+    row["symbol"] = canonical_physical_symbol(
+        source.symbol, reference_date=source.day, maturity_date=source.maturity_date
+    )
     return row
 
 
