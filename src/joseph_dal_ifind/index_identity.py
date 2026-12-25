@@ -27,3 +27,6 @@ def validate_index_symbol(symbol):
     if symbol not in KNOWN_INDEX_SYMBOLS:
         raise ValueError("unverified iFinD index identity")
     return symbol
+
+
+INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}

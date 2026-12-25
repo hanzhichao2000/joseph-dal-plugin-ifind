@@ -43,9 +43,8 @@ from .contract_day import (
     validate_daily_contract,
     vendor_contract_from_canonical,
 )
-from .index_identity import validate_index_symbol
+from .index_identity import INDEX_PRODUCTS, validate_index_symbol
 
-INDEX_PRODUCTS = {"000300.SH": "IF", "000905.SH": "IC", "000852.SH": "IM"}
 _DAILY_MISSING = ("adj_close", "dividend", "split", "payment")
 
 
@@ -387,8 +386,6 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
                 historical_database=historical_database,
                 interval=cell.interval,
             )
-            symbol = canonical_physical_symbol(instrument)
-            subject = cell.symbol if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) else None
         else:
             product = INDEX_PRODUCTS.get(instrument)
             sample = client.fetch_index_bars(
@@ -399,51 +396,56 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
                 end,
                 historical_database=historical_database,
             )
-            symbol = instrument
-            subject = None
-        if sample.trade_date != cell.day:
-            raise ValueError("bar response does not match requested day")
-        if historical_database and (
-            sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival"
-        ):
-            raise ValueError("bar-end visibility convention is required")
-        if cell.capability_id == FUTURE_BAR_MINUTE and sample.contract != instrument:
-            raise ValueError("bar response has mismatched instrument")
-        if cell.capability_id == SPOT_BAR_MINUTE and sample.index != instrument:
-            raise ValueError("index-bar response has mismatched coordinates")
-        for bar in sample.rows:
-            if (
-                sample.availability_convention
-                == "historical-viewpoint-bar-end-not-real-time-arrival"
-            ):
-                clock = bar.timestamp
-            else:
-                observed = _row_clock(sample.observed_at, datetime.now(UTC))
-                clock = max(observed, bar.timestamp)
-            row = {
-                "day": cell.day,
-                "symbol": symbol,
-                "instrument": symbol,
-                "bar_timestamp": bar.timestamp,
-                "timestamp": clock,
-                "known_at": clock,
-                "interval": cell.interval,
-                "observed_at": (
-                    sample.observed_at.astimezone(UTC).isoformat()
-                    if sample.observed_at is not None
-                    else None
-                ),
-                "availability_convention": sample.availability_convention,
-                **{name: getattr(bar, name) for name in ("open", "high", "low", "close", "volume")},
-            }
-            if cell.capability_id == FUTURE_BAR_MINUTE:
-                if subject is not None:
-                    row["subject"] = subject
-                row["product"] = canonical_contract_product(instrument)
-            else:
-                row["asset_type"] = "INDEX"
-                row["tradable"] = False
-            yield row
+        yield from minute_rows(cell, instrument, sample, historical_database)
+
+
+def minute_rows(cell, instrument, sample, historical_database):
+    if cell.capability_id == FUTURE_BAR_MINUTE:
+        symbol = canonical_physical_symbol(instrument)
+        subject = cell.symbol if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) else None
+    else:
+        symbol = instrument
+        subject = None
+    if sample.trade_date != cell.day:
+        raise ValueError("bar response does not match requested day")
+    if historical_database and (
+        sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival"
+    ):
+        raise ValueError("bar-end visibility convention is required")
+    if cell.capability_id == FUTURE_BAR_MINUTE and sample.contract != instrument:
+        raise ValueError("bar response has mismatched instrument")
+    if cell.capability_id == SPOT_BAR_MINUTE and sample.index != instrument:
+        raise ValueError("index-bar response has mismatched coordinates")
+    for bar in sample.rows:
+        if sample.availability_convention == "historical-viewpoint-bar-end-not-real-time-arrival":
+            clock = bar.timestamp
+        else:
+            observed = _row_clock(sample.observed_at, datetime.now(UTC))
+            clock = max(observed, bar.timestamp)
+        row = {
+            "day": cell.day,
+            "symbol": symbol,
+            "instrument": symbol,
+            "bar_timestamp": bar.timestamp,
+            "timestamp": clock,
+            "known_at": clock,
+            "interval": cell.interval,
+            "observed_at": (
+                sample.observed_at.astimezone(UTC).isoformat()
+                if sample.observed_at is not None
+                else None
+            ),
+            "availability_convention": sample.availability_convention,
+            **{name: getattr(bar, name) for name in ("open", "high", "low", "close", "volume")},
+        }
+        if cell.capability_id == FUTURE_BAR_MINUTE:
+            if subject is not None:
+                row["subject"] = subject
+            row["product"] = canonical_contract_product(instrument)
+        else:
+            row["asset_type"] = "INDEX"
+            row["tradable"] = False
+        yield row
 
 
 def _catalog_row(source):
