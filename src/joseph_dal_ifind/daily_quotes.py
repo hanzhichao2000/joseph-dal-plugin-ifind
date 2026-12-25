@@ -29,9 +29,9 @@ def fetch_daily(
         if not re.fullmatch(r"[0-9]{6}\.(?:SH|SZ)", code) and not re.fullmatch(
             r"[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])\.SHF", code
         ):
-            if code.endswith(".DCE"):
+            if code.endswith((".DCE", ".CZC", ".INE")):
                 raise ValueError("expected physical CFFEX or SHFE contracts or spot index codes")
-            contract_product(code)
+            contract_product(code, reference_date=start)
     response = client._query(
         DAILY_ENDPOINT,
         {

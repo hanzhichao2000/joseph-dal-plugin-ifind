@@ -131,7 +131,10 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             ):
                 raise ValueError("commodity product-batch cells are unsupported")
             defer = defer or any(not code.endswith(".CFE") for code in contracts)
-            if any(canonical_contract_product(code) != cell.symbol for code in contracts):
+            if any(
+                canonical_contract_product(code, reference_date=cell.day) != cell.symbol
+                for code in contracts
+            ):
                 raise ValueError("contracts must match the requested product")
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
@@ -175,7 +178,8 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             binding = "product"
             product = cell.symbol
             if not contracts or any(
-                canonical_contract_product(code) != product for code in contracts
+                canonical_contract_product(code, reference_date=cell.day) != product
+                for code in contracts
             ):
                 raise ValueError("contracts must match the requested product")
             if len({code.rsplit(".", 1)[-1] for code in contracts}) != 1:
@@ -183,7 +187,7 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
         else:
             vendor = vendor_contract_from_canonical(cell.symbol)
             binding = "physical"
-            product = canonical_contract_product(vendor)
+            product = canonical_contract_product(vendor, reference_date=cell.day)
             if contracts != (vendor,):
                 raise ValueError("physical daily cell requires exactly its configured contract")
         turnover = (
@@ -205,12 +209,12 @@ def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=
             source = sample.rows[0]
             if source.day != cell.day or source.symbol != sample.contract:
                 raise ValueError("contract day response has mismatched coordinates")
-            symbol = canonical_physical_symbol(sample.contract)
+            symbol = canonical_physical_symbol(sample.contract, reference_date=cell.day)
             if binding == "physical" and symbol != cell.symbol:
                 raise ValueError("physical daily response differs from the requested contract")
             if (
-                source.product != contract_product(source.symbol)
-                or canonical_contract_product(source.symbol) != product
+                source.product != contract_product(source.symbol, reference_date=cell.day)
+                or canonical_contract_product(source.symbol, reference_date=cell.day) != product
             ):
                 raise ValueError("contract day response product mismatch")
             row = {name: getattr(source, name) for name in DAY_FIELDS}
@@ -361,7 +365,7 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
             reject_bare_product(cell.symbol)
             reject_commodity_product_batch(cell.symbol)
             if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol):
-                if canonical_contract_product(instrument) != cell.symbol:
+                if canonical_contract_product(instrument, reference_date=cell.day) != cell.symbol:
                     raise ValueError("contract does not match product")
             else:
                 vendor = vendor_contract_from_canonical(cell.symbol)
@@ -401,7 +405,7 @@ def fetch_bars(cells, *, client, instruments, intervals, historical_database=Fal
 
 def minute_rows(cell, instrument, sample, historical_database):
     if cell.capability_id == FUTURE_BAR_MINUTE:
-        symbol = canonical_physical_symbol(instrument)
+        symbol = canonical_physical_symbol(instrument, reference_date=cell.day)
         subject = cell.symbol if re.fullmatch(r"CFFEX\.[A-Z]{1,3}", cell.symbol) else None
     else:
         symbol = instrument
@@ -441,7 +445,7 @@ def minute_rows(cell, instrument, sample, historical_database):
         if cell.capability_id == FUTURE_BAR_MINUTE:
             if subject is not None:
                 row["subject"] = subject
-            row["product"] = canonical_contract_product(instrument)
+            row["product"] = canonical_contract_product(instrument, reference_date=cell.day)
         else:
             row["asset_type"] = "INDEX"
             row["tradable"] = False
@@ -450,7 +454,7 @@ def minute_rows(cell, instrument, sample, historical_database):
 
 def _catalog_row(source):
     row = {**source.model_dump(), "timestamp": source.known_at}
-    row["symbol"] = canonical_physical_symbol(source.symbol)
+    row["symbol"] = canonical_physical_symbol(source.symbol, reference_date=source.day)
     return row
 
 
@@ -470,13 +474,15 @@ def validate_catalog_cells(cells, *, source="exchange"):
                 raise ValueError("expected dated CFFEX catalog product cells")
     elif source == "ifind_sector":
         for cell in cells:
-            if (
-                cell.capability_id != FUTURE_CONTRACT_CATALOG
-                or cell.day is None
-                or not isinstance(cell.symbol, str)
-                or cell.symbol not in SECTOR_BLOCKS
-                or cell.day >= datetime.now(SHANGHAI).date()
-            ):
+            if cell.capability_id != FUTURE_CONTRACT_CATALOG or cell.day is None:
+                raise ValueError("expected dated historical iFinD sector catalog cells")
+            if not isinstance(cell.symbol, str) or CANONICAL_PRODUCT.fullmatch(cell.symbol) is None:
+                raise ValueError("expected dated historical iFinD sector catalog cells")
+            if cell.symbol not in SECTOR_BLOCKS:
+                raise ValueError(
+                    f"no verified iFinD sector catalog block for product {cell.symbol}"
+                )
+            if cell.day >= datetime.now(SHANGHAI).date():
                 raise ValueError("expected dated historical iFinD sector catalog cells")
     else:
         raise ValueError("unsupported catalog source")
@@ -641,7 +647,7 @@ def fetch_observations(cells, *, client, historical_database=False):
                 "CFFEX symbol such as CFFEX.IF2612"
             )
         vendor = vendor_contract_from_canonical(cell.symbol)
-        product = contract_product(vendor)
+        product = contract_product(vendor, reference_date=cell.day)
         sample = client.fetch_contract_day(
             cell.day, vendor, historical_database=historical_database
         )
@@ -649,7 +655,7 @@ def fetch_observations(cells, *, client, historical_database=False):
         if (
             source.day != cell.day
             or source.symbol != vendor
-            or canonical_physical_symbol(source.symbol) != cell.symbol
+            or canonical_physical_symbol(source.symbol, reference_date=cell.day) != cell.symbol
             or source.product != product
         ):
             raise ValueError("observation response contains an unrequested cell")

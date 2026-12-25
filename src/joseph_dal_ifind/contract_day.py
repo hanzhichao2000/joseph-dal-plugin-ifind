@@ -5,10 +5,22 @@ from datetime import date, datetime, time
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
+from joseph_api.enums import Exchange
+from joseph_api.instruments import normalize_exchange_symbol, normalize_symbol_case
 from joseph_dal.contract_binding import current_contract_binding
 from pydantic import AwareDatetime, Field, model_validator
 
-from .model import Number, PhysicalContractCode, _Payload
+from .model import (
+    CANONICAL_CONTRACT,
+    CANONICAL_PRODUCT,
+    EXCHANGE_SUFFIX,
+    SECTOR_BLOCKS,
+    SUFFIX_EXCHANGE,
+    VENDOR_CONTRACT,
+    Number,
+    PhysicalContractCode,
+    _Payload,
+)
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 DEFAULT_POST_EOD_TIME = time(17, 0)
@@ -55,14 +67,6 @@ def validate_closed_trade_date(trade_date: date) -> None:
         raise ValueError("select a closed CFFEX trading date")
 
 
-PHYSICAL_DAILY_SYMBOL = re.compile(
-    r"^(CFFEX|DCE|SHFE)\.([A-Za-z]{1,3})([0-9]{2}(?:0[1-9]|1[0-2]))$"
-)
-VENDOR_DAILY_SYMBOL = re.compile(r"^([A-Z]{1,3})([0-9]{2}(?:0[1-9]|1[0-2]))\.(CFE|DCE|SHF)$")
-_EXCHANGE_SUFFIX = {"CFE": "CFFEX", "DCE": "DCE", "SHF": "SHFE"}
-_SUFFIX_EXCHANGE = {value: key for key, value in _EXCHANGE_SUFFIX.items()}
-_COMMODITY_PRODUCTS = {"SHFE": {"rb", "ag"}, "DCE": {"m", "cs"}}
-CANONICAL_PRODUCT = re.compile(r"^(CFFEX|SHFE|DCE)\.[A-Za-z]{1,3}$")
 _BARE_COMMODITY_PRODUCTS = {
     "rb": "SHFE.rb",
     "ag": "SHFE.ag",
@@ -73,48 +77,80 @@ _BARE_COMMODITY_PRODUCTS = {
     "M": "DCE.m",
     "CS": "DCE.cs",
 }
+_FOUR_DIGIT_CODE = re.compile(r"^[A-Za-z]{1,3}[0-9]{4}$")
 
 
-def _parse_vendor_contract(contract: str) -> tuple[str, str, str]:
-    match = VENDOR_DAILY_SYMBOL.fullmatch(contract)
+def _require_enabled(exchange: Exchange, product: str) -> None:
+    if exchange is not Exchange.CFFEX and f"{exchange.value}.{product}" not in SECTOR_BLOCKS:
+        raise ValueError(f"unsupported commodity product {exchange.value}.{product}")
+
+
+def _reject_vendor_contract(contract) -> None:
+    suffix = None
+    if isinstance(contract, str) and "." in contract:
+        suffix = contract.rsplit(".", 1)[1].upper()
+    if suffix is not None and suffix not in SUFFIX_EXCHANGE:
+        raise ValueError(
+            f"unsupported iFinD suffix {suffix!r} in {contract!r}; "
+            f"registered exchanges: {sorted(EXCHANGE_SUFFIX)}"
+        )
+    raise ValueError("expected a supported physical futures contract")
+
+
+def _parse_vendor_contract(contract: str, reference_date: date) -> tuple[Exchange, str, str]:
+    """Return (exchange, product, YYMM) for a vendor code, with joseph-api deciding shape."""
+    match = VENDOR_CONTRACT.fullmatch(contract) if isinstance(contract, str) else None
     if match is None:
-        raise ValueError("expected a supported physical futures contract")
-    product, year_month, suffix = match.groups()
-    exchange = _EXCHANGE_SUFFIX[suffix]
-    normalized = product if exchange == "CFFEX" else product.lower()
-    if exchange != "CFFEX" and normalized not in _COMMODITY_PRODUCTS[exchange]:
-        raise ValueError("unsupported commodity product")
-    return exchange, normalized, year_month
+        _reject_vendor_contract(contract)
+    if type(reference_date) is not date:
+        raise TypeError("reference_date must be a date")
+    product, digits, suffix = match.groups()
+    exchange = SUFFIX_EXCHANGE[suffix]
+    try:
+        normalized = normalize_exchange_symbol(f"{product}{digits}", exchange, reference_date)
+    except ValueError as error:
+        raise ValueError(
+            f"vendor contract {contract!r} is not a valid {exchange.value} symbol: {error}"
+        ) from None
+    code = _FOUR_DIGIT_CODE.fullmatch(normalized)
+    if code is None:
+        raise ValueError(f"vendor contract {contract!r} did not normalize to a four-digit code")
+    _require_enabled(exchange, normalized[:-4])
+    return exchange, normalized[:-4], normalized[-4:]
 
 
-def canonical_physical_symbol(contract: str) -> str:
+def canonical_physical_symbol(contract: str, *, reference_date: date) -> str:
     """Normalize a supported vendor contract to its canonical physical identity."""
-    exchange, product, year_month = _parse_vendor_contract(contract)
-    return f"{exchange}.{product}{year_month}"
+    exchange, product, year_month = _parse_vendor_contract(contract, reference_date)
+    return f"{exchange.value}.{product}{year_month}"
 
 
 def vendor_contract_from_canonical(symbol: str) -> str:
     """Map a supported canonical physical identity to its vendor contract."""
-    match = PHYSICAL_DAILY_SYMBOL.fullmatch(symbol)
+    match = CANONICAL_CONTRACT.fullmatch(symbol) if isinstance(symbol, str) else None
     if match is None:
         raise ValueError("expected a supported canonical physical symbol; raw symbols are rejected")
-    exchange, product, year_month = match.groups()
-    if (exchange == "CFFEX" and not product.isupper()) or (
-        exchange != "CFFEX" and product not in _COMMODITY_PRODUCTS.get(exchange, set())
-    ):
-        raise ValueError("unsupported canonical physical symbol")
-    vendor_product = product if exchange == "CFFEX" else product.upper()
-    return f"{vendor_product}{year_month}.{_SUFFIX_EXCHANGE[exchange]}"
+    exchange_name, code = symbol.split(".", 1)
+    exchange = Exchange(exchange_name)
+    try:
+        normalized = normalize_symbol_case(code, exchange)
+    except ValueError as error:
+        raise ValueError(
+            f"canonical physical symbol {symbol!r} is not a valid {exchange.value} symbol: {error}"
+        ) from None
+    _require_enabled(exchange, normalized[:-4])
+    digits = normalized[-3:] if exchange is Exchange.CZCE else normalized[-4:]
+    return f"{normalized[:-4].upper()}{digits}.{EXCHANGE_SUFFIX[exchange.value]}"
 
 
-def contract_product(contract: str) -> str:
-    return _parse_vendor_contract(contract)[1]
+def contract_product(contract: str, *, reference_date: date) -> str:
+    return _parse_vendor_contract(contract, reference_date)[1]
 
 
-def canonical_contract_product(contract: str) -> str:
+def canonical_contract_product(contract: str, *, reference_date: date) -> str:
     """Map a supported vendor physical contract to its canonical product identity."""
-    exchange, product, _ = _parse_vendor_contract(contract)
-    return f"{exchange}.{product}"
+    exchange, product, _ = _parse_vendor_contract(contract, reference_date)
+    return f"{exchange.value}.{product}"
 
 
 def bare_product_replacement(symbol: str) -> str | None:
@@ -122,7 +158,11 @@ def bare_product_replacement(symbol: str) -> str | None:
         return None
     if symbol in _BARE_COMMODITY_PRODUCTS:
         return _BARE_COMMODITY_PRODUCTS[symbol]
-    if re.fullmatch(r"[A-Z]{1,3}", symbol):
+    if re.fullmatch(r"[A-Za-z]{1,3}", symbol):
+        for product in SECTOR_BLOCKS:
+            exchange, code = product.split(".", 1)
+            if exchange == "CZCE" and code.upper() == symbol.upper():
+                return product
         return f"CFFEX.{symbol}"
     return None
 
@@ -160,7 +200,7 @@ def bound_vendor_contracts(cell) -> tuple[str, ...] | None:
         return None
     vendors = tuple(vendor_contract_from_binding(contract) for contract in bound)
     for contract, vendor in zip(bound, vendors, strict=True):
-        if canonical_contract_product(vendor) != cell.symbol:
+        if canonical_contract_product(vendor, reference_date=cell.day) != cell.symbol:
             raise ValueError(f"bound contract {contract!r} does not belong to {cell.symbol}")
     return vendors
 
@@ -175,12 +215,14 @@ def vendor_contract_from_binding(contract: str) -> str:
 def validate_daily_contract(
     trade_date: date, contract: str, *, historical_database: bool = False
 ) -> str:
-    product = contract_product(contract)
-    if contract.endswith(".CFE"):
+    if type(trade_date) is not date:
+        raise ValueError("commodity acquisition requires a date before Shanghai today")
+    exchange, product, _ = _parse_vendor_contract(contract, trade_date)
+    if exchange is Exchange.CFFEX:
         return product
     if historical_database:
         raise ValueError("commodity historical-database clocks are unsupported")
-    if type(trade_date) is not date or trade_date >= datetime.now(SHANGHAI).date():
+    if trade_date >= datetime.now(SHANGHAI).date():
         raise ValueError("commodity acquisition requires a date before Shanghai today")
     return product
 
@@ -226,7 +268,7 @@ class ContractDayRow(_Payload):
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
-        if self.product != contract_product(self.symbol):
+        if self.product != contract_product(self.symbol, reference_date=self.day):
             raise ValueError("product differs from the physical contract")
         active = self.active_fields()
         if self.availability.keys() != set(active):

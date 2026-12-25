@@ -10,9 +10,13 @@ legacy adapters.
 ## Scope
 
 Production DAL acquisition supports CFFEX futures inputs and a restricted historical
-single-day physical-contract slice for SHFE `rb`/`ag` and DCE `m`/`cs`. Commodity cells
-use canonical identities such as `SHFE.rb2503` and `DCE.m2503`, mapped to uppercase vendor
-codes with the correct suffix. The trade date must be strictly before the Shanghai current
+single-day physical-contract slice for SHFE `rb`/`ag`/`al`/`au`/`cu`/`zn`, DCE
+`m`/`cs`/`i`/`p`/`y` and CZCE `MA`/`TA`. Commodity cells use canonical identities such as
+`SHFE.rb2503`, `DCE.m2503` and `CZCE.MA2707`, mapped to uppercase vendor codes with the
+correct suffix (`RB2503.SHF`, `M2503.DCE`, `MA707.CZC`). Exchange conventions (product
+case, digit pattern, Zhengzhou three-digit year expansion) come from the pinned
+joseph-api symbol normalizers; this plugin owns only the iFinD suffix table, the product
+allowlist and the verified sector blocks. The trade date must be strictly before the Shanghai current
 date, `historical_database` must be false, and each physical cell maps and fetches only
 its own contract directly from its canonical symbol (no plan setting or binding
 requirement). Other products, product-batch commodity cells without a DAL binding, commodity catalog
@@ -51,8 +55,9 @@ credentials, real clients or transport. Unsupported or mixed-invalid requests fa
   partial acquisition. Acquisition-time visibility does not prove historical publication,
   close time or replay visibility. Complete exchange catalog admission, lifecycle fields
   outside the explicit exchange or sector catalog modes, historical-database clocks and
-  other exchanges/products remain unverified and fail closed. CZCE, INE and GFEX remain
-  separate gaps.
+  other exchanges/products remain unverified and fail closed. INE and GFEX remain
+  separate gaps: INE codes are shape-validated but no INE product is enabled, and GFEX
+  codes are rejected until joseph-api declares a GFEX exchange spec.
 
 ## Installation and credentials
 
@@ -175,12 +180,21 @@ unchanged; see the migration section below.
   explicit `ifind_sector` selection uses iFinD `data_pool` `p03291` with
   `iv_type=allcontract`, request date `YYYYMMDD`, and fields `p03291_f001` (date
   `YYYY/MM/DD`) through `p03291_f004` without colon aliases; `p03291_f002` must be an
-  uppercase product plus year-month with a `.SHF`, `.DCE` or `.CFE` suffix. Supported
-  products are `CFFEX.IF` (`091004001`), `CFFEX.IH` (`091004003`), `CFFEX.IC`
-  (`091004004`), `CFFEX.IM` (`091004007`), `CFFEX.T` (`091004011`), `CFFEX.TF`
-  (`091004012`), `CFFEX.TS` (`091004013`), `CFFEX.TL` (`091004014`), `SHFE.rb`
-  (`091002006`), `SHFE.ag` (`091002010`), `DCE.m` (`091001006`) and `DCE.cs`
-  (`091001016`) only. Other commodity sector mappings are not guessed. There is no
+  uppercase product plus a four-digit year-month with a `.SHF`, `.DCE` or `.CFE`
+  suffix, or a three-digit year-month with a `.CZC` suffix (`MA707.CZC` for July 2027;
+  the catalog cell day is the reference date for the century). Supported products are
+  `CFFEX.IF` (`091004001`), `CFFEX.IH` (`091004003`), `CFFEX.IC` (`091004004`),
+  `CFFEX.IM` (`091004007`), `CFFEX.T` (`091004011`), `CFFEX.TF` (`091004012`),
+  `CFFEX.TS` (`091004013`), `CFFEX.TL` (`091004014`), `SHFE.rb` (`091002006`),
+  `SHFE.ag` (`091002010`), `SHFE.al` (`091002001`), `SHFE.au` (`091002024`),
+  `SHFE.cu` (`091002003`), `SHFE.zn` (`091002009`), `DCE.m` (`091001006`),
+  `DCE.cs` (`091001016`), `DCE.i` (`091001011`), `DCE.p` (`091001007`),
+  `DCE.y` (`091001009`), `CZCE.MA` (`091003008`) and `CZCE.TA` (`091003005`) only. Each
+  block was resolved through the vendor skill's `get_blocks` search, accepted only on a
+  `商品与期货-><交易所>->` path with a `0910` prefix, and verified with a `p03291`
+  membership check. Other commodity sector mappings are
+  not guessed. A well-formed product without a verified block is rejected naming the
+  product. There is no
   implicit fallback. Recognized same-product/same-suffix mixed items with tokens `00`,
   `01`, `02`, `03`, `8888`, `ZL`, `ZL1` or `ZL2` are omitted; foreign products, unknown
   codes, empty lists or mismatched dates fail closed. The lifecycle read then keeps only
@@ -404,8 +418,13 @@ setting is absent.
 Product cells for `future-bar`, `future-bar-minute` and exchange-mode
 `future-contract-catalog` use exchange-qualified product identities such as `CFFEX.IF`
 (exchange catalog and minute bars remain CFFEX-only). Restricted commodity
-identities `SHFE.rb`, `SHFE.ag`, `DCE.m` and `DCE.cs` are accepted as `ifind_sector`
-catalog cells, DAL-bound daily product cells and canonical `product` values on physical rows.
+identities `SHFE.rb`, `SHFE.ag`, `SHFE.al`, `SHFE.au`, `SHFE.cu`, `SHFE.zn`, `DCE.m`,
+`DCE.cs`, `DCE.i`, `DCE.p`, `DCE.y`, `CZCE.MA` and `CZCE.TA` are accepted as
+`ifind_sector` catalog cells, DAL-bound daily product cells and canonical `product` values
+on physical rows. A Zhengzhou physical identity always uses the four-digit form
+(`CZCE.MA2707`); the three-digit vendor code (`MA707.CZC`) never appears as a row
+identity. Because the sector source identity embeds the block table, adding a product
+invalidates previously published sector catalog revisions; daily revisions are unaffected.
 
 Bare product cells such as `IF` (and bare commodity codes such as `m` or `rb`) are retired
 and rejected before credential resolution, client construction or vendor calls with a
@@ -481,6 +500,21 @@ the non-null plan and differ from these no-plan digests:
   build and remain readable only with the writing build's original source identity;
 - `strict_local` pinned reads make no network or vendor calls and do not resolve
   credentials.
+
+### Exchange conventions and vendor codes
+
+Exchange-level rules live in joseph-api: `_EXCHANGE_SPECS` declares each exchange's
+product case and digit pattern, and `normalize_exchange_symbol` expands a Zhengzhou
+three-digit year using the reference date's decade (rolling forward ten years once the
+month has passed). This plugin imports those normalizers and keeps only iFinD-specific
+knowledge: the exchange-to-suffix table (`CFE`, `SHF`, `DCE`, `CZC`, `INE`), the product
+allowlist (`SECTOR_BLOCKS` keys) and the sector blocks themselves. A suffix may be
+registered only for an exchange whose spec joseph-api declares; the module refuses to
+import otherwise. Vendor codes are uppercase as iFinD returns them (`MA701.CZC`,
+`AL2701.SHF`, `I2701.DCE`); canonical identity follows joseph-api case (`CZCE.MA2701`,
+`SHFE.al2701`, `DCE.i2701`). Commodity daily rows for every exchange leave `multiplier`,
+`listing_date`, `maturity_date` and margin fields explicitly `missing`; lifecycle comes
+from the catalog binding and costs from the execution-costs path.
 
 ## Contract authority
 

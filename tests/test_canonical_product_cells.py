@@ -166,11 +166,11 @@ def test_commodity_canonical_catalog_and_physical_product_identity(
 
 
 def test_canonical_contract_product_maps_vendor_codes():
-    assert canonical_contract_product("IF2612.CFE") == "CFFEX.IF"
-    assert canonical_contract_product("RB2503.SHF") == "SHFE.rb"
-    assert canonical_contract_product("AG2506.SHF") == "SHFE.ag"
-    assert canonical_contract_product("M2503.DCE") == "DCE.m"
-    assert canonical_contract_product("CS2503.DCE") == "DCE.cs"
+    assert canonical_contract_product("IF2612.CFE", reference_date=DAY) == "CFFEX.IF"
+    assert canonical_contract_product("RB2503.SHF", reference_date=DAY) == "SHFE.rb"
+    assert canonical_contract_product("AG2506.SHF", reference_date=DAY) == "SHFE.ag"
+    assert canonical_contract_product("M2503.DCE", reference_date=DAY) == "DCE.m"
+    assert canonical_contract_product("CS2503.DCE", reference_date=DAY) == "DCE.cs"
 
 
 def test_memory_only_canonical_product_demand(monkeypatch, tmp_path):
