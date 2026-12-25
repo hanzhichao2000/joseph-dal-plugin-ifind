@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 from joseph_api.enums import Exchange
 from joseph_api.instruments import normalize_exchange_symbol
-from joseph_dal.capability_ids import FUTURE_BAR, FUTURE_CONTRACT_CATALOG
+from joseph_dal.capability_ids import CONTRACT_OBSERVATION, FUTURE_BAR, FUTURE_CONTRACT_CATALOG
 from joseph_dal.coverage import CoverageCell
 
 from joseph_dal_ifind.catalog import SECTOR_BLOCKS, sector_contract_code
@@ -19,7 +19,7 @@ from joseph_dal_ifind.contract_day import (
     vendor_contract_from_canonical,
 )
 from joseph_dal_ifind.model import SUFFIX_EXCHANGE
-from joseph_dal_ifind.row_fetch import fetch_catalog_result, fetch_contract_day
+from joseph_dal_ifind.row_fetch import fetch_catalog_result, fetch_contract_day, fetch_observations
 
 DAY = date(2026, 12, 4)
 VERIFIED_BLOCKS = {
@@ -315,3 +315,42 @@ def test_bound_canonical_contracts_map_vendor_to_canonical(monkeypatch):
         "MA105.CZC": "CZCE.MA2105",
         "MA109.CZC": "CZCE.MA2109",
     }
+
+
+def _observation_sample(vendor, day):
+    from joseph_dal_ifind.client import _parse_commodity_day_response
+
+    table = {
+        "open": [200],
+        "high": [203],
+        "low": [199],
+        "close": [201],
+        "volume": [10],
+        "amount": [1234],
+        "openInterest": [20],
+        "settlement": [202],
+    }
+    raw = {"tables": [{"thscode": vendor, "time": [day.isoformat()], "table": table}]}
+    from datetime import UTC, datetime
+
+    return _parse_commodity_day_response(raw, day, vendor, datetime(2026, 12, 22, 8, 0, tzinfo=UTC))
+
+
+def test_observation_path_keeps_delivery_month_identity(monkeypatch):
+    cells = frozenset({CoverageCell(CONTRACT_OBSERVATION, DELIVERY_DAY, "CZCE.MA2105")})
+    monkeypatch.setattr(
+        IfindClient,
+        "fetch_contract_day",
+        lambda self, day, vendor, historical_database=False: _observation_sample(vendor, day),
+    )
+    rows = list(fetch_observations(cells, client=IfindClient("fake")))
+    assert [(r["day"], r["symbol"], r["close"]) for r in rows] == [
+        (DELIVERY_DAY, "CZCE.MA2105", 201)
+    ]
+
+
+def test_observation_path_still_rejects_retired_and_non_physical_cells():
+    for symbol in ("MA", "CZCE.MA"):
+        cell = CoverageCell(CONTRACT_OBSERVATION, DELIVERY_DAY, symbol)
+        with pytest.raises(ValueError):
+            list(fetch_observations(frozenset({cell}), client=IfindClient("fake")))

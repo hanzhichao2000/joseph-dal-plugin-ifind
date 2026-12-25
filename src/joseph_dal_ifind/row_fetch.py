@@ -664,12 +664,7 @@ def fetch_observations(cells, *, client, historical_database=False):
             cell.day, vendor, historical_database=historical_database
         )
         source = sample.rows[0]
-        if (
-            source.day != cell.day
-            or source.symbol != vendor
-            or canonical_physical_symbol(source.symbol, reference_date=cell.day) != cell.symbol
-            or source.product != product
-        ):
+        if source.day != cell.day or source.symbol != vendor or source.product != product:
             raise ValueError("observation response contains an unrequested cell")
         names = ("open_interest", "volume", "close")
         if any(getattr(source, name) is None for name in names):
