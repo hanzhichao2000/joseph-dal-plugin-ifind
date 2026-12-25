@@ -18,41 +18,21 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from .contract_day import (
     SHANGHAI,
+    canonical_contract_product,
     canonical_physical_symbol,
-    contract_product,
     post_eod_availability,
 )
-from .model import _Payload
+from .model import (
+    CANONICAL_PRODUCT,
+    EXCHANGE_SUFFIX,
+    SECTOR_BLOCKS,
+    VENDOR_CONTRACT,
+    _Payload,
+)
 
 ExchangeProduct = Annotated[str, Field(pattern=r"^CFFEX\.[A-Z]{1,3}$")]
-Product = Annotated[
-    str,
-    Field(pattern=r"^(?:CFFEX\.[A-Z]{1,3}|SHFE\.(?:rb|ag)|DCE\.(?:m|cs))$"),
-]
-CatalogContractCode = Annotated[
-    str,
-    Field(
-        pattern=(
-            r"^(?:[A-Z]{1,3}[0-9]{4}\.CFE|"
-            r"(?:RB|AG)[0-9]{2}(?:0[1-9]|1[0-2])\.SHF|"
-            r"(?:M|CS)[0-9]{2}(?:0[1-9]|1[0-2])\.DCE)$"
-        )
-    ),
-]
-SECTOR_BLOCKS = {
-    "CFFEX.IF": "091004001",
-    "CFFEX.IH": "091004003",
-    "CFFEX.IC": "091004004",
-    "CFFEX.IM": "091004007",
-    "CFFEX.T": "091004011",
-    "CFFEX.TF": "091004012",
-    "CFFEX.TS": "091004013",
-    "CFFEX.TL": "091004014",
-    "SHFE.rb": "091002006",
-    "SHFE.ag": "091002010",
-    "DCE.m": "091001006",
-    "DCE.cs": "091001016",
-}
+Product = Annotated[str, Field(pattern=CANONICAL_PRODUCT.pattern)]
+CatalogContractCode = Annotated[str, Field(pattern=VENDOR_CONTRACT.pattern)]
 SECTOR_MIXED_TOKENS = frozenset({"00", "01", "02", "03", "8888", "ZL", "ZL1", "ZL2"})
 SECTOR_SOURCE = "ifind-data-pool-p03291-sector"
 SECTOR_FIELDS = ("p03291_f001", "p03291_f002", "p03291_f003", "p03291_f004")
@@ -221,20 +201,15 @@ def _valid_acquisition_proof(value: CatalogEnumeration) -> bool:
     return hmac.compare_digest(value.acquisition_proof, expected)
 
 
-def _catalog_product_for_symbol(symbol: str) -> str:
-    if symbol.endswith(".SHF"):
-        return f"SHFE.{contract_product(symbol)}"
-    if symbol.endswith(".DCE"):
-        return f"DCE.{contract_product(symbol)}"
-    return f"CFFEX.{contract_product(symbol)}"
+def _catalog_product_for_symbol(symbol: str, reference_date: date) -> str:
+    return canonical_contract_product(symbol, reference_date=reference_date)
 
 
 def _sector_contract_affixes(product: str) -> tuple[str, str]:
     if product not in SECTOR_BLOCKS:
         raise ValueError("unsupported sector catalog product")
     exchange, code = product.split(".", 1)
-    suffix = {"CFFEX": "CFE", "SHFE": "SHF", "DCE": "DCE"}[exchange]
-    return code.upper(), suffix
+    return code.upper(), EXCHANGE_SUFFIX[exchange]
 
 
 def _sector_mixed_codes(product: str) -> frozenset[str]:
@@ -242,7 +217,7 @@ def _sector_mixed_codes(product: str) -> frozenset[str]:
     return frozenset(f"{vendor}{token}.{suffix}" for token in SECTOR_MIXED_TOKENS)
 
 
-def sector_contract_code(code: str, product: str) -> str | None:
+def sector_contract_code(code: str, product: str, *, reference_date: date) -> str | None:
     """Validate a p03291 code; return None for recognized mixed/continuous items."""
     mixed_codes = _sector_mixed_codes(product)
     if not isinstance(code, str) or not code:
@@ -250,10 +225,10 @@ def sector_contract_code(code: str, product: str) -> str | None:
     if code in mixed_codes:
         return None
     try:
-        canonical_physical_symbol(code)
+        canonical_physical_symbol(code, reference_date=reference_date)
     except (TypeError, ValueError):
         raise ValueError("unknown or malformed sector contract code") from None
-    if _catalog_product_for_symbol(code) != product:
+    if _catalog_product_for_symbol(code, reference_date) != product:
         raise ValueError("sector contract belongs to a different product")
     return code
 
@@ -269,7 +244,7 @@ class CatalogRow(_Payload):
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
-        if self.product != _catalog_product_for_symbol(self.symbol):
+        if self.product != _catalog_product_for_symbol(self.symbol, self.day):
             raise ValueError("catalog product differs from the physical contract")
         if self.field_known_at.keys() != set(_FIELDS):
             raise ValueError("expected an independent clock for every catalog field")

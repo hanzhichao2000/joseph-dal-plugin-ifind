@@ -68,18 +68,18 @@ def response(contract, *, day=DAY, table=None):
     ],
 )
 def test_supported_identity_round_trip(contract, canonical, product):
-    assert canonical_physical_symbol(contract) == canonical
+    assert canonical_physical_symbol(contract, reference_date=DAY) == canonical
     assert vendor_contract_from_canonical(canonical) == contract
-    assert contract_product(contract) == product
+    assert contract_product(contract, reference_date=DAY) == product
 
 
 @pytest.mark.parametrize(
     ("vendor", "canonical"),
-    [("I2503.DCE", "DCE.i2503"), ("CU2503.SHF", "SHFE.cu2503")],
+    [("PP2503.DCE", "DCE.pp2503"), ("BU2503.SHF", "SHFE.bu2503")],
 )
 def test_identity_rejects_unsupported_products(vendor, canonical):
     with pytest.raises(ValueError):
-        canonical_physical_symbol(vendor)
+        canonical_physical_symbol(vendor, reference_date=DAY)
     with pytest.raises(ValueError):
         vendor_contract_from_canonical(canonical)
 
@@ -173,7 +173,7 @@ def test_direct_unsupported_or_product_batch_request_has_zero_queries(monkeypatc
         return {"tables": []}
 
     monkeypatch.setattr(client, "_query", count_query)
-    unsupported = CoverageCell(FUTURE_BAR, DAY, "DCE.i2503")
+    unsupported = CoverageCell(FUTURE_BAR, DAY, "DCE.pp2503")
     product = CoverageCell(FUTURE_BAR, DAY, "m")
     for cell, contracts in ((unsupported, ("I2503.DCE",)), (product, ("M2503.DCE",))):
         with pytest.raises((ValueError, IfindError)):
@@ -297,7 +297,7 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
 
     monkeypatch.setattr(client_module, "_commodity_observed_at", lambda: acquisition)
     monkeypatch.setattr(IfindClient, "_query", query)
-    canonical = canonical_physical_symbol(contract)
+    canonical = canonical_physical_symbol(contract, reference_date=DAY)
     settings = {
         "ifind_contract_day": {},
         "ifind_contract_observation": {},
@@ -309,7 +309,7 @@ def test_commodity_providers_ingest_daily_and_observation(monkeypatch, tmp_path,
     )
     daily = daily_events[0]
     assert daily["symbol"] == canonical
-    assert daily["product"] == canonical_contract_product(contract)
+    assert daily["product"] == canonical_contract_product(contract, reference_date=DAY)
     assert daily["amount"] == 1234
     assert daily["amount_basis"] == "vendor_reported"
     assert daily["amount_estimator"] is None
@@ -530,7 +530,9 @@ def _commodity_cells(pairs, canonical_by_vendor=None):
     canonical_by_vendor = canonical_by_vendor or {}
     return frozenset(
         CoverageCell(
-            FUTURE_BAR, day, canonical_by_vendor.get(code, canonical_physical_symbol(code))
+            FUTURE_BAR,
+            day,
+            canonical_by_vendor.get(code, canonical_physical_symbol(code, reference_date=DAY)),
         )
         for day, code in pairs
     )
@@ -596,7 +598,9 @@ def test_commodity_batch_same_contract_set_range_and_singleton_parity(monkeypatc
         "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
     }
     assert len(batch_rows) == len(pairs)
-    assert set(_row_map(batch_rows)) == {(d, canonical_physical_symbol(c)) for d, c in pairs}
+    assert set(_row_map(batch_rows)) == {
+        (d, canonical_physical_symbol(c, reference_date=DAY)) for d, c in pairs
+    }
 
     singleton_samples = []
     for day, code in pairs:
@@ -673,11 +677,11 @@ def test_commodity_batch_multiple_contracts_same_day_one_call(monkeypatch):
     assert payload["startdate"] == payload["enddate"] == DAY.isoformat()
     assert len(rows) == len(codes)
     by_symbol = {row["symbol"]: row for row in rows}
-    assert set(by_symbol) == {canonical_physical_symbol(code) for code in codes}
+    assert set(by_symbol) == {canonical_physical_symbol(code, reference_date=DAY) for code in codes}
     for code in codes:
-        row = by_symbol[canonical_physical_symbol(code)]
-        assert row["symbol"] == canonical_physical_symbol(code)
-        assert row["product"] == canonical_contract_product(code)
+        row = by_symbol[canonical_physical_symbol(code, reference_date=DAY)]
+        assert row["symbol"] == canonical_physical_symbol(code, reference_date=DAY)
+        assert row["product"] == canonical_contract_product(code, reference_date=DAY)
         assert "subject" not in row
         assert row["close"] == _point_values(code, DAY)["close"][0]
         assert row["amount"] == _point_values(code, DAY)["amount"][0]
@@ -705,7 +709,7 @@ def test_commodity_batch_sparse_contract_sets_never_cartesian(monkeypatch, tmp_p
         fetch_contract_day(cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell)
     )
     assert {(row["day"], row["symbol"]) for row in rows} == {
-        (d, canonical_physical_symbol(code)) for d, code in requested
+        (d, canonical_physical_symbol(code, reference_date=DAY)) for d, code in requested
     }
     for payload in payloads:
         codes = set(payload["codes"].split(","))
@@ -745,7 +749,7 @@ def test_commodity_batch_sparse_contract_sets_never_cartesian(monkeypatch, tmp_p
         for _, _, row in registration.provider.iter_events(rev.revision, FUTURE_BAR)
     ]
     assert {(row["day"], row["symbol"]) for row in rev_rows} == {
-        (d, canonical_physical_symbol(code)) for d, code in requested
+        (d, canonical_physical_symbol(code, reference_date=DAY)) for d, code in requested
     }
     assert len(rev_rows) == len(requested)
 
@@ -945,11 +949,11 @@ def test_commodity_batch_missing_requested_pair_fails_closed(monkeypatch):
         ([(datetime.now(SHANGHAI).date(), "M2503.DCE")], {}),
         ([(DAY, "M2503.DCE")], {"historical_database": True}),
         ([(DAY, "IF2501.CFE")], {}),
-        ([(DAY, "CU2503.SHF")], {}),
-        ([(DAY, "I2503.DCE")], {}),
+        ([(DAY, "BU2503.SHF")], {}),
+        ([(DAY, "PP2503.DCE")], {}),
         ([(DAY, "m2503.dce")], {}),
         ([("2026-12-04", "M2503.DCE")], {}),
-        ([(DAY, "M2503.DCE"), (DAY, "CU2503.SHF")], {}),
+        ([(DAY, "M2503.DCE"), (DAY, "BU2503.SHF")], {}),
     ],
 )
 def test_commodity_batch_validates_all_pairs_before_transport(monkeypatch, bad_requests, kwargs):
@@ -1035,7 +1039,7 @@ def test_commodity_preflight_warm_partial_and_day_expansion(monkeypatch, tmp_pat
 
     day1, day2 = date(2026, 12, 1), date(2026, 12, 2)
     codes = ("M2503.DCE", "RB2503.SHF")
-    symbols = {code: canonical_physical_symbol(code) for code in codes}
+    symbols = {code: canonical_physical_symbol(code, reference_date=DAY) for code in codes}
     vendor_calls = []
 
     def query(self, endpoint, payload):

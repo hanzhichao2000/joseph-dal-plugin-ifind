@@ -33,6 +33,7 @@ tests/test_commodity_offline.py
 tests/test_contract_bars_intervals.py
 tests/test_contract_day.py
 tests/test_daily_quotes.py
+tests/test_exchange_contract_identity.py
 tests/test_execution_costs.py
 tests/test_execution_costs_from_binding.py
 tests/test_futures_v2.py

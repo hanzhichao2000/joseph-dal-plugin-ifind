@@ -78,7 +78,7 @@ def _stamp(day, code, values, clocks, provenance):
     return {
         **values,
         "day": day,
-        "symbol": canonical_physical_symbol(code),
+        "symbol": canonical_physical_symbol(code, reference_date=day),
         "known_at": known,
         "timestamp": known,
         "field_known_at": clocks,
@@ -129,7 +129,7 @@ def _bars(client, day, codes):
             raise ValueError("negative open interest")
         row = _stamp(day, code, values, clocks, provenance)
         row.update(
-            product=canonical_contract_product(code),
+            product=canonical_contract_product(code, reference_date=day),
             amount_basis="vendor_reported" if values["amount"] is not None else None,
             amount_exact=None,
             amount_estimator=None,

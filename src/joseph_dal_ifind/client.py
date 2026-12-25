@@ -397,7 +397,7 @@ class IfindClient:
                     self._parse_contract_day(
                         trade_date,
                         code,
-                        contract_product(code),
+                        contract_product(code, reference_date=trade_date),
                         daily_values,
                         basic_tables[code],
                         historical_database,
@@ -1301,7 +1301,7 @@ def _parse_sector_table(response: dict, trade_date: date, product: str) -> tuple
         raise ValueError("duplicate sector contract code")
     contracts = []
     for code in raw_codes:
-        parsed = sector_contract_code(code, product)
+        parsed = sector_contract_code(code, product, reference_date=trade_date)
         if parsed is not None:
             contracts.append(parsed)
     if not contracts:

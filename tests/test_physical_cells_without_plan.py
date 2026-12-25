@@ -407,7 +407,7 @@ def test_execution_costs_without_binding_or_cell_entry_fail_before_credentials(
         ("ifind_contract_day", FUTURE_BAR, "IF2612.CFE", None, "canonical physical|raw vendor"),
         ("ifind_contract_day", FUTURE_BAR, "IF", None, "retired"),
         ("ifind_contract_day", FUTURE_BAR, "SHFE.rb", None, "commodity product-batch"),
-        ("ifind_contract_day", FUTURE_BAR, "DCE.i2503", None, "canonical|physical|unsupported"),
+        ("ifind_contract_day", FUTURE_BAR, "DCE.pp2503", None, "canonical|physical|unsupported"),
         (
             "ifind_contract_bars",
             FUTURE_BAR_MINUTE,

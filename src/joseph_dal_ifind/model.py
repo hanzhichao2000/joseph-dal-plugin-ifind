@@ -1,10 +1,13 @@
 """Validated vendor response models and credential declarations for iFinD."""
 
 import hashlib
+import re
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, Self
 
 from joseph_api import AuthDeclaration
+from joseph_api.enums import Exchange
+from joseph_api.instruments import normalize_symbol_case
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -17,17 +20,69 @@ from pydantic import (
 
 SOURCE = "ifind"
 AUTH = AuthDeclaration(provider=SOURCE, fields=("refresh_token",), allow_environment=True)
+
+# iFinD vendor suffix -> joseph-api exchange. Only iFinD-specific knowledge lives here;
+# product case, digit pattern and Zhengzhou three-digit year expansion are joseph-api's.
+SUFFIX_EXCHANGE = {
+    "CFE": Exchange.CFFEX,
+    "SHF": Exchange.SHFE,
+    "DCE": Exchange.DCE,
+    "CZC": Exchange.CZCE,
+    "INE": Exchange.INE,
+}
+EXCHANGE_SUFFIX = {exchange.value: suffix for suffix, exchange in SUFFIX_EXCHANGE.items()}
+
+# Verified iFinD sector blocks per enabled product; a product is acquirable only when listed.
+# Each entry was resolved through the vendor's block search and a p03291 membership check.
+SECTOR_BLOCKS = {
+    "CFFEX.IF": "091004001",
+    "CFFEX.IH": "091004003",
+    "CFFEX.IC": "091004004",
+    "CFFEX.IM": "091004007",
+    "CFFEX.T": "091004011",
+    "CFFEX.TF": "091004012",
+    "CFFEX.TS": "091004013",
+    "CFFEX.TL": "091004014",
+    "SHFE.rb": "091002006",
+    "SHFE.ag": "091002010",
+    "SHFE.al": "091002001",
+    "SHFE.au": "091002024",
+    "SHFE.cu": "091002003",
+    "SHFE.zn": "091002009",
+    "DCE.m": "091001006",
+    "DCE.cs": "091001016",
+    "DCE.i": "091001011",
+    "DCE.p": "091001007",
+    "DCE.y": "091001009",
+    "CZCE.MA": "091003008",
+    "CZCE.TA": "091003005",
+}
+
+
+def _has_exchange_spec(exchange: Exchange) -> bool:
+    """joseph-api validates shape only for exchanges whose spec it declares."""
+    try:
+        normalize_symbol_case("000000", exchange)
+    except ValueError:
+        return True
+    return False
+
+
+_UNSPECIFIED = sorted(e.value for e in SUFFIX_EXCHANGE.values() if not _has_exchange_spec(e))
+if _UNSPECIFIED:
+    raise ImportError(
+        f"iFinD suffix registered for exchanges without a joseph-api symbol spec: {_UNSPECIFIED}"
+    )
+
+_MONTH = r"(?:0[1-9]|1[0-2])"
+_SUFFIXES = "|".join(SUFFIX_EXCHANGE)
+_EXCHANGES = "|".join(EXCHANGE_SUFFIX)
+VENDOR_CONTRACT = re.compile(rf"^([A-Z]{{1,3}})([0-9]{{2}}{_MONTH}|[0-9]{_MONTH})\.({_SUFFIXES})$")
+CANONICAL_CONTRACT = re.compile(rf"^(?:{_EXCHANGES})\.[A-Za-z]{{1,3}}[0-9]{{4}}$")
+CANONICAL_PRODUCT = re.compile(rf"^(?:{_EXCHANGES})\.[A-Za-z]{{1,3}}$")
+
 ContractCode = Annotated[str, Field(pattern=r"^[A-Z]{1,3}[0-9]{4}\.CFE$")]
-PhysicalContractCode = Annotated[
-    str,
-    Field(
-        pattern=(
-            r"^(?:[A-Z]{1,3}[0-9]{2}(?:0[1-9]|1[0-2])\.CFE|"
-            r"(?:RB|AG)[0-9]{2}(?:0[1-9]|1[0-2])\.SHF|"
-            r"(?:M|CS)[0-9]{2}(?:0[1-9]|1[0-2])\.DCE)$"
-        )
-    ),
-]
+PhysicalContractCode = Annotated[str, Field(pattern=VENDOR_CONTRACT.pattern)]
 IndexCode = Annotated[str, Field(pattern=r"^[0-9]{6}\.(?:SH|SZ|BJ)$")]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 _INDEX_PRODUCTS = {"IF": "000300.SH", "IC": "000905.SH", "IM": "000852.SH"}

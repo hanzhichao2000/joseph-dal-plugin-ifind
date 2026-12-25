@@ -334,19 +334,19 @@ def test_dal_open_interest_selection_respects_field_clock(vendor):
 
 
 @pytest.mark.parametrize(
-    ("vendor", "canonical"), [("I2503.DCE", "DCE.i2503"), ("CU2503.SHF", "SHFE.cu2503")]
+    ("vendor", "canonical"), [("PP2503.DCE", "DCE.pp2503"), ("BU2503.SHF", "SHFE.bu2503")]
 )
 def test_production_identity_rejects_unverified_commodity(vendor, canonical):
     with pytest.raises(ValueError):
-        canonical_physical_symbol(vendor)
+        canonical_physical_symbol(vendor, reference_date=DAY)
     with pytest.raises(ValueError):
         vendor_contract_from_canonical(canonical)
 
 
 def test_contract_day_sample_rejects_unverified_commodity(sample):
     raw = sample.model_dump(mode="json")
-    raw["contract"] = "I2503.DCE"
-    raw["rows"][0]["symbol"] = "I2503.DCE"
-    raw["rows"][0]["product"] = "i"
+    raw["contract"] = "PP2503.DCE"
+    raw["rows"][0]["symbol"] = "PP2503.DCE"
+    raw["rows"][0]["product"] = "pp"
     with pytest.raises(ValueError):
         ContractDaySample.model_validate(raw)

@@ -25,7 +25,7 @@ DAY = date(2026, 12, 4)
 DAY_TEXT = "20261204"
 F001_DAY = "2026/12/04"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-SUFFIX = {"CFFEX": "CFE", "SHFE": "SHF", "DCE": "DCE"}
+SUFFIX = {"CFFEX": "CFE", "SHFE": "SHF", "DCE": "DCE", "CZCE": "CZC"}
 CASES = {
     "CFFEX.IF": {
         "block": "091004001",
@@ -135,6 +135,87 @@ CASES = {
             "CS2701.DCE": ("2026-04-20", "20270115"),
         },
     },
+    "SHFE.al": {
+        "block": "091002001",
+        "contracts": ("AL2701.SHF", "AL2705.SHF"),
+        "canonical": ("SHFE.al2701", "SHFE.al2705"),
+        "lifecycle": {
+            "AL2701.SHF": ("2026-01-15", "20270115"),
+            "AL2705.SHF": ("2026-04-20", "20270515"),
+        },
+    },
+    "SHFE.au": {
+        "block": "091002024",
+        "contracts": ("AU2701.SHF", "AU2706.SHF"),
+        "canonical": ("SHFE.au2701", "SHFE.au2706"),
+        "lifecycle": {
+            "AU2701.SHF": ("2026-01-15", "20270115"),
+            "AU2706.SHF": ("2026-04-20", "20270615"),
+        },
+    },
+    "SHFE.cu": {
+        "block": "091002003",
+        "contracts": ("CU2701.SHF", "CU2705.SHF"),
+        "canonical": ("SHFE.cu2701", "SHFE.cu2705"),
+        "lifecycle": {
+            "CU2701.SHF": ("2026-01-15", "20270115"),
+            "CU2705.SHF": ("2026-04-20", "20270515"),
+        },
+    },
+    "SHFE.zn": {
+        "block": "091002009",
+        "contracts": ("ZN2701.SHF", "ZN2705.SHF"),
+        "canonical": ("SHFE.zn2701", "SHFE.zn2705"),
+        "lifecycle": {
+            "ZN2701.SHF": ("2026-01-15", "20270115"),
+            "ZN2705.SHF": ("2026-04-20", "20270515"),
+        },
+    },
+    "DCE.i": {
+        "block": "091001011",
+        "contracts": ("I2701.DCE", "I2705.DCE"),
+        "canonical": ("DCE.i2701", "DCE.i2705"),
+        "lifecycle": {
+            "I2701.DCE": ("2026-01-15", "20270115"),
+            "I2705.DCE": ("2026-04-20", "20270515"),
+        },
+    },
+    "DCE.p": {
+        "block": "091001007",
+        "contracts": ("P2701.DCE", "P2705.DCE"),
+        "canonical": ("DCE.p2701", "DCE.p2705"),
+        "lifecycle": {
+            "P2701.DCE": ("2026-01-15", "20270115"),
+            "P2705.DCE": ("2026-04-20", "20270515"),
+        },
+    },
+    "DCE.y": {
+        "block": "091001009",
+        "contracts": ("Y2701.DCE", "Y2705.DCE"),
+        "canonical": ("DCE.y2701", "DCE.y2705"),
+        "lifecycle": {
+            "Y2701.DCE": ("2026-01-15", "20270115"),
+            "Y2705.DCE": ("2026-04-20", "20270515"),
+        },
+    },
+    "CZCE.MA": {
+        "block": "091003008",
+        "contracts": ("MA701.CZC", "MA705.CZC"),
+        "canonical": ("CZCE.MA2701", "CZCE.MA2705"),
+        "lifecycle": {
+            "MA701.CZC": ("2026-01-15", "20270114"),
+            "MA705.CZC": ("2026-04-20", "20270514"),
+        },
+    },
+    "CZCE.TA": {
+        "block": "091003005",
+        "contracts": ("TA701.CZC", "TA705.CZC"),
+        "canonical": ("CZCE.TA2701", "CZCE.TA2705"),
+        "lifecycle": {
+            "TA701.CZC": ("2026-01-15", "20270114"),
+            "TA705.CZC": ("2026-04-20", "20270514"),
+        },
+    },
 }
 ALL_LIFECYCLE = {
     code: dates for case in CASES.values() for code, dates in case["lifecycle"].items()
@@ -216,24 +297,34 @@ def test_sector_mapping_and_contract_code_validation():
         "CFFEX.TL",
         "SHFE.rb",
         "SHFE.ag",
+        "SHFE.al",
+        "SHFE.au",
+        "SHFE.cu",
+        "SHFE.zn",
         "DCE.m",
         "DCE.cs",
+        "DCE.i",
+        "DCE.p",
+        "DCE.y",
+        "CZCE.MA",
+        "CZCE.TA",
     }
-    assert "CFFEX.XX" not in SECTOR_BLOCKS and "SHFE.cu" not in SECTOR_BLOCKS
+    assert "CFFEX.XX" not in SECTOR_BLOCKS
+    assert "SHFE.bu" not in SECTOR_BLOCKS and "CZCE.SR" not in SECTOR_BLOCKS
     assert SECTOR_MIXED_TOKENS == {"00", "01", "02", "03", "8888", "ZL", "ZL1", "ZL2"}
     assert SECTOR_OUTPUTPARA == "p03291_f001,p03291_f002,p03291_f003,p03291_f004"
     for product, case in CASES.items():
         for code in case["contracts"]:
-            assert sector_contract_code(code, product) == code
+            assert sector_contract_code(code, product, reference_date=DAY) == code
         for code in mixed_codes(product):
-            assert sector_contract_code(code, product) is None
+            assert sector_contract_code(code, product, reference_date=DAY) is None
         vendor, suffix = vendor_affixes(product)
         foreign = "IC2612.CFE" if product == "CFFEX.IF" else "IF2612.CFE"
         for bad in (f"{vendor}ZL3.{suffix}", f"{vendor}10.{suffix}", foreign, "BAD", ""):
             with pytest.raises(ValueError):
-                sector_contract_code(bad, product)
+                sector_contract_code(bad, product, reference_date=DAY)
     with pytest.raises(ValueError):
-        sector_contract_code(None, "CFFEX.IC")
+        sector_contract_code(None, "CFFEX.IC", reference_date=DAY)
 
 
 @pytest.mark.parametrize("product", tuple(CASES))
@@ -343,7 +434,7 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
         with pytest.raises(ValueError, match="historical date"):
             IfindClient("fake").fetch_sector_catalog(day, "CFFEX.IC")
     with pytest.raises(ValueError, match="unsupported iFinD sector"):
-        IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.cu")
+        IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.bu")
     assert calls == []
 
     with pytest.raises(ProviderDiscoveryError, match="invalid settings"):
@@ -394,11 +485,11 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
     [
         (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.XX"),),
         (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.bb"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.cu"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.i"),),
+        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.bu"),),
+        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.pp"),),
         (
             CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IC"),
-            CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.cu"),
+            CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.bu"),
         ),
         (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "000300.SH"),),
     ],

@@ -958,37 +958,37 @@ def test_index_constituents_pinned_dal_reader_decodes_standard_rows(monkeypatch,
         (
             "ifind_contract_day",
             FUTURE_BAR,
-            [CoverageCell(FUTURE_BAR, DAY, "DCE.i2503")],
+            [CoverageCell(FUTURE_BAR, DAY, "DCE.pp2503")],
         ),
         (
             "ifind_contract_day",
             FUTURE_BAR,
-            [CoverageCell(FUTURE_BAR, DAY, "SHFE.cu2503")],
+            [CoverageCell(FUTURE_BAR, DAY, "SHFE.bu2503")],
         ),
         (
             "ifind_contract_day",
             FUTURE_BAR,
             [
                 CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612"),
-                CoverageCell(FUTURE_BAR, DAY, "DCE.i2503"),
+                CoverageCell(FUTURE_BAR, DAY, "DCE.pp2503"),
             ],
         ),
         (
             "ifind_contract_observation",
             CONTRACT_OBSERVATION,
-            [CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.i2503")],
+            [CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.pp2503")],
         ),
         (
             "ifind_contract_observation",
             CONTRACT_OBSERVATION,
-            [CoverageCell(CONTRACT_OBSERVATION, DAY, "SHFE.cu2503")],
+            [CoverageCell(CONTRACT_OBSERVATION, DAY, "SHFE.bu2503")],
         ),
         (
             "ifind_contract_observation",
             CONTRACT_OBSERVATION,
             [
                 CoverageCell(CONTRACT_OBSERVATION, DAY, "CFFEX.IF2612"),
-                CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.i2503"),
+                CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.pp2503"),
             ],
         ),
         (
@@ -1065,7 +1065,7 @@ def test_other_cffex_providers_do_not_accept_commodity_plans(provider_id):
         )
 
 
-@pytest.mark.parametrize("contract", ["I2503.DCE", "CU2503.SHF"])
+@pytest.mark.parametrize("contract", ["PP2503.DCE", "BU2503.SHF"])
 def test_real_client_rejects_unverified_commodity_before_query(monkeypatch, contract):
     monkeypatch.setattr(
         IfindClient,
