@@ -506,3 +506,56 @@ It defaults to CFFEX (`212020001`) and accepts `212020003`,
 actual observation time, so a newly acquired historical calendar is not known at its
 historical dates. Calendar source identities include market and version; old calendar
 revisions do not satisfy the new source. Matching counts do not prove upstream completeness.
+
+## Opt-in CFFEX futures schemas
+
+On a host with `default_registry(futures_v2=True)`, explicitly select the
+`joseph_dal_ifind.futures_v2` module in batch discovery. The locked
+entry points and existing commodity, minute and legacy paths stay unchanged.
+Use only this module for these IDs in a given discovery call.
+
+```python
+from joseph_dal import discover_batch_providers
+from joseph_dal.schemas import default_registry
+from joseph_dal_ifind import futures_v2
+
+providers = discover_batch_providers(
+    [futures_v2],
+    schemas=default_registry(futures_v2=True),
+    provider_ids={"ifind_contract_day", "ifind_contract_catalog", "ifind_execution_terms"},
+    provider_settings={
+        "ifind_contract_catalog": {
+            "tick_path": str(tick_file),
+            "tick_sha256": trusted_digest,
+        }
+    },
+)
+```
+
+- Daily bars group exactly the requested physical contracts by date, including
+  product bindings. One daily quote request includes amount. One basic-data
+  batch requests open interest and settlement. Native units are retained.
+  Missing amount stays missing. DAL owns preparation, coverage and replay.
+- Catalog rows use the existing exchange enumeration and lifecycle checks
+  plus a dated multiplier query. The existing plaintext CFFEX transport
+  still requires explicit `trusted_cffex_http=True` when authorized.
+  There is no verified vendor tick indicator. Supply an independently
+  trusted SHA-256 and a JSON array of tick records with ISO `day`, canonical
+  physical `symbol`, positive numeric `tick_size` in quoted price units and
+  timezone-aware ISO `known_at`. The digest binds the exact file bytes.
+  Missing contract days, duplicates, invalid values or digest changes fail.
+  The caller is responsible for the source and authenticity of that evidence.
+- Day-only execution terms require DAL contract bindings. One basic-data
+  batch per day uses the existing procedure fee mapping for opening and
+  ordinary closing, and separate same-day closing indicators. Rates are
+  divided by 1000, fixed fees are per lot, speculative margin percentages
+  are divided by 100 and hedge ratios retained. Nulls remain missing.
+  Effective dates cover only the requested day. The adapter has no
+  account-specific fee overrides.
+
+Acquisition clocks cannot certify historical decision-time availability.
+This module accepts no historical-clock override. Offline fixtures exercise
+the combined field requests, sparse batching and cached retries. Live
+response compatibility, quotas and historical publication times remain
+unverified. A failed batch returns no partial result. Retrying through DAL
+can reuse already prepared days.
