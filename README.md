@@ -558,6 +558,13 @@ providers = discover_batch_providers(
 - Catalog rows use the existing exchange enumeration and lifecycle checks
   plus a dated multiplier query. The existing plaintext CFFEX transport
   still requires explicit `trusted_cffex_http=True` when authorized.
+  The default uses the exchange quote file. To enumerate past sessions, set
+  `historical_enumeration=true` and `trusted_cffex_http=true` on the v2 catalog.
+  This selects the dated CFFEX daily CSV with a distinct source identity.
+  One fetch reuses the monthly archive across dates and products in that month.
+  Missing archive entries fail without a quote fallback. Unlike the legacy
+  `historical_database` option, this changes only the enumeration source.
+  Lifecycle fields and completeness retain observation clocks.
   There is no verified vendor tick indicator. Supply an independently
   trusted SHA-256 and a JSON array of tick records with ISO `day`, canonical
   physical `symbol`, positive numeric `tick_size` in quoted price units and
@@ -573,7 +580,20 @@ providers = discover_batch_providers(
   account-specific fee overrides.
 
 Acquisition clocks cannot certify historical decision-time availability.
-This module accepts no historical-clock override. Offline fixtures exercise
+Only after the caller confirms the historical availability assumption for offline research, set `historical_database=true` on each applicable
+v2 provider to assert that the requested data was available by the assumed
+Shanghai time. Daily fields use 17:00 on the trading date. Trading terms,
+catalog membership and multipliers use 09:00. The catalog then always uses
+the historical CSV and requires `trusted_cffex_http=true`. Pinned tick
+clocks stay unchanged and can delay row and completeness clocks.
+
+This explicit assumption has a separate source identity. Research rows carry
+`availability_basis=caller-attested-research`, `availability_convention`, actual `observed_at` and `source_field_known_at`.
+Catalog rows also preserve `source_completeness_at`. Empty catalog cells retain their original completeness clock. These assumptions do not
+establish actual publication times or authorize live use. Leave this option
+off for observed clocks.
+
+Offline fixtures exercise
 the combined field requests, sparse batching and cached retries. Live
 response compatibility, quotas and historical publication times remain
 unverified. A failed batch returns no partial result. Retrying through DAL

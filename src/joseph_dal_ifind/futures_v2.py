@@ -1,4 +1,4 @@
-"""Explicit CFFEX factories for the versioned DAL registry, using observed clocks."""
+"""Explicit CFFEX factories for the versioned DAL registry, with opt-in research clocks."""
 
 import hashlib
 import json
@@ -27,6 +27,8 @@ from .contract_day import (
     bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
+    post_eod_clock,
+    preopen_availability,
     reject_bare_product,
     validate_closed_trade_date,
     vendor_contract_from_canonical,
@@ -212,7 +214,36 @@ def _ticks(path, pin):
     return result
 
 
-def _catalog(client, cells, ticks, pin):
+_RESEARCH_CLOCKS = {
+    _BAR: "assumed-post-eod-1700-shanghai-v1",
+    _TERMS: "assumed-preopen-0900-shanghai-v1",
+    _CAT: "assumed-preopen-0900-shanghai-pinned-tick-v1",
+}
+
+
+def _research_row(row, cap):
+    """Project validated observations for replay, retaining actual acquisition evidence."""
+    if row.get("availability_basis") or row.get("availability_convention"):
+        raise ValueError("cannot relabel a row with an existing availability convention")
+    day = row["day"]
+    assumption = post_eod_clock(day) if cap == _BAR else preopen_availability(day)
+    if datetime.fromisoformat(row["observed_at"]) < assumption:
+        raise ValueError("observation precedes the assumed research cutoff")
+    original = row["field_known_at"]
+    clocks = {key: value if key == "tick_size" else assumption for key, value in original.items()}
+    known = max(clocks.values())
+    return {
+        **row,
+        "availability_convention": _RESEARCH_CLOCKS[cap],
+        "availability_basis": "caller-attested-research",
+        "known_at": known,
+        "timestamp": known,
+        "field_known_at": clocks,
+        "source_field_known_at": {key: value.isoformat() for key, value in original.items()},
+    }
+
+
+def _catalog(client, cells, ticks, pin, historical_database):
     result = fetch_catalog_result(cells, client=client)
     groups = defaultdict(dict)
     for row in result.rows:
@@ -247,11 +278,53 @@ def _catalog(client, cells, ticks, pin):
                     },
                 }
             )
-    return RowFetchResult(rows, result.covered_empty, completeness=result.completeness)
+    completeness = result.completeness
+    if historical_database:
+        # Keep archive validation on its original clock. Only the resulting
+        # research view assumes that the roster was available before trading.
+        by_key = {(cell.day, cell.symbol): cell for cell in completeness}
+        # Empty scopes have no row on which to preserve the source clock.
+        completeness = {
+            cell: clock if cell in result.covered_empty else preopen_availability(cell.day)
+            for cell, clock in completeness.items()
+        }
+        rows = [_research_row(row, _CAT) for row in rows]
+        for row in rows:
+            cell = by_key[row["day"], row["product"]]
+            row["source_completeness_at"] = result.completeness[cell].isoformat()
+            completeness[cell] = max(completeness[cell], row["known_at"])
+    return RowFetchResult(rows, result.covered_empty, completeness=completeness)
 
 
 def _factory(name, cap):
-    def create(*, credentials, tick_path=None, tick_sha256=None, trusted_cffex_http=False):
+    def create(
+        *,
+        credentials,
+        tick_path=None,
+        tick_sha256=None,
+        trusted_cffex_http=False,
+        historical_enumeration=False,
+        historical_database=False,
+    ):
+        if type(historical_database) is not bool:
+            raise ValueError("historical_database must be a boolean")
+        if cap == _CAT and historical_database:
+            if trusted_cffex_http is not True:
+                raise ValueError("historical_database catalog requires trusted_cffex_http=True")
+            if type(historical_enumeration) is not bool:
+                raise ValueError("historical_enumeration must be a boolean")
+            historical_enumeration = True
+        if type(historical_enumeration) is not bool or (
+            historical_enumeration and (cap != _CAT or trusted_cffex_http is not True)
+        ):
+            raise ValueError(
+                "historical_enumeration requires a catalog and explicit trusted_cffex_http=True"
+            )
+        identity = {"futures_v2": 1, "tick_sha256": tick_sha256}
+        if historical_database:
+            identity["availability_convention"] = _RESEARCH_CLOCKS[cap]
+        if historical_enumeration:
+            identity["enumeration"] = "cffex-history-daily-csv"
         if type(trusted_cffex_http) is not bool or (cap != _CAT and trusted_cffex_http):
             raise ValueError("trusted_cffex_http requires an explicit catalog boolean")
         if cap == _CAT:
@@ -272,17 +345,31 @@ def _factory(name, cap):
                     validate_closed_trade_date(cell.day)
                 ticks = _ticks(tick_path, tick_sha256)
                 return _catalog(
-                    IfindClient(token(), trusted_cffex_http=trusted_cffex_http),
+                    IfindClient(
+                        token(),
+                        trusted_cffex_http=trusted_cffex_http,
+                        historical_enumeration=historical_enumeration,
+                        reuse_history_archive=historical_enumeration,
+                    ),
                     cells,
                     ticks,
                     tick_sha256,
+                    historical_database,
                 )
             plan = _plan(cap, cells)
+            if (
+                historical_database
+                and cap == _BAR
+                and post_eod_clock(max(plan)) > datetime.now(UTC)
+            ):
+                raise ValueError("daily research requires the post-EOD cutoff to have passed")
             client = IfindClient(token())
             rows = []
             for day, group in sorted(plan.items()):
                 acquire = _bars if cap == _BAR else _terms
                 for code, row in acquire(client, day, tuple(sorted(group))):
+                    if historical_database:
+                        row = _research_row(row, cap)
                     for cell in group[code]:
                         if cap == _BAR and cell.symbol != row["symbol"]:
                             rows.append({**row, "subject": cell.symbol})
@@ -298,7 +385,7 @@ def _factory(name, cap):
             fetch=fetch,
             cell_key=_day_only_key(cap) if cap == _TERMS else _cell_key(cap),
             auth_source=auth_source,
-            source_identity=_digest_identity(name, {"futures_v2": 1, "tick_sha256": tick_sha256}),
+            source_identity=_digest_identity(name, identity),
         )
 
     return RowProviderFactory(name, cap, create, credential_declaration=AUTH)
