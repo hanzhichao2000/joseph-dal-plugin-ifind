@@ -11,6 +11,7 @@ src/joseph_dal_ifind/client.py
 src/joseph_dal_ifind/contract_day.py
 src/joseph_dal_ifind/costs.py
 src/joseph_dal_ifind/daily_quotes.py
+src/joseph_dal_ifind/futures_v2.py
 src/joseph_dal_ifind/index_constituents.py
 src/joseph_dal_ifind/index_identity.py
 src/joseph_dal_ifind/member_sample.py
@@ -34,6 +35,7 @@ tests/test_contract_day.py
 tests/test_daily_quotes.py
 tests/test_execution_costs.py
 tests/test_execution_costs_from_binding.py
+tests/test_futures_v2.py
 tests/test_index_constituents.py
 tests/test_index_identity.py
 tests/test_legacy_cache_not_merged.py

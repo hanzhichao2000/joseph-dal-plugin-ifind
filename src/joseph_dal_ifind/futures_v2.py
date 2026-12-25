@@ -1,0 +1,314 @@
+"""Explicit CFFEX factories for the versioned DAL registry, using observed clocks."""
+
+import hashlib
+import json
+from collections import defaultdict
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from joseph_dal.contract_binding import current_contract_binding
+from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProviderSpec
+from joseph_dal.schemas import default_registry
+
+from .client import (
+    BASIC_DAY_FIELDS,
+    BASIC_ENDPOINT,
+    DAILY_ENDPOINT,
+    FIELDS,
+    MARGIN_RATE_FIELDS,
+    IfindClient,
+    _basic_tables,
+    _daily_tables,
+    _native_number,
+    _native_value,
+    _optional_native_number,
+)
+from .contract_day import (
+    bound_vendor_contracts,
+    canonical_contract_product,
+    canonical_physical_symbol,
+    reject_bare_product,
+    validate_closed_trade_date,
+    vendor_contract_from_canonical,
+)
+from .model import AUTH
+from .providers import _day_only_key, _digest_identity, _lazy_credentials, _require_cffex_production
+from .row_fetch import _cell_key, fetch_catalog_result, validate_catalog_cells
+
+_BAR = "future-bar"
+_CAT = "future-contract-catalog"
+_TERMS = "execution-terms"
+# The ordinary closing fee uses the same procedure indicators as opening,
+# following the existing execution-cost mapping. Fixed fees stay per lot.
+_FEES = {
+    "rate": ("ths_transaction_procedure_rate_future", 1000),
+    "fixed_per_lot": ("ths_transaction_procedure_fee_future", 1),
+    "close_today_rate": ("ths_to_transaction_procedure_rate_future", 1000),
+    "close_today_fixed_per_lot": ("ths_to_transaction_procedure_fee_future", 1),
+}
+_TERMS_MAPPING = {
+    **_FEES,
+    "close_rate": _FEES["rate"],
+    "close_fixed_per_lot": _FEES["fixed_per_lot"],
+    **MARGIN_RATE_FIELDS,
+}
+
+
+def _basic(client, day, codes, fields):
+    response = client._query(
+        BASIC_ENDPOINT,
+        {
+            "codes": ",".join(codes),
+            "indipara": [
+                {
+                    "indicator": field,
+                    "indiparams": [day.isoformat() if arg == "TD" else arg for arg in args],
+                }
+                for field, args in fields.items()
+            ],
+        },
+    )
+    return _basic_tables(response, codes, day.isoformat()), datetime.now(UTC)
+
+
+def _stamp(day, code, values, clocks, provenance):
+    known = max(clocks.values())
+    return {
+        **values,
+        "day": day,
+        "symbol": canonical_physical_symbol(code),
+        "known_at": known,
+        "timestamp": known,
+        "field_known_at": clocks,
+        "observed_at": known.isoformat(),
+        "provenance": provenance,
+        "missing": [key for key, value in values.items() if value is None],
+    }
+
+
+def _bars(client, day, codes):
+    # One exact code set per trading date. No turnover probe or economics lookup.
+    response = client._query(
+        DAILY_ENDPOINT,
+        {
+            "codes": ",".join(codes),
+            "indicators": ",".join((*FIELDS, "amount")),
+            "startdate": day.isoformat(),
+            "enddate": day.isoformat(),
+            "functionpara": {"Interval": "D", "Fill": "Omit"},
+        },
+    )
+    quotes = _daily_tables(response, codes, day.isoformat())
+    observed = datetime.now(UTC)
+    fields = {name: BASIC_DAY_FIELDS[name] for name in ("open_interest", "settle")}
+    basic, stamp = _basic(client, day, codes, {field: args for field, args, _ in fields.values()})
+    for code in codes:
+        values = {name: _optional_native_number(quotes[code], name) for name in (*FIELDS, "amount")}
+        if all(values[k] is None for k in FIELDS):
+            raise ValueError(f"empty daily quote {day} {code}")
+        if any(values[k] is not None and values[k] < 0 for k in ("volume", "amount")):
+            raise ValueError("negative volume or amount")
+        prices = [values[k] for k in ("open", "high", "low", "close") if values[k] is not None]
+        if prices and (
+            values["low"] not in (None, min(prices)) or values["high"] not in (None, max(prices))
+        ):
+            raise ValueError("invalid daily price range")
+        clocks = {k: observed for k, v in values.items() if v is not None}
+        provenance = {
+            k: {"endpoint": DAILY_ENDPOINT, "source_field": k, "unit": "ifind-native"}
+            for k in clocks
+        }
+        for name, (field, _, unit) in fields.items():
+            values[name] = _optional_native_number(basic[code], field)
+            if values[name] is not None:
+                clocks[name] = stamp
+                provenance[name] = {"endpoint": BASIC_ENDPOINT, "source_field": field, "unit": unit}
+        if values["open_interest"] is not None and values["open_interest"] < 0:
+            raise ValueError("negative open interest")
+        row = _stamp(day, code, values, clocks, provenance)
+        row.update(
+            product=canonical_contract_product(code),
+            amount_basis="vendor_reported" if values["amount"] is not None else None,
+            amount_exact=None,
+            amount_estimator=None,
+            amount_estimator_version=None,
+            amount_derived_from=None,
+        )
+        yield code, row
+
+
+def _terms(client, day, codes):
+    fields = {field: ("TD",) for field, _ in _TERMS_MAPPING.values()}
+    basic, stamp = _basic(client, day, codes, fields)
+    for code in codes:
+        values = {"effective_from": day, "effective_to": day}
+        provenance = {}
+        for name, (field, divisor) in _TERMS_MAPPING.items():
+            raw = _optional_native_number(basic[code], field)
+            if raw is not None and (
+                raw < 0 or (name in MARGIN_RATE_FIELDS and not 0 < raw <= divisor)
+            ):
+                raise ValueError(f"invalid {name} for {code}")
+            values[name] = None if raw is None else raw / divisor
+            provenance[name] = {
+                "endpoint": BASIC_ENDPOINT,
+                "source_field": field,
+                "raw": raw,
+                "divisor": divisor,
+                "unit": "per_lot" if name.endswith("per_lot") else "ratio",
+            }
+        yield (
+            code,
+            _stamp(
+                day,
+                code,
+                values,
+                {k: stamp for k, v in values.items() if v is not None},
+                provenance,
+            ),
+        )
+
+
+def _plan(cap, cells):
+    plan = defaultdict(lambda: defaultdict(list))
+    binding = current_contract_binding() if cap == _TERMS else None
+    for cell in cells:
+        if cell.capability_id != cap or type(cell.day) is not date:
+            raise ValueError(f"expected dated {cap} cells")
+        validate_closed_trade_date(cell.day)
+        if cap == _TERMS:
+            if cell.symbol is not None or not binding or not binding.for_cell(cell):
+                raise ValueError("execution-terms requires day-only catalog binding")
+            codes = [vendor_contract_from_canonical(s) for s in binding.for_cell(cell)]
+        else:
+            if not isinstance(cell.symbol, str):
+                raise ValueError("daily bar requires a contract or product")
+            reject_bare_product(cell.symbol)
+            codes = bound_vendor_contracts(cell)
+            if codes is None:
+                codes = (vendor_contract_from_canonical(cell.symbol),)
+            if not codes:
+                raise ValueError("empty product binding")
+        for code in codes:
+            _require_cffex_production(code)
+            plan[cell.day][code].append(cell)
+    return plan
+
+
+def _ticks(path, pin):
+    raw = Path(path).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("tick_size evidence digest mismatch")
+    result = {}
+    for item in json.loads(raw):
+        code = vendor_contract_from_canonical(item["symbol"])
+        _require_cffex_production(code)
+        key = (date.fromisoformat(item["day"]), code)
+        tick = _native_value(item["tick_size"])
+        known = datetime.fromisoformat(item["known_at"])
+        if key in result or tick <= 0 or known.utcoffset() is None or known > datetime.now(UTC):
+            raise ValueError(f"invalid tick_size evidence for {key}")
+        result[key] = (tick, known)
+    return result
+
+
+def _catalog(client, cells, ticks, pin):
+    result = fetch_catalog_result(cells, client=client)
+    groups = defaultdict(dict)
+    for row in result.rows:
+        code = vendor_contract_from_canonical(row["symbol"])
+        day = row["day"]
+        if (day, code) not in ticks or code in groups[day]:
+            raise ValueError(f"missing tick_size or duplicate contract {day} {code}")
+        groups[day][code] = row
+    rows = []
+    field, args, unit = BASIC_DAY_FIELDS["multiplier"]
+    for day, group in sorted(groups.items()):
+        basic, stamp = _basic(client, day, tuple(sorted(group)), {field: args})
+        for code, row in group.items():
+            multiplier = _native_number(basic[code], field)
+            if multiplier <= 0:
+                raise ValueError(f"invalid multiplier for {code}")
+            tick, known = ticks[day, code]
+            clocks = {**row["field_known_at"], "multiplier": stamp, "tick_size": known}
+            rows.append(
+                {
+                    **row,
+                    "multiplier": multiplier,
+                    "tick_size": tick,
+                    "tick_sha256": pin,
+                    "field_known_at": clocks,
+                    "known_at": max(clocks.values()),
+                    "timestamp": max(clocks.values()),
+                    "observed_at": stamp.isoformat(),
+                    "provenance": {
+                        "tick_size": {"sha256": pin},
+                        "multiplier": {"source_field": field, "unit": unit},
+                    },
+                }
+            )
+    return RowFetchResult(rows, result.covered_empty, completeness=result.completeness)
+
+
+def _factory(name, cap):
+    def create(*, credentials, tick_path=None, tick_sha256=None, trusted_cffex_http=False):
+        if type(trusted_cffex_http) is not bool or (cap != _CAT and trusted_cffex_http):
+            raise ValueError("trusted_cffex_http requires an explicit catalog boolean")
+        if cap == _CAT:
+            if not tick_path or not tick_sha256:
+                raise ValueError("catalog requires pinned tick_size evidence")
+        elif tick_path is not None or tick_sha256 is not None:
+            raise ValueError("tick evidence is only valid for catalog")
+        schema = default_registry(futures_v2=True).for_capability(cap)
+        token, auth_source = _lazy_credentials(credentials)
+
+        def fetch(cells):
+            cells = frozenset(cells)
+            if not cells:
+                return RowFetchResult(())
+            if cap == _CAT:
+                validate_catalog_cells(cells)
+                for cell in cells:
+                    validate_closed_trade_date(cell.day)
+                ticks = _ticks(tick_path, tick_sha256)
+                return _catalog(
+                    IfindClient(token(), trusted_cffex_http=trusted_cffex_http),
+                    cells,
+                    ticks,
+                    tick_sha256,
+                )
+            plan = _plan(cap, cells)
+            client = IfindClient(token())
+            rows = []
+            for day, group in sorted(plan.items()):
+                acquire = _bars if cap == _BAR else _terms
+                for code, row in acquire(client, day, tuple(sorted(group))):
+                    for cell in group[code]:
+                        if cap == _BAR and cell.symbol != row["symbol"]:
+                            rows.append({**row, "subject": cell.symbol})
+                        else:
+                            rows.append(row)
+            return RowFetchResult(rows)
+
+        return RowProviderSpec(
+            provider_id=name,
+            capability_id=cap,
+            fields=schema.fields,
+            pit_fields=schema.pit_fields,
+            fetch=fetch,
+            cell_key=_day_only_key(cap) if cap == _TERMS else _cell_key(cap),
+            auth_source=auth_source,
+            source_identity=_digest_identity(name, {"futures_v2": 1, "tick_sha256": tick_sha256}),
+        )
+
+    return RowProviderFactory(name, cap, create, credential_declaration=AUTH)
+
+
+DAL_PROVIDERS = {
+    name: _factory(name, cap)
+    for name, cap in (
+        ("ifind_contract_day", _BAR),
+        ("ifind_contract_catalog", _CAT),
+        ("ifind_execution_terms", _TERMS),
+    )
+}
