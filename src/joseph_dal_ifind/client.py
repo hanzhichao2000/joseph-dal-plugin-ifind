@@ -151,7 +151,9 @@ class IfindClient:
         *,
         trusted_cffex_http: bool = False,
         reuse_history_archive: bool = False,
+        historical_enumeration: bool = False,
     ) -> None:
+        self._historical_enumeration = historical_enumeration
         self._reuse_history_archive = reuse_history_archive
         self._history_archive: _HistoryArchive | None = None
         self._refresh_token = refresh_token
@@ -782,7 +784,7 @@ class IfindClient:
     ) -> CatalogSample:
         enumeration = (
             self._fetch_history_enumeration(trade_date, product)
-            if historical_database
+            if historical_database or self._historical_enumeration
             else self._fetch_exchange_enumeration(trade_date, product)
         )
         if not isinstance(enumeration, CatalogEnumeration):
