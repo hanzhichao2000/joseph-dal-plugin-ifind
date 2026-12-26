@@ -54,3 +54,4 @@ tests/test_providers.py
 tests/test_row_fetch.py
 tests/test_sector_catalog.py
 uv.lock
+src/joseph_dal_ifind/__init__.py

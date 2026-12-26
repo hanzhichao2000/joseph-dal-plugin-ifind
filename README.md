@@ -750,3 +750,8 @@ the combined field requests, sparse batching and cached retries. Live
 response compatibility, quotas and historical publication times remain
 unverified. A failed batch returns no partial result. Retrying through DAL
 can reuse already prepared days.
+
+The root package exposes `DAL_PROVIDERS` for discovery, containing the V2 factories. `ifind_execution_terms` is also
+available through the installed provider entry points and `futures_v2`. Existing
+legacy provider entry points remain available; consumer migration has not been
+established, so they are not retired. Discovery does not require credentials.
