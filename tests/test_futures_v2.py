@@ -425,6 +425,7 @@ def test_v2_entry_points_resolve_to_registered_factories(tmp_path):
     from joseph_dal import PROVIDER_ENTRY_POINT_GROUP
     from joseph_dal.ingest import discover as ingest_discover
 
+    import joseph_dal_ifind
     from joseph_dal_ifind import futures_v2, providers
 
     eps = {
@@ -437,15 +438,17 @@ def test_v2_entry_points_resolve_to_registered_factories(tmp_path):
     assert not retired & set(providers.DAL_PROVIDERS)
     tick_path, pin = _pinned_tick(tmp_path)
     for name, settings in (
+        ("ifind_execution_terms", {}),
         ("ifind_contract_day", {}),
         ("ifind_contract_catalog", {"tick_path": tick_path, "tick_sha256": pin}),
     ):
         ep = eps[name]
         assert ep.module == "joseph_dal_ifind.futures_v2"
         assert ep.load() is futures_v2.DAL_PROVIDERS[name]
+        assert joseph_dal_ifind.DAL_PROVIDERS[name] is ep.load()
         registration = ingest_discover(name, provider_settings={name: settings})
         capability = registration.capabilities[futures_v2.DAL_PROVIDERS[name].capability_id]
-        assert capability.schema_version == "2"
+        assert capability.schema_version == ("1" if name == "ifind_execution_terms" else "2")
 
 
 def test_commodity_cells_are_rejected_with_lock_guidance(vendor, tmp_path):

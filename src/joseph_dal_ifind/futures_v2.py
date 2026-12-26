@@ -438,6 +438,7 @@ DAL_PROVIDERS = {
 DAL_PROVIDERS.update(COMMODITY_DAL_PROVIDERS)
 # The installed entry points load these names; joseph_dal.ingest requires them to be
 # the same objects as DAL_PROVIDERS[name].
+ifind_execution_terms = DAL_PROVIDERS["ifind_execution_terms"]
 ifind_contract_day = DAL_PROVIDERS["ifind_contract_day"]
 ifind_contract_catalog = DAL_PROVIDERS["ifind_contract_catalog"]
 ifind_commodity_contract_catalog = DAL_PROVIDERS["ifind_commodity_contract_catalog"]

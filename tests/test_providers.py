@@ -68,6 +68,7 @@ CAT_DAY = date(2026, 12, 4)
 CONST_DAY = date(2020, 1, 2)
 CUTOFF = datetime(2026, 12, 4, 10, tzinfo=UTC)
 EXPECTED = {
+    "ifind_execution_terms": "execution-terms",
     "ifind_calendar": TRADING_CALENDAR,
     "ifind_commodity_contract_catalog": FUTURE_CONTRACT_CATALOG,
     "ifind_commodity_contract_day": FUTURE_BAR,
