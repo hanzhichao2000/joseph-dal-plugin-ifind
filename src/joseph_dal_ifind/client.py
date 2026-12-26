@@ -6,11 +6,13 @@ import io
 import json
 import math
 import re
+import time
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from typing import NamedTuple
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .calendar import (
@@ -89,24 +91,45 @@ class IfindError(RuntimeError):
     """Safe-to-display iFinD failure without credentials or raw vendor data."""
 
 
+class IfindAuthError(IfindError):
+    """The vendor rejected the access token (HTTP 401 or provider status -1302)."""
+
+
+class IfindTimeout(IfindError):
+    """The vendor request timed out."""
+
+
+_TIMEOUT_ATTEMPTS = 3
+_RETRY_DELAYS = (0.5, 1.0)
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
-def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -> dict:
+def _post_once(endpoint: str, header: str, token: str, payload: dict | None) -> dict:
     request = Request(
         BASE_URL + endpoint,
         data=json.dumps(payload).encode("utf-8") if payload is not None else b"",
         headers={"Content-Type": "application/json", header: token},
         method="POST",
     )
+    failure = None
     try:
         with build_opener(_NoRedirect()).open(request, timeout=20) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
         if len(body) > MAX_RESPONSE_BYTES:
             raise IfindError(f"iFinD {endpoint} exceeded the response size limit")
         data = json.loads(body)
+    except HTTPError as exc:
+        if exc.code == 401:
+            failure = "auth"
+    except URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            failure = "timeout"
+    except TimeoutError:
+        failure = "timeout"
     except (HTTPException, OSError, ValueError, TypeError):
         pass
     else:
@@ -115,8 +138,27 @@ def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -
             if type(code) is int:
                 if code == 0:
                     return data
+                if code == -1302:
+                    raise IfindAuthError(
+                        f"iFinD {endpoint} rejected the access token (status -1302)"
+                    )
                 raise IfindError(f"iFinD {endpoint} failed with provider status {code}")
+    if failure == "auth":
+        raise IfindAuthError(f"iFinD {endpoint} rejected the access token (HTTP 401)")
+    if failure == "timeout":
+        raise IfindTimeout(f"iFinD {endpoint} timed out")
     raise IfindError(f"iFinD {endpoint} request failed or returned an invalid response")
+
+
+def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -> dict:
+    for attempt in range(_TIMEOUT_ATTEMPTS):
+        try:
+            return _post_once(endpoint, header, token, payload)
+        except IfindTimeout:
+            if attempt + 1 >= _TIMEOUT_ATTEMPTS:
+                raise
+            time.sleep(_RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)])
+    raise IfindError(f"iFinD {endpoint} timed out")
 
 
 class _HistoryArchive(NamedTuple):
@@ -160,15 +202,22 @@ class IfindClient:
         self._trusted_cffex_http = trusted_cffex_http
         self._access_token: str | None = None
 
+    def _fetch_access_token(self) -> str:
+        response = _post("get_access_token", "refresh_token", self._refresh_token)
+        data = response.get("data")
+        token = data.get("access_token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise IfindError("iFinD did not return an access token")
+        return token
+
     def _query(self, endpoint: str, payload: dict) -> dict:
         if self._access_token is None:
-            response = _post("get_access_token", "refresh_token", self._refresh_token)
-            data = response.get("data")
-            token = data.get("access_token") if isinstance(data, dict) else None
-            if not isinstance(token, str) or not token:
-                raise IfindError("iFinD did not return an access token")
-            self._access_token = token
-        return _post(endpoint, "access_token", self._access_token, payload)
+            self._access_token = self._fetch_access_token()
+        try:
+            return _post(endpoint, "access_token", self._access_token, payload)
+        except IfindAuthError:
+            self._access_token = self._fetch_access_token()
+            return _post(endpoint, "access_token", self._access_token, payload)
 
     def fetch_contracts(self, candidates: CandidateSet) -> ContractList:
         day = candidates.trade_date.isoformat()

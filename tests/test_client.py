@@ -1,6 +1,8 @@
+import json
 from datetime import date, datetime
 from http.client import BadStatusLine, IncompleteRead
 from traceback import format_exception
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -193,3 +195,137 @@ def test_rejects_invalid_daily_volume(monkeypatch, problem):
     monkeypatch.setattr(client.IfindClient, "_query", lambda *args: result)
     with pytest.raises(client.IfindError):
         client.IfindClient(SECRET).fetch_contracts(candidates())
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._body = body
+
+    def read(self, n=-1):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _ScriptedOpener:
+    """Each open() consumes the next scripted step: a dict body or an exception to raise."""
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        self.requests.append(request)
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return _FakeResponse(json.dumps(step).encode())
+
+
+def _token(token):
+    return {"errorcode": 0, "data": {"access_token": token}}
+
+
+def _sent_tokens(opener):
+    out = []
+    for request in opener.requests:
+        token = request.get_header("Access_token")
+        out.append(("access", token) if token else ("refresh", request.get_header("Refresh_token")))
+    return out
+
+
+def test_new_errors_are_ifind_errors():
+    assert issubclass(client.IfindAuthError, client.IfindError)
+    assert issubclass(client.IfindTimeout, client.IfindError)
+
+
+def test_query_refreshes_token_once_when_vendor_rejects_it(monkeypatch):
+    opener = _ScriptedOpener(
+        [_token("t1"), {"errorcode": -1302}, _token("t2"), {"errorcode": 0, "data": {"tables": []}}]
+    )
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    instance = client.IfindClient("refresh-secret")
+    result = instance._query("basic_data_service", {"codes": CODE})
+    assert result == {"errorcode": 0, "data": {"tables": []}}
+    assert _sent_tokens(opener) == [
+        ("refresh", "refresh-secret"),
+        ("access", "t1"),
+        ("refresh", "refresh-secret"),
+        ("access", "t2"),
+    ]
+    assert instance._access_token == "t2"
+
+
+def test_query_refreshes_token_once_on_http_401(monkeypatch):
+    opener = _ScriptedOpener(
+        [
+            _token("t1"),
+            HTTPError("https://example.invalid", 401, "Unauthorized", {}, None),
+            _token("t2"),
+            {"errorcode": 0},
+        ]
+    )
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    client.IfindClient("refresh-secret")._query("basic_data_service", {"codes": CODE})
+    assert [kind for kind, _ in _sent_tokens(opener)] == ["refresh", "access", "refresh", "access"]
+
+
+def test_query_gives_up_after_one_refresh(monkeypatch):
+    opener = _ScriptedOpener(
+        [_token("t1"), {"errorcode": -1302}, _token("t2"), {"errorcode": -1302}]
+    )
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    with pytest.raises(client.IfindAuthError):
+        client.IfindClient("refresh-secret")._query("basic_data_service", {"codes": CODE})
+    assert len(opener.requests) == 4
+
+
+def test_post_retries_timeouts_then_succeeds(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener([URLError(TimeoutError()), URLError(TimeoutError()), {"errorcode": 0}])
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    assert client._post("basic_data_service", "access_token", "t1", None) == {"errorcode": 0}
+    assert len(opener.requests) == 3
+
+
+def test_post_gives_up_after_bounded_timeout_retries(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener([URLError(TimeoutError()) for _ in range(5)])
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    with pytest.raises(client.IfindTimeout) as exc:
+        client._post("basic_data_service", "access_token", "t1", None)
+    assert len(opener.requests) == 3
+    assert exc.value.__cause__ is None and exc.value.__context__ is None
+
+
+def test_post_does_not_retry_other_transport_errors(monkeypatch):
+    opener = _ScriptedOpener([URLError(ConnectionRefusedError()), {"errorcode": 0}])
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    with pytest.raises(client.IfindError) as exc:
+        client._post("basic_data_service", "access_token", "t1", None)
+    assert not isinstance(exc.value, client.IfindTimeout)
+    assert len(opener.requests) == 1
+
+
+def test_post_retries_bare_timeout_error_then_succeeds(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener(
+        [TimeoutError("timed out"), TimeoutError("timed out"), {"errorcode": 0}]
+    )
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    assert client._post("basic_data_service", "access_token", "t1", None) == {"errorcode": 0}
+    assert len(opener.requests) == 3
+
+
+def test_post_gives_up_after_bare_timeout_error_retries(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener([TimeoutError("timed out") for _ in range(5)])
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    with pytest.raises(client.IfindTimeout) as exc:
+        client._post("basic_data_service", "access_token", "t1", None)
+    assert len(opener.requests) == 3
+    assert exc.value.__cause__ is None and exc.value.__context__ is None
