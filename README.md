@@ -679,8 +679,34 @@ providers = discover_batch_providers(
 
 - Daily bars group exactly the requested physical contracts by date, including
   product bindings. One daily quote request includes amount. One basic-data
-  batch requests open interest and settlement. Native units are retained.
-  Missing amount stays missing. DAL owns preparation, coverage and replay.
+  batch requests open interest and settlement. All fields other than `amount`
+  retain their native units and provenance. DAL owns preparation, coverage and
+  replay.
+- `ifind_contract_day` delivers `amount` normalized to `CNY` (`units=CNY`) in the
+  plugin: the vendor native turnover is reported in `万元` (`source_units=万元`,
+  10,000 CNY) and converted with `transform=amount * 10000` before delivery, so
+  consumers read `amount` directly in CNY and must not multiply by 10,000 again.
+  `provenance["amount"]` records `unit="CNY"`, `units="CNY"`, `source_units="万元"`,
+  `transform="amount * 10000"` and `conversion_version="cffex-amount-cny-v1"`.
+  `amount_basis` remains `"vendor_reported"` (DAL admission accepts only
+  `vendor_reported` or `estimated` for a present `amount`) with
+  `amount_exact=None`. A null vendor `amount` stays `None` without raising,
+  remains named in `missing`, and keeps `amount_basis=None`.
+- `ifind_contract_day` folds this `amount_unit` conversion descriptor into its
+  `source_identity` (both default observed-clock mode and
+  `historical_database=true` research-clock mode). Consequently its default
+  `source_identity` is
+  `ifind_contract_day:6d38a411aad28fbb705cf724e9454d49b010b1c658b464e462cb6d51ba14604b`
+  instead of the pre-normalization
+  `ifind_contract_day:ba090f939bcc9f788f24047a4f3f18a25e58c750dc31622ede69e35e869bef9f`.
+  Cached revisions and pins under the old source identity do not satisfy
+  `local_first` demand under the new source and are never merged or rewritten;
+  old pins remain readable with their original source identity. The
+  `ifind_contract_catalog` and `ifind_execution_terms` source identities and the
+  commodity V2 providers are unchanged. DAL/Lake publication records
+  publisher-supplied `units`/`source_units`/`transform` metadata without
+  converting values, so existing Lake snapshots built from the old native source
+  keep their old scale until republished from the new source.
 - Catalog rows use the existing exchange enumeration and lifecycle checks
   plus a dated multiplier query. The existing plaintext CFFEX transport
   still requires explicit `trusted_cffex_http=True` when authorized.
