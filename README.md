@@ -107,22 +107,29 @@ Both factories live in `joseph_dal_ifind.commodity_v2`, are exported in
   and `tick_size` alongside `block_id`, optional `block_path` (`商品与期货->...` three
   segments), `mixed_tokens` and `mixed_observed` as enumeration evidence. Canonical
   physical `symbol` uses joseph-api normalizers; a three-digit CZCE code is anchored to
-  its vendor `maturity_date` when known, never the cell day. Fields absent from the
-  evidence are `None` and named in `row["missing"]` — never fabricated — and carry no
-  `field_known_at` clock; present fields carry the evidence capture clock and
-  `timestamp == known_at`. Every requested cell receives a completeness clock in
-  `result.completeness` (written to `catalog-completeness.json` by DAL on export).
-  Cells before every known contract `listing_date` (or a product-level `listing_date`)
-  emit no rows and are returned in `covered_empty`. `build_commodity_catalog` returns
-  the same result in `.fetch_result()` plus `.evidence[cell]` recording block ID/path,
-  mapping digest, mixed tokens, per-contract exclusions (`pre_listing` or `matured`)
-  and `empty_reason` (`pre_listing`) for empty cells. Mixed shapes, foreign product
-  codes, non-`0910` block IDs and unregistered suffixes in the mapping fail closed.
-  Admission boundary: DAL's write-time `validate_trading_row` still requires non-null
-  `listing_date`, `maturity_date`, `multiplier` and `tick_size` on published catalog
-  rows, so rows with fields in `missing` are produced by `fetch` (and pass DAL's `_fetch`
-  clock validation) but cannot be written into an admitted catalog revision until the
-  evidence supplies typed values or DAL revises that check.
+  its vendor `maturity_date` when known, never the cell day.
+- **Per-product typed-evidence gate (no missing admission):** a product is supported
+  only when every contract entry in its mapping carries non-null typed `listing_date`,
+  `maturity_date`, `multiplier` and `tick_size`. If any of those four typed fields is
+  absent, the producer reports that product as `unsupported` before building rows —
+  `reason` is `"缺 typed listing/maturity/multiplier/tick_size 证据"`, `missing_fields`
+  lists the absent fields, and the report is recorded in
+  `CommodityCatalogBuild.unsupported[product]`, `.evidence[cell]` and a warning log.
+  Unsupported products emit zero rows, are **not** placed in `covered_empty` or
+  `completeness` (so they are never counted as covered or attested empty), and do not
+  fail the batch: products with complete typed evidence continue and emit rows with
+  `missing == []`, `field_known_at` on all five v2 catalog PIT fields, and
+  `timestamp == known_at == completeness_at` (evidence capture clock). Supported rows
+  pass DAL's existing `validate_trading_row`, `check_missing` and `select_preflight`
+  unchanged; DAL validation rules and missing-field admission are not modified.
+- **Pre-listing empty cells (supported products):** supported product-days before every
+  known contract `listing_date` (or a product-level `listing_date`) emit no rows and are
+  returned in `covered_empty` with a completeness clock and `empty_reason="pre_listing"`
+  plus per-contract `pre_listing`/`matured` exclusions in `.evidence[cell]`. Mixed
+  shapes, foreign product codes, non-`0910` block IDs and unregistered suffixes in the
+  mapping fail closed. Once mapping evidence with typed values is supplied (or the
+  mapping pin is swapped after the vendor typed-value backfill), only the pin changes;
+  the contract is unchanged.
 - `ifind_commodity_contract_day` implements the D1 daily rule on commodity `future-bar`
   v2 rows. Demand cells are canonical physical contracts or canonical product cells
   with a DAL contract binding (bare products rejected; CFFEX rejected). It queries
@@ -131,22 +138,34 @@ Both factories live in `joseph_dal_ifind.commodity_v2`, are exported in
   evidence-type exemption: close and settlement (`settlement`) must be finite numbers
   greater than zero and volume and open interest (`openInterest`) must be non-negative
   finite numbers when present. A row with null `open`/`high`/`low` and zero open interest
-  but valid close and settlement is a no-trading shell: it is excluded from daily rows,
-  recorded with reason `expired_null_ohlc_no_trading` and reported in `covered_empty` so
-  it does not abort the batch. Rows with invalid close/settlement or inconsistent
-  volume/open interest are rejected by cell (no bar row and not `covered_empty`, logged
-  with the cell and reason), and other cells continue; `parse_commodity_daily_batch`
-  exposes the same outcomes as `.rows`, `.no_trading` (reason per cell) and `.rejected`
-  (reason string naming cell and day). Canonical cell identity is preserved — Zhengzhou
+  but valid close and settlement is an expired/no-trading shell: it is excluded from
+  daily inputs and recorded with reason `expired_null_ohlc_no_trading`, and its cell is
+  **not** counted as covered — it is not placed in `covered_empty` (which is reserved
+  for evidenced empty cells) and remains an uncovered gap for DAL (preflight reports
+  that cell in its gaps without the parser aborting other cells). Rows with invalid
+  close/settlement or inconsistent volume/open interest are likewise rejected by cell
+  (no bar row, not `covered_empty`, logged with cell and reason), and other cells
+  continue; `parse_commodity_daily_batch` exposes `.rows`, `.no_trading` (reason per
+  cell) and `.rejected` (reason naming cell and day), and its `fetch_result()` also
+  leaves `covered_empty` empty. Canonical cell identity is preserved — Zhengzhou
   three-digit vendor codes are never re-expanded from the cell day. `INE` is registered
   as a suffix with no enabled product (`INE` product codes fail product validation);
   `GFEX` is unregistered and `.GFE` symbols are rejected as an unregistered suffix
   before credentials or vendor calls.
 
+Current fixture support scope: `CZCE.MA` is usable (block ID, physical codes and typed
+`listing_date`/`maturity_date` from retained sector-mapping evidence; `multiplier=10.0`
+and `tick_size=1.0` pinned as offline fixture contract-spec constants pending vendor
+typed-value confirmation). `SHFE.rb` is temporarily `unsupported` in the committed
+fixture because its `multiplier`/`tick_size` typed values are absent (`None`) from that
+evidence and fixture, so its product cells are reported `unsupported` with the reason
+above rather than emitted with missing terms.
+
 Daily demand generation limited to main/far months (`%1` and far-rule selectors) belongs
-to the strategy-state package (D2) and is not generated by these providers. Expanding
-beyond the worked-example mapping coverage, contract multipliers/tick sizes not present
-in block-mapping evidence, and fixed-fee coverage are separate follow-ups.
+to the strategy-state package (D2) and is not generated by these providers. Vendor
+backfill of typed `multiplier`/`tick_size` (and other missing typed fields) requires
+separate Owner authorization and is not in this delivery; fixed-fee coverage and
+remaining product coverage are separate follow-ups.
 
 ### Entry-point inventory
 

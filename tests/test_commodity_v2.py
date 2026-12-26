@@ -105,6 +105,17 @@ def _write_mapping(tmp_path, products, name="mapping.json", check_date="2026-12-
     return path
 
 
+def test_commodity_v2_dal_sources_config_validates():
+    from joseph_dal import validate_admission_config
+
+    validate_admission_config(
+        sources={
+            BAR_CAP: [BAR_NAME],
+            CAT_CAP: [CAT_NAME],
+        }
+    )
+
+
 def test_commodity_v2_entry_points_registered(monkeypatch):
     from importlib.metadata import entry_points
 
@@ -132,12 +143,15 @@ def test_commodity_v2_entry_points_registered(monkeypatch):
             assert reg.provider.row_spec.fields == default_registry().for_capability(cap).fields
 
 
+UNSUPPORTED_REASON = "缺 typed listing/maturity/multiplier/tick_size 证据"
+
+
 def test_catalog_czce_v2_shape_typed_fields_and_completeness():
     spec = cat_spec()
     schema = default_registry().for_capability(CAT_CAP)
     assert tuple(spec.fields) == schema.fields
     assert tuple(spec.pit_fields) == schema.pit_fields
-    cell = CoverageCell(CAT_CAP, date(2026, 12, 24), "CZCE.MA")
+    cell = CoverageCell(CAT_CAP, date(2026, 12, 25), "CZCE.MA")
     result = spec.fetch({cell})
     after = datetime.now(UTC)
     assert result.covered_empty == frozenset()
@@ -154,29 +168,128 @@ def test_catalog_czce_v2_shape_typed_fields_and_completeness():
         assert row["product"] == "CZCE.MA"
         assert type(row["listing_date"]) is date and type(row["maturity_date"]) is date
         assert row["listing_date"] <= cell.day <= row["maturity_date"]
-        assert row["multiplier"] is None and row["tick_size"] is None
-        assert set(row["missing"]) == {"multiplier", "tick_size"}
-        assert set(row["field_known_at"]) == {"product", "listing_date", "maturity_date"}
+        assert row["multiplier"] == 10.0 and row["tick_size"] == 1.0
+        assert row["missing"] == []
+        assert set(row["field_known_at"]) == {
+            "product",
+            "listing_date",
+            "maturity_date",
+            "multiplier",
+            "tick_size",
+        }
         assert row["timestamp"] == row["known_at"] == max(row["field_known_at"].values())
         assert all(c.utcoffset() is not None and c <= after for c in row["field_known_at"].values())
+        assert check_missing(spec, cell, row) == ()
     pairs, empty, completeness = _fetch(
         spec, {cell}, None, schema_fields=spec.fields, schema_pit_fields=spec.pit_fields
     )
     assert len(pairs) == 12 and empty == frozenset() and completeness[cell] == clock
 
 
-def test_catalog_shfe_missing_lifecycle_and_multiplier_declared():
+def test_catalog_czce_admitted_by_dal_v2_unchanged(tmp_path):
+    reg = discover_cat()
+    cat_cell = CoverageCell(CAT_CAP, date(2026, 12, 25), "CZCE.MA")
+    pre_cell = CoverageCell(CAT_CAP, date(2026, 1, 16), "CZCE.MA")
+    _, preflight = select_preflight(
+        {cat_cell, pre_cell},
+        [CAT_NAME],
+        {CAT_NAME: reg},
+        work_dir=tmp_path / "work-cat",
+        cache_dir=tmp_path / "cache-cat",
+    )
+    assert preflight.manifest["status"] == "success"
+    assert preflight.gaps == frozenset()
+    events = [
+        event
+        for rev in preflight.revisions
+        for event in reg.provider.iter_events(rev.revision, CAT_CAP)
+    ]
+    assert len(events) == 12
+    assert {c for c, _, _ in events} == {cat_cell}
+    assert all(row["multiplier"] == 10.0 and row["tick_size"] == 1.0 for _, _, row in events)
+    assert any(
+        f.path == "catalog-completeness.json"
+        for rev in preflight.revisions
+        for f in rev.revision.record.files
+    )
+
+
+def test_catalog_shfe_unsupported_by_product_with_reason_and_batch_continues(caplog):
+    import logging
+
+    from joseph_dal_ifind.commodity_v2 import (
+        UNSUPPORTED_EVIDENCE_REASON,
+        build_commodity_catalog,
+        load_commodity_block_mapping,
+    )
+
+    path, pin = _pin()
+    mapping = load_commodity_block_mapping(path, pin)
+    czce_cell = CoverageCell(CAT_CAP, date(2026, 12, 25), "CZCE.MA")
+    shfe_cell = CoverageCell(CAT_CAP, date(2026, 12, 25), "SHFE.rb")
+
+    with caplog.at_level(logging.INFO, logger="joseph_dal_ifind.commodity_v2"):
+        build = build_commodity_catalog(mapping, {czce_cell, shfe_cell}, mapping_sha256=pin)
+    assert UNSUPPORTED_EVIDENCE_REASON == UNSUPPORTED_REASON
+    assert build.covered_empty == frozenset()
+    assert set(build.completeness) == {czce_cell}
+    assert {row["product"] for row in build.rows} == {"CZCE.MA"}
+    assert len(build.rows) == 12
+    assert set(build.unsupported) == {"SHFE.rb"}
+    rec = build.unsupported["SHFE.rb"]
+    assert rec["status"] == "unsupported" and rec["product"] == "SHFE.rb"
+    assert rec["reason"] == UNSUPPORTED_REASON
+    assert rec["missing_fields"] == ["multiplier", "tick_size"]
+    assert build.evidence[shfe_cell]["status"] == "unsupported"
+    assert build.evidence[shfe_cell]["reason"] == UNSUPPORTED_REASON
+    assert "empty_reason" not in build.evidence[shfe_cell]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("SHFE.rb" in m and "unsupported" in m and UNSUPPORTED_REASON in m for m in messages)
+
+    caplog.clear()
     spec = cat_spec()
-    cell = CoverageCell(CAT_CAP, date(2025, 4, 14), "SHFE.rb")
-    result = spec.fetch({cell})
-    assert len(result.rows) == 1
-    (row,) = result.rows
-    assert row["symbol"] == "SHFE.rb2505" and row["product"] == "SHFE.rb"
-    assert row["listing_date"] is None and row["maturity_date"] is None
-    assert row["multiplier"] is None and row["tick_size"] is None
-    assert set(row["missing"]) == {"listing_date", "maturity_date", "multiplier", "tick_size"}
-    assert set(row["field_known_at"]) == {"product"}
-    assert cell in result.completeness
+    with caplog.at_level(logging.INFO, logger="joseph_dal_ifind.commodity_v2"):
+        result = spec.fetch({czce_cell, shfe_cell})
+    assert {r["product"] for r in result.rows} == {"CZCE.MA"} and len(result.rows) == 12
+    assert result.covered_empty == frozenset()
+    assert set(result.completeness) == {czce_cell}
+    assert any(UNSUPPORTED_REASON in r.getMessage() for r in caplog.records)
+    pairs, empty, comp = _fetch(
+        spec,
+        {czce_cell, shfe_cell},
+        None,
+        schema_fields=spec.fields,
+        schema_pit_fields=spec.pit_fields,
+    )
+    assert len(pairs) == 12 and empty == frozenset() and set(comp) == {czce_cell}
+
+    only = spec.fetch({shfe_cell})
+    assert only.rows == [] and only.covered_empty == frozenset() and only.completeness == {}
+
+
+@pytest.mark.parametrize("field", ["listing_date", "maturity_date", "multiplier", "tick_size"])
+def test_catalog_product_unsupported_for_each_missing_typed_field(tmp_path, field):
+    from joseph_dal_ifind.commodity_v2 import build_commodity_catalog, load_commodity_block_mapping
+
+    base = json.loads(FIXTURE.read_text())["products"]
+    rb = json.loads(json.dumps(base["SHFE.rb"]))
+    # Give SHFE.rb complete fixture terms first, then remove exactly one typed field.
+    for c in rb["contracts"]:
+        c["multiplier"] = 10.0
+        c["tick_size"] = 1.0
+    rb["contracts"][0][field] = None
+    path = _write_mapping(tmp_path, {"SHFE.rb": rb, "CZCE.MA": base["CZCE.MA"]})
+    pin = _pin(path)[1]
+    mapping = load_commodity_block_mapping(path, pin)
+    cells = {
+        CoverageCell(CAT_CAP, date(2026, 12, 25), "SHFE.rb"),
+        CoverageCell(CAT_CAP, date(2026, 12, 25), "CZCE.MA"),
+    }
+    build = build_commodity_catalog(mapping, cells, mapping_sha256=pin)
+    rec = build.unsupported["SHFE.rb"]
+    assert rec["reason"] == UNSUPPORTED_REASON
+    assert rec["missing_fields"] == [field]
+    assert {row["product"] for row in build.rows} == {"CZCE.MA"} and len(build.rows) == 12
 
 
 def test_catalog_source_identity_and_pin_digest(tmp_path):
@@ -235,8 +348,8 @@ def test_catalog_zhengzhou_year_anchored_to_vendor_maturity(tmp_path):
                         "vendor": "MA105.CZC",
                         "listing_date": "2020-05-15",
                         "maturity_date": "2021-05-18",
-                        "multiplier": None,
-                        "tick_size": None,
+                        "multiplier": 10.0,
+                        "tick_size": 1.0,
                     }
                 ],
             }
@@ -347,6 +460,7 @@ def test_d1_expired_null_ohlc_and_invalid_cells_pure_parser():
         "no_trading" in batch.no_trading[nt_cell]["reason"]
         or "expired" in batch.no_trading[nt_cell]["reason"]
     )
+    assert batch.fetch_result().covered_empty == frozenset()
     assert set(batch.rejected) == {bad_close, bad_settle}
     for cell, reason in batch.rejected.items():
         assert cell.symbol in reason and cell.day.isoformat() in reason
@@ -414,7 +528,8 @@ def test_d1_provider_fetch_and_preflight_offline(monkeypatch, tmp_path, caplog):
     assert any("DCE.i2102" in m and "no-trading" in m for m in messages)
     assert any("DCE.i2104" in m and "rejected" in m and "close" in m for m in messages)
     assert {spec.cell_key(r) for r in result.rows} == {good}
-    assert result.covered_empty == frozenset({notrading})
+    assert result.covered_empty == frozenset()
+    assert notrading not in result.covered_empty and bad not in result.covered_empty
     pairs, empty, comp = _fetch(
         spec,
         {good, notrading, bad},
@@ -422,12 +537,12 @@ def test_d1_provider_fetch_and_preflight_offline(monkeypatch, tmp_path, caplog):
         schema_fields=spec.fields,
         schema_pit_fields=spec.pit_fields,
     )
-    assert {c for c, _ in pairs} == {good} and empty == {notrading} and comp == {}
+    assert {c for c, _ in pairs} == {good} and empty == frozenset() and comp == {}
 
     reg = discover_bar()
     monkeypatch.setattr(IfindClient, "_query", query)
     ok, preflight = select_preflight(
-        {good, notrading},
+        {good},
         [BAR_NAME],
         {BAR_NAME: reg},
         work_dir=tmp_path / "work-ok",
@@ -435,8 +550,23 @@ def test_d1_provider_fetch_and_preflight_offline(monkeypatch, tmp_path, caplog):
     )
     assert ok == BAR_NAME and preflight.manifest["status"] == "success"
     assert preflight.gaps == frozenset()
+    assert {
+        spec.cell_key(r)
+        for rev in preflight.revisions
+        for _, _, r in reg.provider.iter_events(rev.revision, BAR_CAP)
+    } == {good}
 
     from joseph_dal.preflight import GapError
+
+    with pytest.raises(GapError) as nt_gap:
+        select_preflight(
+            {good, notrading},
+            [BAR_NAME],
+            {BAR_NAME: reg},
+            work_dir=tmp_path / "work-nt-gap",
+            cache_dir=tmp_path / "cache-nt-gap",
+        )
+    assert nt_gap.value.gaps == frozenset({notrading})
 
     with pytest.raises(GapError) as exc_info:
         select_preflight(
@@ -446,15 +576,7 @@ def test_d1_provider_fetch_and_preflight_offline(monkeypatch, tmp_path, caplog):
             work_dir=tmp_path / "work-partial",
             cache_dir=tmp_path / "cache-partial",
         )
-    assert exc_info.value.gaps == frozenset({bad})
-    assert {
-        spec.cell_key(r)
-        for _, _, r in [
-            event
-            for rev in preflight.revisions
-            for event in reg.provider.iter_events(rev.revision, BAR_CAP)
-        ]
-    } == {good}
+    assert exc_info.value.gaps == frozenset({notrading, bad})
 
 
 def test_d1_zhengzhou_and_bound_product_identity(monkeypatch):

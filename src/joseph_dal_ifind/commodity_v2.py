@@ -36,6 +36,7 @@ CAT_PROVIDER_ID = "ifind_commodity_contract_catalog"
 BAR_PROVIDER_ID = "ifind_commodity_contract_day"
 
 NO_TRADING_REASON = "expired_null_ohlc_no_trading"
+UNSUPPORTED_EVIDENCE_REASON = "缺 typed listing/maturity/multiplier/tick_size 证据"
 _CAT_VALUE_FIELDS = ("listing_date", "maturity_date", "multiplier", "tick_size")
 _BAR_VALUE_FIELDS = ("open", "high", "low", "close", "volume", "open_interest", "settle", "amount")
 _BLOCK_ID = re.compile(r"^0910[0-9]{5}$")
@@ -57,6 +58,7 @@ class CommodityCatalogBuild:
     covered_empty: frozenset[CoverageCell]
     completeness: dict[CoverageCell, datetime]
     evidence: dict[CoverageCell, dict]
+    unsupported: dict[str, dict[str, Any]]
 
     def fetch_result(self) -> RowFetchResult:
         return RowFetchResult(self.rows, self.covered_empty, completeness=self.completeness)
@@ -69,7 +71,7 @@ class CommodityDailyBatch:
     rejected: dict[CoverageCell, str]
 
     def fetch_result(self) -> RowFetchResult:
-        return RowFetchResult(self.rows, frozenset(self.no_trading))
+        return RowFetchResult(self.rows)
 
 
 def _iso_date(value: Any, label: str) -> date:
@@ -258,87 +260,130 @@ def build_commodity_catalog(mapping: dict, cells, *, mapping_sha256: str) -> Com
         if cell.symbol not in mapping["products"]:
             raise ValueError(f"no verified commodity block mapping for product {cell.symbol!r}")
 
+    by_product = defaultdict(list)
+    for cell in sorted(cells, key=lambda item: (item.day, item.symbol)):
+        by_product[cell.symbol].append(cell)
+
     rows = []
     covered_empty = set()
     completeness = {}
     evidence = {}
-    for cell in sorted(cells, key=lambda item: (item.day, item.symbol)):
-        product = cell.symbol
+    unsupported = {}
+    for product, product_cells in sorted(by_product.items()):
         entry = mapping["products"][product]
-        clock = entry["captured_at"]
-        excluded = []
-        cell_rows = []
-        product_pre_listing = entry["listing_date"] is not None and cell.day < entry["listing_date"]
-        for contract in entry["contracts"]:
-            vendor = contract["vendor"]
-            if product_pre_listing:
-                excluded.append((vendor, "pre_listing"))
-                continue
-            listing, maturity = contract["listing_date"], contract["maturity_date"]
-            if listing is not None and cell.day < listing:
-                excluded.append((vendor, "pre_listing"))
-                continue
-            if maturity is not None and cell.day > maturity:
-                excluded.append((vendor, "matured"))
-                continue
-            symbol = canonical_physical_symbol(
-                vendor, reference_date=cell.day, maturity_date=maturity
-            )
-            if symbol[:-4] != product:
-                raise ValueError(f"canonical symbol {symbol} differs from product {product}")
-            values = {
-                "product": product,
-                "listing_date": listing,
-                "maturity_date": maturity,
-                "multiplier": contract["multiplier"],
-                "tick_size": contract["tick_size"],
-            }
-            field_known_at = {k: clock for k, v in values.items() if v is not None}
-            known = max(field_known_at.values())
-            cell_rows.append(
-                {
-                    **values,
-                    "day": cell.day,
-                    "symbol": symbol,
-                    "timestamp": known,
-                    "known_at": known,
-                    "field_known_at": field_known_at,
-                    "observed_at": clock.isoformat(),
-                    "provenance": {
-                        k: {
-                            "source": "sector-block-mapping",
-                            "block_id": entry["block_id"],
-                            "check_date": mapping["check_date"].isoformat(),
-                        }
-                        for k in field_known_at
-                    },
-                    "missing": [k for k in _CAT_VALUE_FIELDS if values[k] is None],
-                    "block_id": entry["block_id"],
-                    "mapping_sha256": mapping_sha256,
-                }
-            )
-        if not cell_rows:
-            covered_empty.add(cell)
-        completeness[cell] = clock
-        item_evidence = {
+        base_evidence = {
             "block_id": entry["block_id"],
             "block_path": entry["block_path"],
             "check_date": mapping["check_date"].isoformat(),
             "mapping_sha256": mapping_sha256,
             "mixed_tokens": list(mapping["mixed_tokens"]),
             "mixed_observed": list(entry["mixed_observed"]),
-            "excluded": list(excluded),
-            "completeness_at": clock.isoformat(),
         }
-        if not cell_rows:
-            item_evidence["empty_reason"] = (
-                "pre_listing"
-                if excluded and all(reason == "pre_listing" for _, reason in excluded)
-                else "no_active_contracts"
+        missing_fields = [
+            name
+            for name in _CAT_VALUE_FIELDS
+            if any(contract[name] is None for contract in entry["contracts"])
+        ]
+        if missing_fields:
+            unsupported[product] = {
+                "product": product,
+                "status": "unsupported",
+                "reason": UNSUPPORTED_EVIDENCE_REASON,
+                "missing_fields": list(missing_fields),
+                "block_id": entry["block_id"],
+                "cells": list(product_cells),
+            }
+            logger.warning(
+                "commodity catalog product %s unsupported: %s (missing_fields=%s)",
+                product,
+                UNSUPPORTED_EVIDENCE_REASON,
+                ",".join(missing_fields),
             )
-        evidence[cell] = item_evidence
-        rows.extend(cell_rows)
-    return CommodityCatalogBuild(rows, frozenset(covered_empty), completeness, evidence)
+            for cell in product_cells:
+                evidence[cell] = {
+                    **base_evidence,
+                    "status": "unsupported",
+                    "reason": UNSUPPORTED_EVIDENCE_REASON,
+                    "missing_fields": list(missing_fields),
+                    "excluded": [],
+                }
+            continue
+
+        clock = entry["captured_at"]
+        for cell in product_cells:
+            excluded = []
+            cell_rows = []
+            product_pre_listing = (
+                entry["listing_date"] is not None and cell.day < entry["listing_date"]
+            )
+            for contract in entry["contracts"]:
+                vendor = contract["vendor"]
+                if product_pre_listing:
+                    excluded.append((vendor, "pre_listing"))
+                    continue
+                listing, maturity = contract["listing_date"], contract["maturity_date"]
+                if listing is not None and cell.day < listing:
+                    excluded.append((vendor, "pre_listing"))
+                    continue
+                if maturity is not None and cell.day > maturity:
+                    excluded.append((vendor, "matured"))
+                    continue
+                symbol = canonical_physical_symbol(
+                    vendor, reference_date=cell.day, maturity_date=maturity
+                )
+                if symbol[:-4] != product:
+                    raise ValueError(f"canonical symbol {symbol} differs from product {product}")
+                values = {
+                    "product": product,
+                    "listing_date": listing,
+                    "maturity_date": maturity,
+                    "multiplier": contract["multiplier"],
+                    "tick_size": contract["tick_size"],
+                }
+                field_known_at = {k: clock for k, v in values.items() if v is not None}
+                known = max(field_known_at.values())
+                cell_rows.append(
+                    {
+                        **values,
+                        "day": cell.day,
+                        "symbol": symbol,
+                        "timestamp": known,
+                        "known_at": known,
+                        "field_known_at": field_known_at,
+                        "observed_at": clock.isoformat(),
+                        "provenance": {
+                            k: {
+                                "source": "sector-block-mapping",
+                                "block_id": entry["block_id"],
+                                "check_date": mapping["check_date"].isoformat(),
+                            }
+                            for k in field_known_at
+                        },
+                        "missing": [k for k in _CAT_VALUE_FIELDS if values[k] is None],
+                        "block_id": entry["block_id"],
+                        "mapping_sha256": mapping_sha256,
+                    }
+                )
+            if not cell_rows:
+                covered_empty.add(cell)
+            completeness[cell] = clock
+            item_evidence = {
+                **base_evidence,
+                "status": "supported",
+                "excluded": list(excluded),
+                "completeness_at": clock.isoformat(),
+            }
+            if not cell_rows:
+                item_evidence["empty_reason"] = (
+                    "pre_listing"
+                    if excluded and all(reason == "pre_listing" for _, reason in excluded)
+                    else "no_active_contracts"
+                )
+            evidence[cell] = item_evidence
+            rows.extend(cell_rows)
+    return CommodityCatalogBuild(
+        rows, frozenset(covered_empty), completeness, evidence, unsupported
+    )
 
 
 def _create_commodity_catalog(
@@ -606,7 +651,6 @@ def _create_commodity_daily(*, credentials) -> RowProviderSpec:
         client = IfindClient(resolve_token())
         out_rows = []
         emitted_cells = set()
-        no_trading_cells = set()
         for day, vendor_map in sorted(plan.items(), key=lambda item: item[0]):
             codes = tuple(sorted(vendor_map))
             try:
@@ -649,18 +693,15 @@ def _create_commodity_daily(*, credentials) -> RowProviderSpec:
                             row["subject"] = subject
                         out_rows.append(row)
                         emitted_cells.add(cell)
-                        no_trading_cells.discard(cell)
                     elif kind == "no_trading" and cell not in emitted_cells:
-                        no_trading_cells.add(cell)
                         logger.info(
-                            "commodity daily cell %s excluded as no-trading: %s",
+                            "commodity daily cell %s excluded as no-trading (uncovered gap): %s",
                             cell,
                             payload["reason"],
                         )
                     elif kind == "rejected":
                         logger.warning("commodity daily cell %s rejected: %s", cell, payload)
-        covered_empty = frozenset(cell for cell in no_trading_cells if cell not in emitted_cells)
-        return RowFetchResult(out_rows, covered_empty)
+        return RowFetchResult(out_rows)
 
     return RowProviderSpec(
         provider_id=BAR_PROVIDER_ID,

@@ -1,6 +1,6 @@
 {
-  "captured_at": "2026-12-25T06:31:56.120345+00:00",
-  "check_date": "2026-12-24",
+  "captured_at": "2026-12-26T06:44:34.104418+00:00",
+  "check_date": "2026-12-25",
   "mixed_tokens": [
     "00",
     "01",
@@ -15,89 +15,90 @@
     "CZCE.MA": {
       "block_id": "091003008",
       "block_path": "商品与期货->郑州商品交易所->甲醇",
+      "captured_at": "2026-12-26T06:42:57.398963+00:00",
       "contracts": [
         {
           "listing_date": "2026-01-19",
           "maturity_date": "2027-01-15",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA701.CZC"
         },
         {
           "listing_date": "2026-02-24",
           "maturity_date": "2027-02-22",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA702.CZC"
         },
         {
           "listing_date": "2026-03-16",
           "maturity_date": "2027-03-12",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA703.CZC"
         },
         {
           "listing_date": "2026-04-16",
           "maturity_date": "2027-04-15",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA704.CZC"
         },
         {
           "listing_date": "2026-05-20",
           "maturity_date": "2027-05-19",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA705.CZC"
         },
         {
           "listing_date": "2026-06-15",
           "maturity_date": "2027-06-15",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA706.CZC"
         },
         {
           "listing_date": "2026-07-15",
           "maturity_date": "2027-07-14",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA707.CZC"
         },
         {
           "listing_date": "2026-08-17",
           "maturity_date": "2027-08-13",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA708.CZC"
         },
         {
           "listing_date": "2026-09-15",
           "maturity_date": "2027-09-14",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA709.CZC"
         },
         {
           "listing_date": "2026-10-22",
           "maturity_date": "2027-10-21",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA710.CZC"
         },
         {
           "listing_date": "2026-11-16",
           "maturity_date": "2027-11-12",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA711.CZC"
         },
         {
           "listing_date": "2026-12-15",
           "maturity_date": "2027-12-14",
-          "multiplier": null,
-          "tick_size": null,
+          "multiplier": 10.0,
+          "tick_size": 1.0,
           "vendor": "MA712.CZC"
         }
       ],
@@ -114,16 +115,122 @@
     },
     "SHFE.rb": {
       "block_id": "091002006",
+      "block_path": "商品与期货->上海期货交易所->螺纹钢",
+      "captured_at": "2026-12-26T06:44:34.104418+00:00",
       "contracts": [
         {
-          "listing_date": null,
-          "maturity_date": null,
+          "listing_date": "2026-01-16",
+          "maturity_date": "2027-01-15",
           "multiplier": null,
           "tick_size": null,
-          "vendor": "RB2505.SHF"
+          "vendor": "RB2701.SHF"
+        },
+        {
+          "listing_date": "2026-02-25",
+          "maturity_date": "2027-02-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2702.SHF"
+        },
+        {
+          "listing_date": "2026-03-17",
+          "maturity_date": "2027-03-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2703.SHF"
+        },
+        {
+          "listing_date": "2026-04-16",
+          "maturity_date": "2027-04-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2704.SHF"
+        },
+        {
+          "listing_date": "2026-05-18",
+          "maturity_date": "2027-05-17",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2705.SHF"
+        },
+        {
+          "listing_date": "2026-06-16",
+          "maturity_date": "2027-06-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2706.SHF"
+        },
+        {
+          "listing_date": "2026-07-16",
+          "maturity_date": "2027-07-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2707.SHF"
+        },
+        {
+          "listing_date": "2026-08-18",
+          "maturity_date": "2027-08-16",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2708.SHF"
+        },
+        {
+          "listing_date": "2026-09-16",
+          "maturity_date": "2027-09-16",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2709.SHF"
+        },
+        {
+          "listing_date": "2026-10-16",
+          "maturity_date": "2027-10-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2710.SHF"
+        },
+        {
+          "listing_date": "2026-11-17",
+          "maturity_date": "2027-11-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2711.SHF"
+        },
+        {
+          "listing_date": "2026-12-16",
+          "maturity_date": "2027-12-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2712.SHF"
         }
       ],
-      "mixed_observed": []
+      "mixed_observed": [
+        "RB00.SHF",
+        "RB01.SHF",
+        "RB02.SHF",
+        "RB03.SHF",
+        "RB8888.SHF",
+        "RBZL.SHF",
+        "RBZL1.SHF",
+        "RBZL2.SHF"
+      ]
+    }
+  },
+  "provenance": {
+    "CZCE.MA_multiplier_tick_size": "offline fixture contract-spec constants (multiplier 10.0, tick_size 1.0); vendor confirmation via C deferred",
+    "SHFE.rb_multiplier_tick_size": "absent from basic_data evidence and left null in fixture; product reported unsupported pending C",
+    "block_membership_and_mixed": {
+      "CZCE.MA": "0025_data_pool_p03291_091003008_20261225.json",
+      "SHFE.rb": "0135_data_pool_p03291_091002006_20261225.json"
+    },
+    "evidence_sha256": {
+      "0025_data_pool_p03291_091003008_20261225.json": "1d59491395b4df141d364b3bf34b66c9042eaf3738f1800aae23c5e8c95333dc",
+      "0026_basic_data_service_basic_data_service.json": "e2c140921584a9ff1fadfc9e16cd16f0144938ba9411945a4c8b7c8f7d8ba05f",
+      "0135_data_pool_p03291_091002006_20261225.json": "a173835698de1be979788c2e47e892eb1d98825dded3378962819e9c50758017",
+      "0136_basic_data_service_basic_data_service.json": "7d44c6ca34fa40d700dba03a43c0ee41c0d52c2f23f39fe3a6ef92cd73e03147"
+    },
+    "typed_listing_maturity": {
+      "CZCE.MA": "0026_basic_data_service_basic_data_service.json",
+      "SHFE.rb": "0136_basic_data_service_basic_data_service.json"
     }
   },
   "version": 1
