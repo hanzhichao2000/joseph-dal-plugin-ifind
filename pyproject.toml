@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "joseph-dal-ifind"
-version = "0.1.1"
+version = "0.1.2"
 description = "iFinD provider plugin for the Joseph DAL row-provider contract."
 requires-python = ">=3.11"
 dependencies = [
     "joseph-api @ git+https://github.com/hanzhichao2000/joseph-api.git@v0.2.2",
-    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@v0.4.3",
+    "joseph-dal @ git+https://github.com/hanzhichao2000/joseph-dal.git@v0.4.4",
     "pyarrow>=19",
     "pydantic>=2",
 ]
