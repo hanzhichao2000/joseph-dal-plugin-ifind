@@ -332,7 +332,7 @@ def _factory(name, cap):
                 raise ValueError("catalog requires pinned tick_size evidence")
         elif tick_path is not None or tick_sha256 is not None:
             raise ValueError("tick evidence is only valid for catalog")
-        schema = default_registry(futures_v2=True).for_capability(cap)
+        schema = default_registry().for_capability(cap)
         token, auth_source = _lazy_credentials(credentials)
 
         def fetch(cells):

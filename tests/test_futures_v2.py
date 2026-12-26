@@ -31,7 +31,7 @@ def discover(name, **settings):
 
     return discover_batch_providers(
         [futures_v2],
-        schemas=default_registry(futures_v2=True),
+        schemas=default_registry(),
         provider_ids={name},
         provider_settings={name: settings},
     )[name]
