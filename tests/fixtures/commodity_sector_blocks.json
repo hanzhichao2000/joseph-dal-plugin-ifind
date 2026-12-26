@@ -1,0 +1,130 @@
+{
+  "captured_at": "2026-12-25T06:31:56.120345+00:00",
+  "check_date": "2026-12-24",
+  "mixed_tokens": [
+    "00",
+    "01",
+    "02",
+    "03",
+    "8888",
+    "ZL",
+    "ZL1",
+    "ZL2"
+  ],
+  "products": {
+    "CZCE.MA": {
+      "block_id": "091003008",
+      "block_path": "商品与期货->郑州商品交易所->甲醇",
+      "contracts": [
+        {
+          "listing_date": "2026-01-19",
+          "maturity_date": "2027-01-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA701.CZC"
+        },
+        {
+          "listing_date": "2026-02-24",
+          "maturity_date": "2027-02-22",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA702.CZC"
+        },
+        {
+          "listing_date": "2026-03-16",
+          "maturity_date": "2027-03-12",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA703.CZC"
+        },
+        {
+          "listing_date": "2026-04-16",
+          "maturity_date": "2027-04-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA704.CZC"
+        },
+        {
+          "listing_date": "2026-05-20",
+          "maturity_date": "2027-05-19",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA705.CZC"
+        },
+        {
+          "listing_date": "2026-06-15",
+          "maturity_date": "2027-06-15",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA706.CZC"
+        },
+        {
+          "listing_date": "2026-07-15",
+          "maturity_date": "2027-07-14",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA707.CZC"
+        },
+        {
+          "listing_date": "2026-08-17",
+          "maturity_date": "2027-08-13",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA708.CZC"
+        },
+        {
+          "listing_date": "2026-09-15",
+          "maturity_date": "2027-09-14",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA709.CZC"
+        },
+        {
+          "listing_date": "2026-10-22",
+          "maturity_date": "2027-10-21",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA710.CZC"
+        },
+        {
+          "listing_date": "2026-11-16",
+          "maturity_date": "2027-11-12",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA711.CZC"
+        },
+        {
+          "listing_date": "2026-12-15",
+          "maturity_date": "2027-12-14",
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "MA712.CZC"
+        }
+      ],
+      "mixed_observed": [
+        "MA00.CZC",
+        "MA01.CZC",
+        "MA02.CZC",
+        "MA03.CZC",
+        "MA8888.CZC",
+        "MAZL.CZC",
+        "MAZL1.CZC",
+        "MAZL2.CZC"
+      ]
+    },
+    "SHFE.rb": {
+      "block_id": "091002006",
+      "contracts": [
+        {
+          "listing_date": null,
+          "maturity_date": null,
+          "multiplier": null,
+          "tick_size": null,
+          "vendor": "RB2505.SHF"
+        }
+      ],
+      "mixed_observed": []
+    }
+  },
+  "version": 1
+}

@@ -18,8 +18,9 @@ pinned tick evidence (`tick_path`, `tick_sha256`). `ifind_contract_observation` 
 removed; V2 has no `contract-observation` capability. Commodity daily cells and
 non-CFFEX catalog cells are rejected before any vendor call with "commodity acquisition
 is not available on the V2 path (CFFEX only); use the originally locked plugin version
-for the previous behavior"; the iFinD sector catalog mode (`source="ifind_sector"`) is
-retired on this line and the V2 commodity scope is pending. Installations that still
+for the previous behavior". V2 commodity scope uses separate provider IDs
+(`ifind_commodity_contract_catalog` and `ifind_commodity_contract_day`, below) rather
+than the retired `source="ifind_sector"` catalog mode, which remains retired. Installations that still
 need the previous commodity, sector-catalog or observation rows stay on their locked
 plugin version. Sections below that describe those paths are historical.
 
@@ -28,14 +29,13 @@ plugin version. Sections below that describe those paths are historical.
 Production DAL acquisition on this line serves CFFEX futures inputs through the V2
 schemas: `future-bar` (daily bars without multiplier, lifecycle dates or margin rates),
 `future-contract-catalog` (with `multiplier` from the vendor and `tick_size` from pinned tick evidence)
-and `execution-terms`. Commodity daily cells (SHFE, DCE, CZCE), the iFinD sector catalog
-mode and `contract-observation` are rejected on this line; see the BREAKING note above.
-Installations that still need them stay on their locked plugin version, where the
-restricted historical single-day commodity slice, the sector catalog and the
-observation rows remain available with the conventions described in the historical
-sections below. INE and GFEX remain separate gaps: INE codes are shape-validated but no
-INE product is enabled, and GFEX codes are rejected until joseph-api declares a GFEX
-exchange spec.
+and `execution-terms`. On `ifind_contract_day` and `ifind_contract_catalog`, commodity
+cells, the iFinD sector catalog mode and `contract-observation` remain rejected; see the
+BREAKING note above. The separate V2 commodity providers below cover non-CFFEX daily
+and catalog reads under their own contracts. Installations that still need the legacy
+commodity slice, sector catalog or observation rows stay on their locked plugin
+version. INE is registered at the suffix layer but no INE product is enabled, and GFEX
+is unregistered (no `GFE` suffix): `.GFE` codes are rejected as an unregistered suffix.
 
 ## Installation and credentials
 
@@ -62,9 +62,9 @@ transport failures are not retried and raise `IfindError`. Both errors subclass
 
 ## Provider inventory
 
-Provider objects are exposed in `joseph_dal_ifind.providers.DAL_PROVIDERS` — or, for
-`ifind_contract_day` and `ifind_contract_catalog`, in `joseph_dal_ifind.futures_v2.DAL_PROVIDERS` —
-and through matching `joseph_dal.providers` entry points that resolve the same objects. All use DAL
+Provider objects are exposed in `joseph_dal_ifind.providers.DAL_PROVIDERS` — or, for the
+v2 futures factories, in `joseph_dal_ifind.futures_v2.DAL_PROVIDERS` — and through
+matching `joseph_dal.providers` entry points that resolve the same objects. All use DAL
 `RowProviderFactory`/`RowProviderSpec` discovery and canonical capability IDs from
 `joseph_dal.capability_ids`.
 
@@ -73,6 +73,8 @@ and through matching `joseph_dal.providers` entry points that resolve the same o
 | `ifind_calendar` | `trading-calendar` | live, file | `marketcode` |
 | `ifind_contract_day` | `future-bar` (v2) | live, file | `historical_database` |
 | `ifind_contract_catalog` | `future-contract-catalog` (v2) | live, file | `tick_path` and `tick_sha256` (required), `trusted_cffex_http`, `historical_enumeration`, `historical_database` |
+| `ifind_commodity_contract_catalog` | `future-contract-catalog` (v2) | live, file | `mapping_path` and `mapping_sha256` (required; evidence-only, no vendor calls) |
+| `ifind_commodity_contract_day` | `future-bar` (v2) | live, file | none (host-managed credentials) |
 | `ifind_execution_costs` | `execution-costs` | live, file | `historical_database` |
 | `ifind_contract_bars` | `future-bar-minute` | live, file | `session_start`, `session_end`, `historical_database` |
 | `ifind_index_bars` | `spot-bar-minute` | live, file | `session_start`, `session_end`, `historical_database` |
@@ -90,9 +92,65 @@ selects the vendor `Interval` parameter, the session-bound grid and the row `int
 one-minute and five-minute cells of the same product are separate cells with separate
 revisions and cache entries, and the five-minute source identity and rows are unchanged.
 
+### V2 commodity catalog and D1 daily contracts
+
+Both factories live in `joseph_dal_ifind.commodity_v2`, are exported in
+`joseph_dal_ifind.futures_v2.DAL_PROVIDERS` and load through
+`joseph_dal_ifind.futures_v2` entry points.
+
+- `ifind_commodity_contract_catalog` builds v2 `future-contract-catalog` rows from a
+  pinned JSON sector block mapping (`mapping_path`, `mapping_sha256` verified before
+  use, folded into `source_identity`) with no credential lookup and no vendor call.
+  Demand cells are `(day, canonical product)` for non-CFFEX products present in both
+  `SECTOR_BLOCKS` and the mapping. `contracts` entries in the mapping name the physical
+  vendor codes and carry optional typed `listing_date`, `maturity_date`, `multiplier`
+  and `tick_size` alongside `block_id`, optional `block_path` (`商品与期货->...` three
+  segments), `mixed_tokens` and `mixed_observed` as enumeration evidence. Canonical
+  physical `symbol` uses joseph-api normalizers; a three-digit CZCE code is anchored to
+  its vendor `maturity_date` when known, never the cell day. Fields absent from the
+  evidence are `None` and named in `row["missing"]` — never fabricated — and carry no
+  `field_known_at` clock; present fields carry the evidence capture clock and
+  `timestamp == known_at`. Every requested cell receives a completeness clock in
+  `result.completeness` (written to `catalog-completeness.json` by DAL on export).
+  Cells before every known contract `listing_date` (or a product-level `listing_date`)
+  emit no rows and are returned in `covered_empty`. `build_commodity_catalog` returns
+  the same result in `.fetch_result()` plus `.evidence[cell]` recording block ID/path,
+  mapping digest, mixed tokens, per-contract exclusions (`pre_listing` or `matured`)
+  and `empty_reason` (`pre_listing`) for empty cells. Mixed shapes, foreign product
+  codes, non-`0910` block IDs and unregistered suffixes in the mapping fail closed.
+  Admission boundary: DAL's write-time `validate_trading_row` still requires non-null
+  `listing_date`, `maturity_date`, `multiplier` and `tick_size` on published catalog
+  rows, so rows with fields in `missing` are produced by `fetch` (and pass DAL's `_fetch`
+  clock validation) but cannot be written into an admitted catalog revision until the
+  evidence supplies typed values or DAL revises that check.
+- `ifind_commodity_contract_day` implements the D1 daily rule on commodity `future-bar`
+  v2 rows. Demand cells are canonical physical contracts or canonical product cells
+  with a DAL contract binding (bare products rejected; CFFEX rejected). It queries
+  `cmd_history_quotation` for `open,high,low,close,volume,amount,openInterest,settlement`
+  (`Interval=D`, `CPS=1`, `Fill=Omit`). D1 is a row-validity rule with no clock or
+  evidence-type exemption: close and settlement (`settlement`) must be finite numbers
+  greater than zero and volume and open interest (`openInterest`) must be non-negative
+  finite numbers when present. A row with null `open`/`high`/`low` and zero open interest
+  but valid close and settlement is a no-trading shell: it is excluded from daily rows,
+  recorded with reason `expired_null_ohlc_no_trading` and reported in `covered_empty` so
+  it does not abort the batch. Rows with invalid close/settlement or inconsistent
+  volume/open interest are rejected by cell (no bar row and not `covered_empty`, logged
+  with the cell and reason), and other cells continue; `parse_commodity_daily_batch`
+  exposes the same outcomes as `.rows`, `.no_trading` (reason per cell) and `.rejected`
+  (reason string naming cell and day). Canonical cell identity is preserved — Zhengzhou
+  three-digit vendor codes are never re-expanded from the cell day. `INE` is registered
+  as a suffix with no enabled product (`INE` product codes fail product validation);
+  `GFEX` is unregistered and `.GFE` symbols are rejected as an unregistered suffix
+  before credentials or vendor calls.
+
+Daily demand generation limited to main/far months (`%1` and far-rule selectors) belongs
+to the strategy-state package (D2) and is not generated by these providers. Expanding
+beyond the worked-example mapping coverage, contract multipliers/tick sizes not present
+in block-mapping evidence, and fixed-fee coverage are separate follow-ups.
+
 ### Entry-point inventory
 
-Kept row providers are the ten IDs in the table above. The `ifind_futures`
+Kept row providers are the twelve IDs in the table above. The `ifind_futures`
 entry point keeps existing configurations working. It inherits contract selection,
 symbol normalization and window explanations from the DAL futures filter. Activate
 either `futures` or `ifind_futures` in a given run. Both own the same selectors.

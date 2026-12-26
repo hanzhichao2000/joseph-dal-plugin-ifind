@@ -1,4 +1,4 @@
-"""Explicit CFFEX factories for the versioned DAL registry, with opt-in research clocks."""
+"""V2 futures factories: CFFEX with opt-in research clocks, plus commodity catalog and D1 daily."""
 
 import hashlib
 import json
@@ -23,6 +23,7 @@ from .client import (
     _native_value,
     _optional_native_number,
 )
+from .commodity_v2 import COMMODITY_DAL_PROVIDERS
 from .contract_day import (
     bound_vendor_contracts,
     canonical_contract_product,
@@ -422,7 +423,10 @@ DAL_PROVIDERS = {
         ("ifind_execution_terms", _TERMS),
     )
 }
+DAL_PROVIDERS.update(COMMODITY_DAL_PROVIDERS)
 # The installed entry points load these names; joseph_dal.ingest requires them to be
 # the same objects as DAL_PROVIDERS[name].
 ifind_contract_day = DAL_PROVIDERS["ifind_contract_day"]
 ifind_contract_catalog = DAL_PROVIDERS["ifind_contract_catalog"]
+ifind_commodity_contract_catalog = DAL_PROVIDERS["ifind_commodity_contract_catalog"]
+ifind_commodity_contract_day = DAL_PROVIDERS["ifind_commodity_contract_day"]
