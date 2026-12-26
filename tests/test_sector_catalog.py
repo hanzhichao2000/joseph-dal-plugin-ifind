@@ -4,15 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from joseph_dal import CoverageCell
-from joseph_dal.batch import select_preflight
-from joseph_dal.capability_ids import FUTURE_CONTRACT_CATALOG
-from joseph_dal.exceptions import ProviderDiscoveryError
-from joseph_dal.row_provider import RowFetchResult
-from test_providers import discover, ingest_and_stream, make_enumeration
 
 from joseph_dal_ifind import client as client_module
-from joseph_dal_ifind import providers as provider_module
 from joseph_dal_ifind.catalog import (
     SECTOR_BLOCKS,
     SECTOR_MIXED_TOKENS,
@@ -327,75 +320,6 @@ def test_sector_mapping_and_contract_code_validation():
         sector_contract_code(None, "CFFEX.IC", reference_date=DAY)
 
 
-@pytest.mark.parametrize("product", tuple(CASES))
-def test_sector_provider_acquisition_and_dal_stream(monkeypatch, tmp_path, product):
-    vendor = SectorVendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_exchange_enumeration",
-        lambda *args, **kwargs: pytest.fail("sector source called exchange enumeration"),
-    )
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_history_enumeration",
-        lambda *args, **kwargs: pytest.fail("sector source called exchange history"),
-    )
-    registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    case = CASES[product]
-    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, product)
-    result, events = ingest_and_stream(
-        registration, FUTURE_CONTRACT_CATALOG, {cell}, tmp_path, expected_events=2
-    )
-    assert result.manifest["status"] == "success"
-    assert [event["symbol"] for event in events] == list(case["canonical"])
-    assert {event["product"] for event in events} == {product}
-    assert all(event["known_at"].utcoffset() is not None for event in events)
-    assert vendor.calls == [
-        (
-            "data_pool",
-            {
-                "reportname": "p03291",
-                "functionpara": {
-                    "date": DAY_TEXT,
-                    "blockname": case["block"],
-                    "iv_type": "allcontract",
-                },
-                "outputpara": "p03291_f001,p03291_f002,p03291_f003,p03291_f004",
-            },
-        ),
-        (
-            "basic_data_service",
-            {
-                "codes": ",".join(case["contracts"]),
-                "indipara": [
-                    {"indicator": "ths_contract_listed_date_future", "indiparams": []},
-                    {"indicator": "ths_last_td_date_future", "indiparams": [DAY.isoformat()]},
-                ],
-            },
-        ),
-    ]
-
-
-def test_sector_provider_result_has_no_covered_empty(monkeypatch):
-    vendor = SectorVendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.m")
-    result = registration.provider.row_spec.fetch(frozenset({cell}))
-    assert isinstance(result, RowFetchResult)
-    assert result.covered_empty == frozenset()
-    rows = list(result.rows)
-    assert [row["symbol"] for row in rows] == ["DCE.m2612", "DCE.m2701"]
-    assert registration.provider.row_spec.cell_key(rows[0]) == cell
-
-
 def test_sector_observed_clock_captured_after_basic_response(monkeypatch):
     initial = datetime(2026, 12, 5, 8, 0, tzinfo=UTC)
     later = initial + timedelta(seconds=5)
@@ -421,7 +345,7 @@ def test_sector_observed_clock_captured_after_basic_response(monkeypatch):
     assert all(set(row.field_known_at.values()) == {later} for row in rows)
 
 
-def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
+def test_sector_client_historical_and_product_guards(monkeypatch):
     calls = []
 
     def query(self, endpoint, payload):
@@ -436,80 +360,6 @@ def test_sector_historical_guards_and_exchange_compatibility(monkeypatch):
     with pytest.raises(ValueError, match="unsupported iFinD sector"):
         IfindClient("fake").fetch_sector_catalog(DAY, "SHFE.bu")
     assert calls == []
-
-    with pytest.raises(ProviderDiscoveryError, match="invalid settings"):
-        discover(
-            "ifind_contract_catalog",
-            {
-                "ifind_contract_catalog": {
-                    "source": "ifind_sector",
-                    "historical_database": True,
-                }
-            },
-        )
-    exchange_historical = discover(
-        "ifind_contract_catalog",
-        {
-            "ifind_contract_catalog": {
-                "historical_database": True,
-                "trusted_cffex_http": True,
-            }
-        },
-    )
-    assert exchange_historical.provider.row_spec.source_identity == (
-        provider_module._digest_identity(
-            "ifind_contract_catalog", {"historical_database": True, "catalog_completeness": 1}
-        )
-    )
-
-    monkeypatch.setattr(
-        "joseph_api.resolve_auth",
-        lambda *args, **kwargs: pytest.fail("historical sector cell resolved credentials"),
-    )
-    monkeypatch.setattr(
-        provider_module,
-        "IfindClient",
-        lambda *args, **kwargs: pytest.fail("historical sector cell constructed a client"),
-    )
-    registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    future = CoverageCell(FUTURE_CONTRACT_CATALOG, today + timedelta(days=1), "CFFEX.IC")
-    with pytest.raises(ValueError, match="sector catalog"):
-        registration.provider.row_spec.fetch(frozenset({future}))
-
-
-@pytest.mark.parametrize(
-    "cells",
-    [
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.XX"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.bb"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.bu"),),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.pp"),),
-        (
-            CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IC"),
-            CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "SHFE.bu"),
-        ),
-        (CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "000300.SH"),),
-    ],
-)
-def test_sector_invalid_cells_fail_before_credentials(monkeypatch, cells):
-    monkeypatch.setattr(
-        "joseph_api.resolve_auth",
-        lambda *args, **kwargs: pytest.fail("invalid sector cell resolved credentials"),
-    )
-    monkeypatch.setattr(
-        provider_module,
-        "IfindClient",
-        lambda *args, **kwargs: pytest.fail("invalid sector cell constructed a client"),
-    )
-    registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    with pytest.raises(ValueError, match="sector catalog"):
-        registration.provider.row_spec.fetch(frozenset(cells))
 
 
 @pytest.mark.parametrize(
@@ -714,106 +564,3 @@ def test_sector_pre_listing_rows_become_an_explicit_empty_sample(monkeypatch, da
     assert {row.listing_date for row in sample.rows} == {IM_LISTING_DAY}
     assert all(row.day == day for row in sample.rows)
     assert sample.excluded == ()
-
-
-def test_sector_unlisted_cell_is_covered_empty_through_provider(monkeypatch, tmp_path):
-    _fixed_lifecycle_vendor(monkeypatch, "CFFEX.IM", IM_LIFECYCLE)
-    registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    unlisted = CoverageCell(FUTURE_CONTRACT_CATALOG, date(2022, 7, 21), "CFFEX.IM")
-    listed = CoverageCell(FUTURE_CONTRACT_CATALOG, IM_LISTING_DAY, "CFFEX.IM")
-    result = registration.provider.row_spec.fetch(frozenset({unlisted, listed}))
-    assert result.covered_empty == frozenset({unlisted})
-    assert [row["symbol"] for row in result.rows] == [f"CFFEX.{code[:-4]}" for code in IM_LIFECYCLE]
-    assert result.rows[0]["listing_date"] == IM_LISTING_DAY
-    preflight, events = ingest_and_stream(
-        registration, FUTURE_CONTRACT_CATALOG, {unlisted}, tmp_path, expected_events=0
-    )
-    assert preflight.manifest["status"] == "success"
-    assert events == []
-
-
-def test_sector_source_identity_exchange_compatibility_and_cache_isolation(monkeypatch, tmp_path):
-    exchange_identity = provider_module._digest_identity(
-        "ifind_contract_catalog", {"historical_database": False, "catalog_completeness": 1}
-    )
-    default = discover("ifind_contract_catalog")
-    explicit = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "exchange"}},
-    )
-    assert default.provider.row_spec.source_identity == exchange_identity
-    assert explicit.provider.row_spec.source_identity == exchange_identity
-    with pytest.raises(ProviderDiscoveryError, match="invalid settings"):
-        discover(
-            "ifind_contract_catalog",
-            {"ifind_contract_catalog": {"source": "implicit_fallback"}},
-        )
-
-    vendor = SectorVendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_exchange_enumeration",
-        lambda self, day, product: make_enumeration(day, product, ["IC2612.CFE"]),
-    )
-    exchange_registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"trusted_cffex_http": True}},
-    )
-    sector_registration = discover(
-        "ifind_contract_catalog",
-        {"ifind_contract_catalog": {"source": "ifind_sector"}},
-    )
-    assert sector_registration.provider.row_spec.source_identity != exchange_identity
-    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IC")
-    cache_dir = tmp_path / "cache"
-    _, exchange_result = select_preflight(
-        {cell},
-        ["ifind_contract_catalog"],
-        {"ifind_contract_catalog": exchange_registration},
-        work_dir=tmp_path / "exchange-work",
-        cache_dir=cache_dir,
-        read_policy="local_first",
-    )
-    assert any(endpoint == "basic_data_service" for endpoint, _ in vendor.calls)
-    assert all(endpoint != "data_pool" for endpoint, _ in vendor.calls)
-    assert (
-        exchange_result.revisions[0].revision.record.source
-        == exchange_registration.provider.row_spec.source_identity
-    )
-
-    vendor.calls.clear()
-    _, sector_result = select_preflight(
-        {cell},
-        ["ifind_contract_catalog"],
-        {"ifind_contract_catalog": sector_registration},
-        work_dir=tmp_path / "sector-work",
-        cache_dir=cache_dir,
-        read_policy="local_first",
-    )
-    assert [endpoint for endpoint, _ in vendor.calls] == [
-        "data_pool",
-        "basic_data_service",
-    ]
-    assert (
-        sector_result.revisions[0].revision.record.source
-        == sector_registration.provider.row_spec.source_identity
-    )
-
-    vendor.calls.clear()
-    _, warm_result = select_preflight(
-        {cell},
-        ["ifind_contract_catalog"],
-        {"ifind_contract_catalog": sector_registration},
-        work_dir=tmp_path / "sector-warm",
-        cache_dir=cache_dir,
-        read_policy="local_first",
-    )
-    assert vendor.calls == []
-    assert (
-        warm_result.revisions[0].revision.record.revision_id
-        == sector_result.revisions[0].revision.record.revision_id
-    )

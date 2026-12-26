@@ -34,7 +34,13 @@ from .contract_day import (
     vendor_contract_from_canonical,
 )
 from .model import AUTH
-from .providers import _day_only_key, _digest_identity, _lazy_credentials, _require_cffex_production
+from .providers import (
+    COMMODITY_V2_MESSAGE,
+    _day_only_key,
+    _digest_identity,
+    _lazy_credentials,
+    _require_cffex_production,
+)
 from .row_fetch import _cell_key, fetch_catalog_result, validate_catalog_cells
 
 _BAR = "future-bar"
@@ -171,12 +177,24 @@ def _terms(client, day, codes):
         )
 
 
+# Canonical symbols are `<EXCHANGE>.<product>`; every exchange other than CFFEX is a
+# commodity cell on this path. Raw vendor codes (`IF2612.CFE`) carry the exchange after
+# the dot and fall through to the raw-symbol rejection.
+_COMMODITY_EXCHANGES = frozenset({"SHFE", "DCE", "CZCE", "INE", "GFEX"})
+
+
+def _is_commodity_symbol(symbol):
+    return isinstance(symbol, str) and symbol.split(".", 1)[0] in _COMMODITY_EXCHANGES
+
+
 def _plan(cap, cells):
     plan = defaultdict(lambda: defaultdict(list))
     binding = current_contract_binding() if cap == _TERMS else None
     for cell in cells:
         if cell.capability_id != cap or type(cell.day) is not date:
             raise ValueError(f"expected dated {cap} cells")
+        if _is_commodity_symbol(cell.symbol):
+            raise ValueError(COMMODITY_V2_MESSAGE.format(what=f"daily cell {cell!r}"))
         validate_closed_trade_date(cell.day)
         if cap == _TERMS:
             if cell.symbol is not None or not binding or not binding.for_cell(cell):
@@ -332,7 +350,7 @@ def _factory(name, cap):
                 raise ValueError("catalog requires pinned tick_size evidence")
         elif tick_path is not None or tick_sha256 is not None:
             raise ValueError("tick evidence is only valid for catalog")
-        schema = default_registry(futures_v2=True).for_capability(cap)
+        schema = default_registry().for_capability(cap)
         token, auth_source = _lazy_credentials(credentials)
 
         def fetch(cells):
@@ -340,6 +358,11 @@ def _factory(name, cap):
             if not cells:
                 return RowFetchResult(())
             if cap == _CAT:
+                for cell in cells:
+                    if _is_commodity_symbol(cell.symbol):
+                        raise ValueError(COMMODITY_V2_MESSAGE.format(what=f"catalog cell {cell!r}"))
+                    if isinstance(cell.symbol, str):
+                        reject_bare_product(cell.symbol)
                 validate_catalog_cells(cells)
                 for cell in cells:
                     validate_closed_trade_date(cell.day)
@@ -399,3 +422,7 @@ DAL_PROVIDERS = {
         ("ifind_execution_terms", _TERMS),
     )
 }
+# The installed entry points load these names; joseph_dal.ingest requires them to be
+# the same objects as DAL_PROVIDERS[name].
+ifind_contract_day = DAL_PROVIDERS["ifind_contract_day"]
+ifind_contract_catalog = DAL_PROVIDERS["ifind_contract_catalog"]

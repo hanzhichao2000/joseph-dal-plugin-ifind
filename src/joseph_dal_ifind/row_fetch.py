@@ -1,6 +1,5 @@
 """Canonical iFinD row decoders and DAL row-provider helpers."""
 
-import math
 import re
 from datetime import UTC, date, datetime
 
@@ -20,25 +19,16 @@ from joseph_dal.coverage import CoverageCell
 from joseph_dal.row_provider import RowFetchResult, RowProviderSpec
 from joseph_dal.row_registration import register_row_provider
 from joseph_dal.schemas import (
-    AMOUNT_ESTIMATOR_ID,
-    AMOUNT_ESTIMATOR_INPUTS,
-    AMOUNT_ESTIMATOR_VERSION,
     default_registry,
     validate_capability_id,
 )
 
 from .catalog import SECTOR_BLOCKS
-from .client import DAILY_ENDPOINT, IfindError, _daily_tables, _single_value
 from .contract_day import (
     CANONICAL_PRODUCT,
-    DAY_FIELDS,
-    OPTIONAL_DAY_FIELDS,
     SHANGHAI,
-    bound_canonical_contracts,
-    bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
-    contract_product,
     reject_bare_product,
     reject_commodity_product_batch,
     validate_daily_contract,
@@ -78,248 +68,6 @@ def _row_clock(value, default):
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError("row clock must be timezone-aware")
     return value
-
-
-def probe_turnover(client, day, contracts):
-    """Request turnover separately; a malformed or failed request is not absence evidence."""
-    response = client._query(
-        DAILY_ENDPOINT,
-        {
-            "codes": ",".join(contracts),
-            "indicators": "amount",
-            "startdate": day.isoformat(),
-            "enddate": day.isoformat(),
-            "functionpara": {"Interval": "D", "Fill": "Omit"},
-        },
-    )
-    try:
-        tables = _daily_tables(response, contracts, day.isoformat())
-        result = {}
-        for code in contracts:
-            table = tables[code]
-            value = _single_value(table, "amount") if "amount" in table else None
-            if value is not None and (
-                type(value) not in (int, float) or not math.isfinite(value) or value < 0
-            ):
-                raise ValueError("invalid turnover")
-            result[code] = value
-        return result
-    except (KeyError, TypeError, ValueError, OverflowError):
-        raise IfindError("iFinD returned invalid turnover probe data") from None
-
-
-def fetch_contract_day(cells, *, client, contracts_by_cell, historical_database=False):
-    """Fetch future-bar rows for product-batch or canonical physical daily cells."""
-    cells = frozenset(cells)
-    defer = False
-    for cell in cells:
-        if (
-            cell.capability_id != FUTURE_BAR
-            or cell.day is None
-            or not isinstance(cell.symbol, str)
-            or not cell.symbol
-        ):
-            raise ValueError("expected dated future-bar product or canonical physical cells")
-        if isinstance(cell.symbol, str):
-            reject_bare_product(cell.symbol)
-        contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
-        if bound_vendor_contracts(cell) is None:
-            reject_commodity_product_batch(cell.symbol)
-        if CANONICAL_PRODUCT.fullmatch(cell.symbol):
-            if not contracts or (
-                bound_vendor_contracts(cell) is None
-                and any(not code.endswith(".CFE") for code in contracts)
-            ):
-                raise ValueError("commodity product-batch cells are unsupported")
-            defer = defer or any(not code.endswith(".CFE") for code in contracts)
-            if any(
-                canonical_contract_product(code, reference_date=cell.day) != cell.symbol
-                for code in contracts
-            ):
-                raise ValueError("contracts must match the requested product")
-        else:
-            vendor = vendor_contract_from_canonical(cell.symbol)
-            defer = defer or not vendor.endswith(".CFE")
-            if contracts != (vendor,):
-                raise ValueError("physical daily cell requires exactly its configured contract")
-            validate_daily_contract(cell.day, vendor, historical_database=historical_database)
-    commodity_pairs = sorted(
-        {
-            (cell.day, code)
-            for cell in cells
-            for code in contracts_by_cell.get(cell, ())
-            if not code.endswith(".CFE")
-        }
-    )
-    commodity_samples = {}
-    if commodity_pairs:
-        fetched = client.fetch_commodity_days(
-            commodity_pairs, historical_database=historical_database
-        )
-        for sample in fetched:
-            key = (sample.trade_date, sample.contract)
-            if key in commodity_samples:
-                raise ValueError("duplicate commodity sample from batch client")
-            commodity_samples[key] = sample
-        if set(commodity_samples) != set(commodity_pairs):
-            raise ValueError("commodity batch response does not match requested pairs")
-    buffered = []
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-        if (
-            cell.capability_id != FUTURE_BAR
-            or cell.day is None
-            or not isinstance(cell.symbol, str)
-            or not cell.symbol
-        ):
-            raise ValueError(
-                "expected dated future-bar product or canonical physical cells such as CFFEX.IF2612"
-            )
-        contracts = tuple(sorted(set(contracts_by_cell.get(cell, ()))))
-        canonical_by_vendor = None
-        if CANONICAL_PRODUCT.fullmatch(cell.symbol):
-            binding = "product"
-            product = cell.symbol
-            if not contracts or any(
-                canonical_contract_product(code, reference_date=cell.day) != product
-                for code in contracts
-            ):
-                raise ValueError("contracts must match the requested product")
-            if len({code.rsplit(".", 1)[-1] for code in contracts}) != 1:
-                raise ValueError("ambiguous product cell across exchanges")
-            canonical_by_vendor = bound_canonical_contracts(cell)
-        else:
-            vendor = vendor_contract_from_canonical(cell.symbol)
-            binding = "physical"
-            product = canonical_contract_product(vendor, reference_date=cell.day)
-            if contracts != (vendor,):
-                raise ValueError("physical daily cell requires exactly its configured contract")
-        turnover = (
-            probe_turnover(client, cell.day, contracts)
-            if all(code.endswith(".CFE") for code in contracts)
-            else {}
-        )
-        if all(code.endswith(".CFE") for code in contracts):
-            samples = client.fetch_contract_days(
-                cell.day, contracts, historical_database=historical_database
-            )
-        else:
-            samples = tuple(commodity_samples[(cell.day, code)] for code in contracts)
-        if {sample.contract for sample in samples} != set(contracts) or len(samples) != len(
-            contracts
-        ):
-            raise ValueError("contract day response does not match requested contracts")
-        for sample in samples:
-            source = sample.rows[0]
-            if source.day != cell.day or source.symbol != sample.contract:
-                raise ValueError("contract day response has mismatched coordinates")
-            if binding == "physical":
-                symbol = cell.symbol
-            elif canonical_by_vendor is not None:
-                symbol = canonical_by_vendor[sample.contract]
-            elif sample.contract.endswith(".CZC"):
-                raise ValueError(
-                    "Zhengzhou product cells require a DAL catalog binding for identity"
-                )
-            else:
-                symbol = canonical_physical_symbol(sample.contract, reference_date=cell.day)
-            if (
-                source.product != contract_product(source.symbol, reference_date=cell.day)
-                or canonical_contract_product(source.symbol, reference_date=cell.day) != product
-            ):
-                raise ValueError("contract day response product mismatch")
-            row = {name: getattr(source, name) for name in DAY_FIELDS}
-            active = [*DAY_FIELDS, *OPTIONAL_DAY_FIELDS]
-            if historical_database:
-                clocks = {
-                    name: source.availability.get(name)
-                    for name in active
-                    if getattr(source, name) is not None
-                }
-                if any(clock is None or clock.utcoffset() is None for clock in clocks.values()):
-                    raise ValueError("contract day visibility is unavailable")
-            else:
-                observed = _row_clock(sample.observed_at, datetime.now(UTC))
-                clocks = {
-                    name: _row_clock(source.availability.get(name), observed)
-                    for name in active
-                    if getattr(source, name) is not None
-                }
-            known_at = max(
-                clocks.values(), default=_row_clock(sample.observed_at, datetime.now(UTC))
-            )
-            row.update(
-                day=cell.day,
-                symbol=symbol,
-                product=product,
-                **{name: getattr(source, name) for name in OPTIONAL_DAY_FIELDS},
-                known_at=known_at,
-                timestamp=known_at,
-                field_known_at=clocks,
-                provenance={
-                    name: value.model_dump(mode="json") for name, value in source.provenance.items()
-                },
-                observed_at=(
-                    sample.observed_at.astimezone(UTC).isoformat()
-                    if sample.observed_at is not None
-                    else None
-                ),
-                availability_convention=sample.availability_convention,
-                response_sha256=getattr(sample, "response_sha256", None),
-            )
-            if source.symbol.endswith(".CFE"):
-                amount = turnover[source.symbol]
-            else:
-                amount = sample.amount
-                if amount is not None:
-                    amount_clock = _row_clock(sample.amount_available_at, None)
-                    known_at = max(known_at, amount_clock)
-                    row["known_at"] = row["timestamp"] = known_at
-                    row["provenance"]["amount"] = sample.amount_source.model_dump(mode="json")
-            basis = "vendor_reported" if amount is not None else None
-            metadata = dict.fromkeys(
-                (
-                    "amount_derived_from",
-                    "amount_estimator",
-                    "amount_estimator_version",
-                    "amount_exact",
-                )
-            )
-            if (
-                source.symbol.endswith(".CFE")
-                and amount is None
-                and all(row.get(name) is not None for name in AMOUNT_ESTIMATOR_INPUTS)
-            ):
-                amount = (
-                    row["volume"]
-                    * row["multiplier"]
-                    * (row["high"] + row["low"] + row["close"])
-                    / 3
-                )
-                if not math.isfinite(amount):
-                    raise ValueError("estimated amount is not finite")
-                basis = "estimated"
-                metadata.update(
-                    amount_derived_from=list(AMOUNT_ESTIMATOR_INPUTS),
-                    amount_estimator=AMOUNT_ESTIMATOR_ID,
-                    amount_estimator_version=AMOUNT_ESTIMATOR_VERSION,
-                    amount_exact=False,
-                )
-            row.update(amount=amount, amount_basis=basis, **metadata)
-            if amount is not None:
-                row["field_known_at"] = {**row["field_known_at"], "amount": known_at}
-            missing = [
-                name for name in (*DAY_FIELDS, *OPTIONAL_DAY_FIELDS, "amount") if row[name] is None
-            ]
-            if binding == "product":
-                row["subject"] = product
-            if missing:
-                row["missing"] = missing
-            if defer:
-                buffered.append(row)
-            else:
-                yield row
-    if defer:
-        yield from buffered
 
 
 def fetch_calendar(cells, *, client, marketcode="212020001"):
@@ -639,66 +387,6 @@ def fetch_index_constituents(cells, *, client, index_codes):
         if weights is None:
             row["missing"] = ["weights"]
         yield row
-
-
-def fetch_observations(cells, *, client, historical_database=False):
-    """Fetch contract observations while preserving the source field clocks."""
-    cells = frozenset(cells)
-    defer = False
-    for cell in cells:
-        if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
-            raise ValueError("expected dated contract-observation cells with canonical symbols")
-        vendor = vendor_contract_from_canonical(cell.symbol)
-        defer = defer or not vendor.endswith(".CFE")
-        validate_daily_contract(cell.day, vendor, historical_database=historical_database)
-    buffered = []
-    for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-        if cell.capability_id != CONTRACT_OBSERVATION or cell.day is None or not cell.symbol:
-            raise ValueError(
-                "expected dated contract-observation cells with a canonical physical "
-                "CFFEX symbol such as CFFEX.IF2612"
-            )
-        vendor = vendor_contract_from_canonical(cell.symbol)
-        product = contract_product(vendor, reference_date=cell.day)
-        sample = client.fetch_contract_day(
-            cell.day, vendor, historical_database=historical_database
-        )
-        source = sample.rows[0]
-        if source.day != cell.day or source.symbol != vendor or source.product != product:
-            raise ValueError("observation response contains an unrequested cell")
-        names = ("open_interest", "volume", "close")
-        if any(getattr(source, name) is None for name in names):
-            raise ValueError("observation requires values")
-        if historical_database:
-            clocks = {name: source.availability.get(name) for name in names}
-            if any(clock is None or clock.utcoffset() is None for clock in clocks.values()):
-                raise ValueError("observation requires source visibility clocks")
-        else:
-            observed = _row_clock(sample.observed_at, datetime.now(UTC))
-            clocks = {name: _row_clock(source.availability.get(name), observed) for name in names}
-        clock = max(clocks.values())
-        row = {
-            "day": cell.day,
-            "symbol": cell.symbol,
-            "timestamp": clock,
-            "known_at": clock,
-            **{name: getattr(source, name) for name in names},
-            "field_known_at": clocks,
-            "provenance": {name: source.provenance[name].model_dump(mode="json") for name in names},
-            "observed_at": (
-                sample.observed_at.astimezone(UTC).isoformat()
-                if sample.observed_at is not None
-                else None
-            ),
-            "response_sha256": getattr(sample, "response_sha256", None),
-            "availability_convention": sample.availability_convention,
-        }
-        if defer:
-            buffered.append(row)
-        else:
-            yield row
-    if defer:
-        yield from buffered
 
 
 def fetch_index_daily(cells, *, client):

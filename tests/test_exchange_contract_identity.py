@@ -6,11 +6,11 @@ from datetime import date
 import pytest
 from joseph_api.enums import Exchange
 from joseph_api.instruments import normalize_exchange_symbol
-from joseph_dal.capability_ids import CONTRACT_OBSERVATION, FUTURE_BAR, FUTURE_CONTRACT_CATALOG
+from joseph_dal.capability_ids import FUTURE_BAR, FUTURE_CONTRACT_CATALOG
 from joseph_dal.coverage import CoverageCell
 
 from joseph_dal_ifind.catalog import SECTOR_BLOCKS, sector_contract_code
-from joseph_dal_ifind.client import IfindClient, IfindError
+from joseph_dal_ifind.client import IfindClient
 from joseph_dal_ifind.contract_day import (
     bound_canonical_contracts,
     canonical_contract_product,
@@ -19,7 +19,7 @@ from joseph_dal_ifind.contract_day import (
     vendor_contract_from_canonical,
 )
 from joseph_dal_ifind.model import SUFFIX_EXCHANGE
-from joseph_dal_ifind.row_fetch import fetch_catalog_result, fetch_contract_day, fetch_observations
+from joseph_dal_ifind.row_fetch import fetch_catalog_result
 
 DAY = date(2026, 12, 4)
 VERIFIED_BLOCKS = {
@@ -154,69 +154,6 @@ def test_zhengzhou_sector_codes_exclude_mixed_and_reject_foreign():
         sector_contract_code("MAZL3.CZC", "CZCE.MA", reference_date=DAY)
 
 
-def _daily_payload(payload, days, drop=()):
-    tables = []
-    for code in payload["codes"].split(","):
-        series_days = [d for d in days if (d, code) not in drop]
-        tables.append(
-            {
-                "thscode": code,
-                "time": [d.isoformat() for d in series_days],
-                "table": {
-                    "open": [200] * len(series_days),
-                    "high": [203] * len(series_days),
-                    "low": [199] * len(series_days),
-                    "close": [201] * len(series_days),
-                    "volume": [10] * len(series_days),
-                    "amount": [1234] * len(series_days),
-                    "openInterest": [20] * len(series_days),
-                    "settlement": [202] * len(series_days),
-                },
-            }
-        )
-    return {"tables": tables}
-
-
-def test_zhengzhou_daily_rows_carry_canonical_identity(monkeypatch):
-    days = [date(2026, 12, 1), date(2026, 12, 2)]
-    cells = frozenset(CoverageCell(FUTURE_BAR, day, "CZCE.MA2701") for day in days)
-    contracts_by_cell = {cell: ("MA701.CZC",) for cell in cells}
-    seen = []
-
-    def query(self, endpoint, payload):
-        seen.append(payload)
-        return _daily_payload(payload, days)
-
-    monkeypatch.setattr(IfindClient, "_query", query)
-    rows = list(
-        fetch_contract_day(cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell)
-    )
-    assert len(seen) == 1 and seen[0]["codes"] == "MA701.CZC"
-    assert [(r["day"], r["symbol"], r["product"]) for r in rows] == [
-        (day, "CZCE.MA2701", "CZCE.MA") for day in days
-    ]
-    assert all("MA701" not in str(r["symbol"]) for r in rows)
-
-
-def test_incomplete_zhengzhou_daily_range_fails_closed(monkeypatch):
-    days = [date(2026, 12, 1), date(2026, 12, 2)]
-    cells = frozenset(CoverageCell(FUTURE_BAR, day, "CZCE.MA2701") for day in days)
-    contracts_by_cell = {cell: ("MA701.CZC",) for cell in cells}
-    monkeypatch.setattr(
-        IfindClient,
-        "_query",
-        lambda self, endpoint, payload: _daily_payload(
-            payload, days, drop={(days[1], "MA701.CZC")}
-        ),
-    )
-    with pytest.raises(IfindError):
-        list(
-            fetch_contract_day(
-                cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell
-            )
-        )
-
-
 # Zhengzhou delivery-month identity (the date rule alone rolls a contract in its delivery month).
 DELIVERY_DAY = date(2021, 5, 10)  # MA105 (May 2021) is live until 2021-05-19
 
@@ -286,22 +223,6 @@ def test_sector_rows_keep_delivery_month_identity(monkeypatch):
     assert sorted(r["symbol"] for r in result.rows) == ["CZCE.MA2105", "CZCE.MA2109"]
 
 
-def test_daily_physical_cell_keeps_identity_in_delivery_month(monkeypatch):
-    cells = frozenset({CoverageCell(FUTURE_BAR, DELIVERY_DAY, "CZCE.MA2105")})
-    contracts_by_cell = {cell: ("MA105.CZC",) for cell in cells}
-    monkeypatch.setattr(
-        IfindClient,
-        "_query",
-        lambda self, endpoint, payload: _daily_payload(payload, [DELIVERY_DAY]),
-    )
-    rows = list(
-        fetch_contract_day(cells, client=IfindClient("fake"), contracts_by_cell=contracts_by_cell)
-    )
-    assert [(r["day"], r["symbol"], r["product"]) for r in rows] == [
-        (DELIVERY_DAY, "CZCE.MA2105", "CZCE.MA")
-    ]
-
-
 def test_bound_canonical_contracts_map_vendor_to_canonical(monkeypatch):
     cell = CoverageCell(FUTURE_BAR, DELIVERY_DAY, "CZCE.MA")
 
@@ -315,42 +236,3 @@ def test_bound_canonical_contracts_map_vendor_to_canonical(monkeypatch):
         "MA105.CZC": "CZCE.MA2105",
         "MA109.CZC": "CZCE.MA2109",
     }
-
-
-def _observation_sample(vendor, day):
-    from joseph_dal_ifind.client import _parse_commodity_day_response
-
-    table = {
-        "open": [200],
-        "high": [203],
-        "low": [199],
-        "close": [201],
-        "volume": [10],
-        "amount": [1234],
-        "openInterest": [20],
-        "settlement": [202],
-    }
-    raw = {"tables": [{"thscode": vendor, "time": [day.isoformat()], "table": table}]}
-    from datetime import UTC, datetime
-
-    return _parse_commodity_day_response(raw, day, vendor, datetime(2026, 12, 22, 8, 0, tzinfo=UTC))
-
-
-def test_observation_path_keeps_delivery_month_identity(monkeypatch):
-    cells = frozenset({CoverageCell(CONTRACT_OBSERVATION, DELIVERY_DAY, "CZCE.MA2105")})
-    monkeypatch.setattr(
-        IfindClient,
-        "fetch_contract_day",
-        lambda self, day, vendor, historical_database=False: _observation_sample(vendor, day),
-    )
-    rows = list(fetch_observations(cells, client=IfindClient("fake")))
-    assert [(r["day"], r["symbol"], r["close"]) for r in rows] == [
-        (DELIVERY_DAY, "CZCE.MA2105", 201)
-    ]
-
-
-def test_observation_path_still_rejects_retired_and_non_physical_cells():
-    for symbol in ("MA", "CZCE.MA"):
-        cell = CoverageCell(CONTRACT_OBSERVATION, DELIVERY_DAY, symbol)
-        with pytest.raises(ValueError):
-            list(fetch_observations(frozenset({cell}), client=IfindClient("fake")))

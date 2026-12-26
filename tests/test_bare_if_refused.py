@@ -2,16 +2,12 @@ from datetime import date
 
 import pytest
 from joseph_dal import CoverageCell
-from joseph_dal.capability_ids import (
-    FUTURE_BAR,
-    FUTURE_BAR_MINUTE,
-    FUTURE_CONTRACT_CATALOG,
-)
+from joseph_dal.capability_ids import FUTURE_BAR, FUTURE_BAR_MINUTE
 from test_providers import discover
 
 from joseph_dal_ifind import client as client_module
 from joseph_dal_ifind.client import IfindClient
-from joseph_dal_ifind.row_fetch import fetch_bars, fetch_contract_day
+from joseph_dal_ifind.row_fetch import fetch_bars
 
 DAY = date(2026, 12, 4)
 
@@ -41,7 +37,6 @@ def no_credentials_or_vendor(monkeypatch):
     [
         ("ifind_contract_day", FUTURE_BAR, "IF", "CFFEX.IF", None),
         ("ifind_contract_bars", FUTURE_BAR_MINUTE, "IF", "CFFEX.IF", 5),
-        ("ifind_contract_catalog", FUTURE_CONTRACT_CATALOG, "IF", "CFFEX.IF", None),
         ("ifind_contract_day", FUTURE_BAR, "m", "DCE.m", None),
         ("ifind_contract_day", FUTURE_BAR, "rb", "SHFE.rb", None),
         ("ifind_contract_day", FUTURE_BAR, "ag", "SHFE.ag", None),
@@ -58,12 +53,7 @@ def test_bare_product_cells_refused_before_credentials(
     interval,
     configured,
 ):
-    settings = {}
-    if configured:
-        if provider_id == "ifind_contract_catalog":
-            settings = {provider_id: {"trusted_cffex_http": True}}
-        else:
-            settings = {provider_id: {"historical_database": True}}
+    settings = {provider_id: {"historical_database": True}} if configured else {}
     reg = discover(provider_id, settings)
     cell = CoverageCell(capability, DAY, bare, interval)
     with pytest.raises(ValueError) as exc:
@@ -75,7 +65,7 @@ def test_bare_product_cells_refused_before_credentials(
 
 
 @pytest.mark.parametrize("bare,replacement", [("IF", "CFFEX.IF"), ("m", "DCE.m")])
-def test_direct_row_fetch_refuses_bare_products_without_client_calls(bare, replacement):
+def test_direct_fetch_bars_refuses_bare_products_without_client_calls(bare, replacement):
     class RecordingClient:
         def __init__(self):
             self.calls = 0
@@ -85,15 +75,6 @@ def test_direct_row_fetch_refuses_bare_products_without_client_calls(bare, repla
             raise AssertionError("unexpected query")
 
     client = RecordingClient()
-    day_cell = CoverageCell(FUTURE_BAR, DAY, bare)
-    with pytest.raises(ValueError) as day_exc:
-        tuple(
-            fetch_contract_day(
-                {day_cell}, client=client, contracts_by_cell={day_cell: ("IF2612.CFE",)}
-            )
-        )
-    assert bare in str(day_exc.value) and replacement in str(day_exc.value)
-
     minute_cell = CoverageCell(FUTURE_BAR_MINUTE, DAY, bare, 5)
     with pytest.raises(ValueError) as min_exc:
         tuple(
