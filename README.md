@@ -613,9 +613,12 @@ providers = discover_batch_providers(
   batch per day uses the existing procedure fee mapping for opening and
   ordinary closing, and separate same-day closing indicators. Rates are
   divided by 1000, fixed fees are per lot, speculative margin percentages
-  are divided by 100 and hedge ratios retained. Nulls remain missing.
-  Effective dates cover only the requested day. The adapter has no
-  account-specific fee overrides.
+  are divided by 100 and hedge ratios retained. A null per-lot fee
+  normalizes to zero only when its paired proportional rate is positive,
+  keeping the raw null and a `null-to-zero` mapping label in provenance;
+  two missing, two zero or mixed zero/missing pairs fail closed. Other
+  nulls remain missing. Effective dates cover only the requested day. The
+  adapter has no account-specific fee overrides.
 
 Acquisition clocks cannot certify historical decision-time availability.
 Only after the caller confirms the historical availability assumption for offline research, set `historical_database=true` on each applicable
