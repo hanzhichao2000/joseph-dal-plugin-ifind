@@ -22,7 +22,6 @@ from joseph_dal.admission import (
 )
 from joseph_dal.batch import _BatchSource
 from joseph_dal.capability_ids import (
-    CONTRACT_OBSERVATION,
     EXECUTION_COSTS,
     FUTURE_BAR,
     FUTURE_BAR_MINUTE,
@@ -53,7 +52,7 @@ from test_client_economics import economic_response
 from test_member_series import DAY as MEMBER_DAY
 from test_member_series import capture
 
-from joseph_dal_ifind import client, providers
+from joseph_dal_ifind import client, futures_v2, providers
 from joseph_dal_ifind.calendar import CalendarRow
 from joseph_dal_ifind.catalog import (
     _ACQUISITION_KEY,
@@ -72,7 +71,6 @@ EXPECTED = {
     "ifind_calendar": TRADING_CALENDAR,
     "ifind_contract_day": FUTURE_BAR,
     "ifind_contract_catalog": FUTURE_CONTRACT_CATALOG,
-    "ifind_contract_observation": CONTRACT_OBSERVATION,
     "ifind_execution_costs": EXECUTION_COSTS,
     "ifind_contract_bars": FUTURE_BAR_MINUTE,
     "ifind_index_bars": SPOT_BAR_MINUTE,
@@ -84,8 +82,11 @@ EXPECTED = {
 
 
 def discover(provider_id, settings=None, *, explicit=None):
+    module = (
+        futures_v2 if provider_id in ("ifind_contract_day", "ifind_contract_catalog") else providers
+    )
     return discover_batch_providers(
-        [providers],
+        [module],
         provider_ids={provider_id},
         schemas=default_registry(),
         provider_settings=settings,
@@ -251,7 +252,25 @@ def make_enumeration(day, product, symbols):
     return value.model_copy(update={"acquisition_proof": proof})
 
 
-def test_entry_points_discover_same_objects_without_settings_or_credentials(monkeypatch):
+def _pinned_tick(tmp_path, symbols=("CFFEX.IF2612", "CFFEX.IF2701")):
+    path = tmp_path / "ticks.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "day": DAY.isoformat(),
+                    "symbol": symbol,
+                    "tick_size": 0.2,
+                    "known_at": "2026-12-10T03:00:00Z",
+                }
+                for symbol in symbols
+            ]
+        )
+    )
+    return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_entry_points_discover_same_objects_without_settings_or_credentials(monkeypatch, tmp_path):
     plugin_eps = [
         ep
         for ep in entry_points(group=PROVIDER_ENTRY_POINT_GROUP)
@@ -260,7 +279,10 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
     assert {ep.name for ep in plugin_eps} == set(EXPECTED)
     for ep in plugin_eps:
         declared = ep.load()
-        assert declared is providers.DAL_PROVIDERS[ep.name]
+        module = (
+            futures_v2 if ep.name in ("ifind_contract_day", "ifind_contract_catalog") else providers
+        )
+        assert declared is module.DAL_PROVIDERS[ep.name]
         assert isinstance(declared, RowProviderFactory)
         assert declared.provider_id == ep.name
         assert declared.capability_id == EXPECTED[ep.name]
@@ -274,7 +296,8 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
     registrations = discover_batch_providers(
         [providers], schemas=default_registry(), controlled=True
     )
-    assert set(registrations) == set(EXPECTED)
+    legacy_names = set(EXPECTED) - {"ifind_contract_day", "ifind_contract_catalog"}
+    assert set(registrations) == legacy_names
     for name, registration in registrations.items():
         declaration = registration.capabilities[EXPECTED[name]]
         assert declaration.capability_id == EXPECTED[name]
@@ -286,16 +309,28 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
     assert registrations["ifind_contract_authority"].transports == ("file",)
     assert registrations["ifind_member_positions"].transports == ("file",)
 
+    tick_path, tick_pin = _pinned_tick(tmp_path)
+    v2_registrations = discover_batch_providers(
+        [futures_v2],
+        provider_ids={"ifind_contract_day", "ifind_contract_catalog"},
+        schemas=default_registry(),
+        provider_settings={
+            "ifind_contract_catalog": {
+                "tick_path": tick_path,
+                "tick_sha256": tick_pin,
+            }
+        },
+        controlled=True,
+    )
+    for name in ("ifind_contract_day", "ifind_contract_catalog"):
+        declaration = v2_registrations[name].capabilities[EXPECTED[name]]
+        assert declaration.capability_id == EXPECTED[name]
+        assert declaration.schema_version == "2"
+
 
 @pytest.mark.parametrize(
     ("provider_id", "capability", "cell", "message"),
     [
-        (
-            "ifind_contract_day",
-            FUTURE_BAR,
-            CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF"),
-            "contracts_by_day",
-        ),
         (
             "ifind_contract_bars",
             FUTURE_BAR_MINUTE,
@@ -349,8 +384,6 @@ def test_invalid_contract_plan_is_retired_before_factory_parsing():
         {"2026-12-04": ["IF2612.CFE", "IF2612.CFE"]},
         {},
     ):
-        with pytest.raises(ValueError, match="contracts_by_day is retired"):
-            providers._create_contract_day(credentials=None, contracts_by_day=value)
         with pytest.raises(ValueError, match="contracts_by_day is retired"):
             providers.costs._create(credentials=None, contracts_by_day=value)
 
@@ -433,149 +466,6 @@ def test_minute_index_bars_are_exchange_qualified_and_not_tradable_spot(monkeypa
         bare.provider.row_spec.fetch({CoverageCell(SPOT_BAR_MINUTE, DAY, "000300", 5)})
 
 
-def test_contract_day_provider_terms_amount_and_historical_clock(monkeypatch, tmp_path):
-    vendor = Vendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {"ifind_contract_day": {"historical_database": True}}
-    registration = discover("ifind_contract_day", settings)
-    cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF2612")
-    _, events = ingest_and_stream(registration, FUTURE_BAR, {cell}, tmp_path)
-    row = events[0]
-    assert row["product"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612"
-    assert row["amount"] == 1234 and row["amount_basis"] == "vendor_reported"
-    assert row["known_at"] == datetime.fromisoformat("2026-12-04T17:00:00+08:00")
-    assert row["listing_date"] == date(2026, 4, 20)
-    assert row["maturity_date"] == date(2026, 12, 18)
-    assert row["multiplier"] == 300.0 and row["margin_rate"] is None
-    assert "margin_rate" in row["missing"]
-    margins = ("margin_rate_long", "margin_rate_short")
-    margins += ("hedge_margin_rate_long", "hedge_margin_rate_short")
-    assert [row[name] for name in margins] == [0.12, 0.14, 0.1, 0.08]
-    assert all(row["field_known_at"][name] == row["known_at"] for name in margins)
-    assert not set(margins) & set(row["missing"])
-    previous = providers._digest_identity(
-        "ifind_contract_day",
-        {
-            "contracts_by_day": {DAY.isoformat(): [CODE]},
-            "historical_database": True,
-            "commodity_history": providers._commodity_source_identity(),
-            "product_identity_version": providers.PRODUCT_IDENTITY_VERSION,
-            "cell_source_version": providers.DIRECT_PHYSICAL_IDENTITY_VERSION,
-        },
-    )
-    assert registration.provider.row_spec.source_identity != previous
-
-
-def test_contract_observation_provider_keeps_field_clocks(monkeypatch, tmp_path):
-    vendor = Vendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    settings = {"ifind_contract_observation": {"historical_database": True}}
-    registration = discover("ifind_contract_observation", settings)
-    cell = CoverageCell(CONTRACT_OBSERVATION, DAY, "CFFEX.IF2612")
-    _, events = ingest_and_stream(registration, CONTRACT_OBSERVATION, {cell}, tmp_path)
-    row = events[0]
-    assert row["symbol"] == "CFFEX.IF2612"
-    assert row["open_interest"] == 0 and row["volume"] == 0.0
-    assert row["known_at"] == datetime.fromisoformat("2026-12-04T17:00:00+08:00")
-    assert set(row["field_known_at"]) == {"open_interest", "volume", "close"}
-    assert registration.provider.row_spec.cell_key(row) == cell
-    assert {payload.get("codes") for _, payload in vendor.calls} == {CODE}
-
-
-def test_contract_observation_rejects_raw_vendor_cell_before_credentials(monkeypatch):
-    monkeypatch.setattr(
-        "joseph_api.resolve_auth",
-        lambda *a, **k: pytest.fail("raw observation cell resolution read credentials"),
-    )
-    registration = discover(
-        "ifind_contract_observation",
-        {"ifind_contract_observation": {"historical_database": True}},
-    )
-    with pytest.raises(ValueError, match="canonical physical|raw vendor"):
-        registration.provider.row_spec.fetch(
-            frozenset({CoverageCell(CONTRACT_OBSERVATION, DAY, CODE)})
-        )
-
-
-def test_contract_catalog_provider_and_complete_empty_cell(monkeypatch, tmp_path):
-    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_exchange_enumeration",
-        lambda self, day, product: make_enumeration(
-            day, product, [CODE] if product == "CFFEX.IF" else []
-        ),
-    )
-    settings = {"ifind_contract_catalog": {"trusted_cffex_http": True}}
-    registration = discover("ifind_contract_catalog", settings)
-    cell = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IF")
-    _, events = ingest_and_stream(registration, FUTURE_CONTRACT_CATALOG, {cell}, tmp_path)
-    row = events[0]
-    assert row["product"] == "CFFEX.IF" and row["symbol"] == "CFFEX.IF2612"
-    assert row["listing_date"] == date(2026, 4, 20)
-    assert row["maturity_date"] == date(2026, 12, 18)
-    assert row["known_at"].tzinfo is not None
-    empty_cell = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IM")
-    empty_reg = discover("ifind_contract_catalog", settings)
-    source = _BatchSource(
-        empty_reg,
-        empty_reg.capabilities[FUTURE_CONTRACT_CATALOG],
-        "local_first",
-        tmp_path / "empty-work",
-        tmp_path / "empty-target",
-        on_gap="reject",
-    )
-    (root,) = tuple(source.acquire(frozenset({empty_cell})))
-    result = preflight(
-        {empty_cell},
-        SourceSpec(source, revisions=(root,)),
-        persist_manifest=False,
-    )
-    assert result.revisions[0].revision is not None
-    assert (
-        list(empty_reg.provider.iter_events(result.revisions[0].revision, FUTURE_CONTRACT_CATALOG))
-        == []
-    )
-
-
-def _catalog_preflight(monkeypatch, tmp_path, cells):
-    monkeypatch.setattr(IfindClient, "_query", Vendor().query)
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_exchange_enumeration",
-        lambda self, day, product: make_enumeration(
-            day, product, [CODE] if product == "CFFEX.IF" else []
-        ),
-    )
-    registration = discover(
-        "ifind_contract_catalog", {"ifind_contract_catalog": {"trusted_cffex_http": True}}
-    )
-    source = _BatchSource(
-        registration,
-        registration.capabilities[FUTURE_CONTRACT_CATALOG],
-        "local_first",
-        tmp_path / "work",
-        tmp_path / "target",
-        on_gap="reject",
-    )
-    roots = tuple(source.acquire(frozenset(cells)))
-    return preflight(set(cells), SourceSpec(source, revisions=roots), persist_manifest=False)
-
-
-def test_catalog_completeness_reaches_dal_admission(monkeypatch, tmp_path):
-    from joseph_dal.universe_filter import admitted_catalog
-
-    dated = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IF")
-    empty = CoverageCell(FUTURE_CONTRACT_CATALOG, CAT_DAY, "CFFEX.IM")
-    result = _catalog_preflight(monkeypatch, tmp_path, {dated, empty})
-    cutoff = datetime.now(UTC) + timedelta(days=1)
-    rows, _ = admitted_catalog(result, dated, cutoff)
-    assert [row["symbol"] for row in rows] == ["CFFEX.IF2612"]
-    assert admitted_catalog(result, empty, cutoff)[0] == []
-    with pytest.raises(ValueError, match="invalid catalog completeness evidence"):
-        admitted_catalog(result, dated, datetime(2026, 12, 4, 0, tzinfo=UTC))
-
-
 def test_catalog_completeness_missing_row_fails_closed():
     from joseph_dal_ifind import row_fetch
 
@@ -593,12 +483,6 @@ def test_catalog_completeness_missing_row_fails_closed():
     with pytest.raises(ValueError, match="exactly one completeness row"):
         row_fetch.fetch_catalog_result({cell}, client=client_stub)
     assert other.symbol == "CFFEX.IM"
-
-
-def test_contract_catalog_source_identity_is_versioned():
-    registration = discover("ifind_contract_catalog")
-    legacy = providers._digest_identity("ifind_contract_catalog", {"historical_database": False})
-    assert registration.provider.row_spec.source != legacy
 
 
 def test_calendar_provider_decodes_calendar_rows(monkeypatch, tmp_path):
@@ -856,13 +740,15 @@ def test_authority_admission_binds_lineage_to_admitted_source(monkeypatch, tmp_p
         authority_lineage([source_record]),
         source="ifind-contract-authority",
     )
-    registrations = discover_batch_providers(
-        [providers],
-        schemas=default_registry(),
-        provider_settings=settings,
-        explicit={"refresh_token": "fake"},
-        controlled=True,
-    )
+    registrations = {
+        **discover_batch_providers(
+            [providers],
+            schemas=default_registry(),
+            explicit={"refresh_token": "fake"},
+            controlled=True,
+        ),
+        "ifind_contract_day": day_reg,
+    }
     request = AdmissionRequest(
         demands={FUTURE_BAR: {cell}},
         sources={
@@ -974,24 +860,6 @@ def test_index_constituents_pinned_dal_reader_decodes_standard_rows(monkeypatch,
             ],
         ),
         (
-            "ifind_contract_observation",
-            CONTRACT_OBSERVATION,
-            [CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.pp2503")],
-        ),
-        (
-            "ifind_contract_observation",
-            CONTRACT_OBSERVATION,
-            [CoverageCell(CONTRACT_OBSERVATION, DAY, "SHFE.bu2503")],
-        ),
-        (
-            "ifind_contract_observation",
-            CONTRACT_OBSERVATION,
-            [
-                CoverageCell(CONTRACT_OBSERVATION, DAY, "CFFEX.IF2612"),
-                CoverageCell(CONTRACT_OBSERVATION, DAY, "DCE.pp2503"),
-            ],
-        ),
-        (
             "ifind_contract_catalog",
             FUTURE_CONTRACT_CATALOG,
             [CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "DCE.m")],
@@ -1012,7 +880,7 @@ def test_index_constituents_pinned_dal_reader_decodes_standard_rows(monkeypatch,
     ],
 )
 def test_unverified_commodity_production_requests_fail_before_side_effects(
-    monkeypatch, provider_id, capability, cells
+    monkeypatch, tmp_path, provider_id, capability, cells
 ):
     monkeypatch.setattr(
         "joseph_api.resolve_auth",
@@ -1024,14 +892,19 @@ def test_unverified_commodity_production_requests_fail_before_side_effects(
         lambda *a, **k: pytest.fail("unverified production request constructed a real client"),
     )
     monkeypatch.setattr(
+        futures_v2,
+        "IfindClient",
+        lambda *a, **k: pytest.fail("unverified production request constructed a real client"),
+    )
+    monkeypatch.setattr(
         client,
         "_post",
         lambda *a, **k: pytest.fail("unverified production request used transport"),
     )
+    tick_path, tick_pin = _pinned_tick(tmp_path)
     settings = {
         "ifind_contract_day": {},
-        "ifind_contract_observation": {},
-        "ifind_contract_catalog": {"trusted_cffex_http": True},
+        "ifind_contract_catalog": {"tick_path": tick_path, "tick_sha256": tick_pin},
     }
     registration = discover(provider_id, settings)
     with pytest.raises(ValueError, match="CFFEX|canonical|unsupported"):
@@ -1089,148 +962,6 @@ def test_contract_day_rejects_raw_vendor_symbol_before_credentials(monkeypatch):
         registration.provider.row_spec.fetch(frozenset({CoverageCell(FUTURE_BAR, DAY, CODE)}))
 
 
-def test_dual_contract_catalog_projection_and_product_and_physical_daily_cells(
-    monkeypatch, tmp_path
-):
-    codes = (CODE, "IF2701.CFE")
-    vendor = Vendor()
-    monkeypatch.setattr(IfindClient, "_query", vendor.query)
-    monkeypatch.setattr(
-        client,
-        "_post",
-        lambda *a, **k: pytest.fail("offline regression contacted the vendor"),
-    )
-    monkeypatch.setattr(
-        IfindClient,
-        "_fetch_exchange_enumeration",
-        lambda self, day, product: make_enumeration(
-            day, product, list(codes) if product == "CFFEX.IF" else []
-        ),
-    )
-    settings = {
-        "ifind_contract_catalog": {"trusted_cffex_http": True},
-        "ifind_contract_day": {"historical_database": True},
-        "ifind_contract_observation": {"historical_database": True},
-    }
-    registrations = discover_batch_providers(
-        [providers],
-        schemas=default_registry(),
-        provider_settings=settings,
-        explicit={"refresh_token": "fake"},
-        controlled=True,
-    )
-    catalog_cell = CoverageCell(FUTURE_CONTRACT_CATALOG, DAY, "CFFEX.IF")
-    request = AdmissionRequest(
-        demands={FUTURE_CONTRACT_CATALOG: {catalog_cell}},
-        sources={
-            FUTURE_CONTRACT_CATALOG: ["ifind_contract_catalog"],
-            FUTURE_BAR: ["ifind_contract_day"],
-            CONTRACT_OBSERVATION: ["ifind_contract_observation"],
-        },
-        providers=registrations,
-        work_dir=tmp_path / "admission",
-        cache_dir=tmp_path / "cache",
-        context=AdmissionContext(
-            project_catalog_to_future_bar=True,
-            project_catalog_to_observation=True,
-            session_days=frozenset({DAY}),
-        ),
-    )
-    admitted = admit_capabilities(request)
-    physical_cells = frozenset(
-        CoverageCell(FUTURE_BAR, DAY, symbol) for symbol in ("CFFEX.IF2612", "CFFEX.IF2701")
-    )
-    observation_cells = frozenset(
-        CoverageCell(CONTRACT_OBSERVATION, DAY, symbol)
-        for symbol in ("CFFEX.IF2612", "CFFEX.IF2701")
-    )
-    assert admitted.derived_demands[FUTURE_BAR] == physical_cells
-    assert admitted.derived_demands[CONTRACT_OBSERVATION] == observation_cells
-    assert admitted.capability(FUTURE_BAR).scope == physical_cells
-    assert admitted.capability(CONTRACT_OBSERVATION).scope == observation_cells
-
-    stream = admitted.stream(FUTURE_BAR)
-    physical_rows = []
-    while stream.peek() is not None:
-        physical_rows.append(stream.next())
-    assert len(physical_rows) == 2
-    assert {row["symbol"] for row in physical_rows} == {cell.symbol for cell in physical_cells}
-    assert {row["product"] for row in physical_rows} == {"CFFEX.IF"}
-    assert all("subject" not in row for row in physical_rows)
-
-    observation_stream = admitted.stream(CONTRACT_OBSERVATION)
-    observation_rows = []
-    while observation_stream.peek() is not None:
-        observation_rows.append(observation_stream.next())
-    assert len(observation_rows) == 2
-    assert {row["symbol"] for row in observation_rows} == {
-        cell.symbol for cell in observation_cells
-    }
-    post_eod = datetime.fromisoformat("2026-12-04T17:00:00+08:00")
-    observation_reg = registrations["ifind_contract_observation"]
-    for row in observation_rows:
-        assert row["known_at"] == post_eod
-        assert set(row["field_known_at"]) == {"open_interest", "volume", "close"}
-        assert all(clock == post_eod for clock in row["field_known_at"].values())
-        assert observation_reg.provider.row_spec.cell_key(row) == CoverageCell(
-            CONTRACT_OBSERVATION, DAY, row["symbol"]
-        )
-    daily_by_symbol = {row["symbol"]: row for row in physical_rows}
-    observations_by_symbol = {row["symbol"]: row for row in observation_rows}
-    assert (
-        set(daily_by_symbol)
-        == set(observations_by_symbol)
-        == {
-            "CFFEX.IF2612",
-            "CFFEX.IF2701",
-        }
-    )
-    for symbol in daily_by_symbol:
-        assert daily_by_symbol[symbol]["known_at"] == post_eod
-        assert observations_by_symbol[symbol]["known_at"] == post_eod
-        assert observations_by_symbol[symbol]["open_interest"] == 0
-        assert observations_by_symbol[symbol]["volume"] == 0.0
-        assert observations_by_symbol[symbol]["close"] == 201.0
-    assert ".CFE" not in " ".join(str(row["symbol"]) for row in (*physical_rows, *observation_rows))
-    assert all("CFFEX." not in repr(payload) for _, payload in vendor.calls)
-
-    reg = registrations["ifind_contract_day"]
-    source = _BatchSource(
-        reg,
-        reg.capabilities[FUTURE_BAR],
-        "local_first",
-        tmp_path / "physical-work",
-        tmp_path / "physical-target",
-        on_gap="reject",
-    )
-    (root,) = tuple(source.acquire(physical_cells))
-    revision = admit_receipt_file(root, "receipt.json")
-    for cell in physical_cells:
-        scoped = list(
-            reg.provider.iter_events_scoped(revision, FUTURE_BAR, cells=frozenset({cell}))
-        )
-        assert len(scoped) == 1
-        emitted_cell, _, row = scoped[0]
-        assert emitted_cell == cell
-        assert row["symbol"] == cell.symbol
-        assert row["product"] == "CFFEX.IF"
-        assert "subject" not in row
-        assert reg.provider.row_spec.cell_key(row) == cell
-
-    product_cell = CoverageCell(FUTURE_BAR, DAY, "CFFEX.IF")
-    binding = ContractBinding(by_product_day={("CFFEX.IF", DAY): ("CFFEX.IF2612", "CFFEX.IF2701")})
-    with contract_binding_scope(binding):
-        _, product_rows = ingest_and_stream(
-            reg, FUTURE_BAR, {product_cell}, tmp_path / "product", expected_events=2
-        )
-    assert {row["symbol"] for row in product_rows} == {"CFFEX.IF2612", "CFFEX.IF2701"}
-    assert all(
-        row["product"] == "CFFEX.IF" and row["subject"] == "CFFEX.IF" for row in product_rows
-    )
-    for row in product_rows:
-        assert reg.provider.row_spec.cell_key(row) == product_cell
-
-
 def test_authority_required_context_rejects_missing_authority_but_ordinary_read_accepts(
     monkeypatch, tmp_path
 ):
@@ -1247,13 +978,15 @@ def test_authority_required_context_rejects_missing_authority_but_ordinary_read_
         on_gap="reject",
     )
     (root,) = tuple(source.acquire(frozenset({cell})))
-    registrations = discover_batch_providers(
-        [providers],
-        schemas=default_registry(),
-        provider_settings=settings,
-        explicit={"refresh_token": "fake"},
-        controlled=True,
-    )
+    registrations = {
+        **discover_batch_providers(
+            [providers],
+            schemas=default_registry(),
+            explicit={"refresh_token": "fake"},
+            controlled=True,
+        ),
+        "ifind_contract_day": registration,
+    }
     ordinary = admit_capabilities(
         AdmissionRequest(
             demands={FUTURE_BAR: {cell}},

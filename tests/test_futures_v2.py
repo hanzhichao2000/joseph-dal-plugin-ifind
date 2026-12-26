@@ -400,3 +400,73 @@ def test_empty_research_catalog_keeps_observed_completeness(monkeypatch):
     result = futures_v2._catalog(None, {cell}, {}, "pin", True)
     assert result.covered_empty == {cell}
     assert result.completeness == {cell: stamp}
+
+
+def _pinned_tick(tmp_path):
+    path = tmp_path / "ticks.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "day": DAY.isoformat(),
+                    "symbol": A,
+                    "tick_size": 0.2,
+                    "known_at": "2026-12-10T03:00:00Z",
+                }
+            ]
+        )
+    )
+    return str(path), hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_v2_entry_points_resolve_to_registered_factories(tmp_path):
+    from importlib.metadata import entry_points
+
+    from joseph_dal import PROVIDER_ENTRY_POINT_GROUP
+    from joseph_dal.ingest import discover as ingest_discover
+
+    from joseph_dal_ifind import futures_v2, providers
+
+    eps = {
+        ep.name: ep
+        for ep in entry_points(group=PROVIDER_ENTRY_POINT_GROUP)
+        if ep.value.startswith("joseph_dal_ifind.")
+    }
+    retired = {"ifind_contract_day", "ifind_contract_catalog", "ifind_contract_observation"}
+    assert "ifind_contract_observation" not in eps
+    assert not retired & set(providers.DAL_PROVIDERS)
+    tick_path, pin = _pinned_tick(tmp_path)
+    for name, settings in (
+        ("ifind_contract_day", {}),
+        ("ifind_contract_catalog", {"tick_path": tick_path, "tick_sha256": pin}),
+    ):
+        ep = eps[name]
+        assert ep.module == "joseph_dal_ifind.futures_v2"
+        assert ep.load() is futures_v2.DAL_PROVIDERS[name]
+        registration = ingest_discover(name, provider_settings={name: settings})
+        capability = registration.capabilities[futures_v2.DAL_PROVIDERS[name].capability_id]
+        assert capability.schema_version == "2"
+
+
+def test_commodity_cells_are_rejected_with_lock_guidance(vendor, tmp_path):
+    day = discover(BAR)
+    for symbol in ("SHFE.rb2503", "DCE.pp2503", "SHFE.rb", "INE.sc2503"):
+        with (
+            pytest.raises(ValueError, match="originally locked plugin version"),
+            contract_binding_scope(BIND),
+        ):
+            list(day.provider.row_spec.fetch({CoverageCell("future-bar", DAY, symbol)}).rows)
+    tick_path, pin = _pinned_tick(tmp_path)
+    cat = discover(CAT, tick_path=tick_path, tick_sha256=pin)
+    with pytest.raises(ValueError, match="originally locked plugin version"):
+        cat.provider.row_spec.fetch({CoverageCell("future-contract-catalog", DAY, "SHFE.rb")})
+    assert not vendor.calls
+
+
+def test_bare_catalog_cell_is_rejected_before_vendor_calls(vendor, tmp_path):
+    tick_path, pin = _pinned_tick(tmp_path)
+    cat = discover(CAT, tick_path=tick_path, tick_sha256=pin)
+    with pytest.raises(ValueError, match="retired") as exc:
+        cat.provider.row_spec.fetch({CoverageCell("future-contract-catalog", DAY, "IF")})
+    assert "CFFEX.IF" in str(exc.value)
+    assert not vendor.calls

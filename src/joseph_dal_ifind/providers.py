@@ -13,11 +13,8 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from joseph_dal.capability_ids import (
-    CONTRACT_OBSERVATION,
-    FUTURE_BAR,
     FUTURE_BAR_MINUTE,
     FUTURE_CONTRACT_AUTHORITY,
-    FUTURE_CONTRACT_CATALOG,
     FUTURE_MEMBER_POSITIONS,
     INDEX_CONSTITUENTS,
     SPOT_BAR,
@@ -29,10 +26,8 @@ from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProvi
 from joseph_dal.schemas import default_registry
 
 from . import costs
-from .catalog import SECTOR_BLOCKS, SECTOR_SOURCE
-from .client import COMMODITY_DAILY_FIELDS, COMMODITY_MAPPING_VERSION, IfindClient
+from .client import IfindClient
 from .contract_day import (
-    CANONICAL_PRODUCT,
     SHANGHAI,
     bound_vendor_contracts,
     reject_bare_product,
@@ -46,20 +41,20 @@ from .model import AUTH, validate_interval
 from .row_fetch import (
     fetch_bars,
     fetch_calendar,
-    fetch_catalog_result,
-    fetch_contract_day,
     fetch_index_constituents,
     fetch_index_daily,
     fetch_member_positions,
-    fetch_observations,
     minute_rows,
-    validate_catalog_cells,
 )
 
 PRODUCT_IDENTITY_VERSION = "exchange-qualified-product-v1"
 DIRECT_PHYSICAL_IDENTITY_VERSION = "direct-physical-cells-v1"
 CONTRACT_DAY_MARGIN_VERSION = "directional-margin-rates-v2"
 _SESSION_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$")
+COMMODITY_V2_MESSAGE = (
+    "unsupported {what}: commodity acquisition is not available on the V2 path (CFFEX only); "
+    "use the originally locked plugin version for the previous behavior"
+)
 
 
 def _schema(capability):
@@ -74,16 +69,6 @@ def _digest_identity(provider_id, settings):
     return f"{provider_id}:" + hashlib.sha256(_encode(settings)).hexdigest()
 
 
-def _commodity_source_identity():
-    return {
-        "endpoint": "cmd_history_quotation",
-        "indicators": list(COMMODITY_DAILY_FIELDS),
-        "functionpara": {"Interval": "D", "CPS": "1", "Fill": "Omit"},
-        "mapping_version": COMMODITY_MAPPING_VERSION,
-        "clock": "actual-acquisition",
-    }
-
-
 def _require_bool(value, name):
     if type(value) is not bool:
         raise ValueError(f"{name} must be a bool")
@@ -92,7 +77,7 @@ def _require_bool(value, name):
 
 def _require_cffex_production(contract):
     if not contract.endswith(".CFE"):
-        raise ValueError("unsupported DCE/SHFE production acquisition; expected CFFEX")
+        raise ValueError(COMMODITY_V2_MESSAGE.format(what=f"contract {contract!r}"))
 
 
 def _parse_time(value, name):
@@ -187,212 +172,6 @@ def _create_calendar(*, credentials, marketcode="212020001"):
         fetch,
         source=source,
         cell_key=_day_only_key(TRADING_CALENDAR),
-        auth_source=auth_source,
-    )
-
-
-def _create_contract_day(
-    *,
-    credentials,
-    contracts_by_day=None,
-    historical_database=False,
-):
-    if contracts_by_day is not None:
-        raise ValueError(
-            "contracts_by_day is retired; use DAL catalog binding for product/day-only "
-            "cost cells or canonical physical cells for direct daily/minute acquisition"
-        )
-    _require_bool(historical_database, "historical_database")
-    source = _digest_identity(
-        "ifind_contract_day",
-        {
-            "contracts_by_day": None,
-            "historical_database": historical_database,
-            "commodity_history": _commodity_source_identity(),
-            "product_identity_version": PRODUCT_IDENTITY_VERSION,
-            "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
-            "margin_rate_version": CONTRACT_DAY_MARGIN_VERSION,
-        },
-    )
-    resolve_token, auth_source = _lazy_credentials(credentials)
-
-    def fetch(cells):
-        cells = frozenset(cells)
-        if not cells:
-            return RowFetchResult(())
-        for cell in cells:
-            if isinstance(cell.symbol, str):
-                reject_bare_product(cell.symbol)
-            if bound_vendor_contracts(cell) is None:
-                reject_commodity_product_batch(cell.symbol)
-        contracts_by_cell = {}
-        for cell in sorted(cells, key=lambda c: (c.day, c.symbol or "")):
-            if (
-                cell.capability_id != FUTURE_BAR
-                or cell.day is None
-                or not isinstance(cell.symbol, str)
-                or not cell.symbol
-            ):
-                raise ValueError(
-                    "expected dated future-bar product or canonical physical cells "
-                    "such as CFFEX.IF2612"
-                )
-            bound = bound_vendor_contracts(cell)
-            if bound is not None:
-                if not bound:
-                    raise ValueError(f"no bound contracts for {cell.symbol} on {cell.day}")
-                contracts_by_cell[cell] = bound
-            elif CANONICAL_PRODUCT.fullmatch(cell.symbol):
-                raise ValueError(
-                    f"unconfigured {cell.symbol} product cell: DAL catalog binding "
-                    "(current_contract_binding) is required after contracts_by_day "
-                    "retirement; migrate to catalog binding or canonical physical cells"
-                )
-            else:
-                vendor = vendor_contract_from_canonical(cell.symbol)
-                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
-                contracts_by_cell[cell] = (vendor,)
-        client = IfindClient(resolve_token())
-        return RowFetchResult(
-            fetch_contract_day(
-                cells,
-                client=client,
-                contracts_by_cell=contracts_by_cell,
-                historical_database=historical_database,
-            )
-        )
-
-    def cell_key(row):
-        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
-        if isinstance(day, str):
-            day = date.fromisoformat(day)
-        symbol = row.get("subject") if row.get("subject") is not None else row["symbol"]
-        return CoverageCell(FUTURE_BAR, day, symbol)
-
-    return _spec(
-        "ifind_contract_day",
-        FUTURE_BAR,
-        fetch,
-        source=source,
-        cell_key=cell_key,
-        auth_source=auth_source,
-    )
-
-
-def _create_contract_catalog(
-    *,
-    credentials,
-    historical_database=False,
-    trusted_cffex_http=False,
-    reuse_history_archive=False,
-    source="exchange",
-):
-    _require_bool(historical_database, "historical_database")
-    _require_bool(trusted_cffex_http, "trusted_cffex_http")
-    _require_bool(reuse_history_archive, "reuse_history_archive")
-    if source is None:
-        source = "exchange"
-    if source not in ("exchange", "ifind_sector"):
-        raise ValueError("ifind_contract_catalog source must be 'exchange' or 'ifind_sector'")
-    if source == "ifind_sector":
-        if historical_database:
-            raise ValueError(
-                "ifind_sector catalog uses observed clocks; historical_database must be false"
-            )
-        identity = {
-            "catalog_source": SECTOR_SOURCE,
-            "sector_blocks": dict(sorted(SECTOR_BLOCKS.items())),
-            "clock": "observed",
-        }
-    else:
-        identity = {"historical_database": historical_database, "catalog_completeness": 1}
-    source_identity = _digest_identity("ifind_contract_catalog", identity)
-    resolve_token, auth_source = _lazy_credentials(credentials)
-
-    def fetch(cells):
-        cells = frozenset(cells)
-        if not cells:
-            return RowFetchResult(())
-        validate_catalog_cells(cells, source=source)
-        client = IfindClient(
-            resolve_token(),
-            trusted_cffex_http=trusted_cffex_http,
-            reuse_history_archive=reuse_history_archive,
-        )
-        return fetch_catalog_result(
-            cells,
-            client=client,
-            historical_database=historical_database,
-            source=source,
-        )
-
-    def cell_key(row):
-        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
-        if isinstance(day, str):
-            day = date.fromisoformat(day)
-        return CoverageCell(FUTURE_CONTRACT_CATALOG, day, row["product"])
-
-    return _spec(
-        "ifind_contract_catalog",
-        FUTURE_CONTRACT_CATALOG,
-        fetch,
-        source=source_identity,
-        cell_key=cell_key,
-        auth_source=auth_source,
-    )
-
-
-def _create_contract_observation(*, credentials, historical_database=False):
-    _require_bool(historical_database, "historical_database")
-    source = _digest_identity(
-        "ifind_contract_observation",
-        {
-            "historical_database": historical_database,
-            "commodity_history": _commodity_source_identity(),
-        },
-    )
-    resolve_token, auth_source = _lazy_credentials(credentials)
-
-    def fetch(cells):
-        cells = frozenset(cells)
-        if not cells:
-            return RowFetchResult(())
-        for cell in cells:
-            if (
-                cell.capability_id != CONTRACT_OBSERVATION
-                or cell.day is None
-                or not isinstance(cell.symbol, str)
-                or not cell.symbol
-            ):
-                raise ValueError(
-                    "expected dated contract-observation cells with a canonical physical "
-                    "CFFEX symbol such as CFFEX.IF2612"
-                )
-            try:
-                vendor = vendor_contract_from_canonical(cell.symbol)
-                validate_daily_contract(cell.day, vendor, historical_database=historical_database)
-            except ValueError:
-                raise ValueError(
-                    "contract-observation cells require a supported canonical physical symbol; "
-                    "raw vendor symbols are not accepted"
-                ) from None
-        client = IfindClient(resolve_token())
-        return RowFetchResult(
-            fetch_observations(cells, client=client, historical_database=historical_database)
-        )
-
-    def cell_key(row):
-        day = row["day"].date() if isinstance(row["day"], datetime) else row["day"]
-        if isinstance(day, str):
-            day = date.fromisoformat(day)
-        return CoverageCell(CONTRACT_OBSERVATION, day, row["symbol"])
-
-    return _spec(
-        "ifind_contract_observation",
-        CONTRACT_OBSERVATION,
-        fetch,
-        source=source,
-        cell_key=cell_key,
         auth_source=auth_source,
     )
 
@@ -842,21 +621,6 @@ def _create_authority():
 ifind_calendar = RowProviderFactory(
     "ifind_calendar", TRADING_CALENDAR, _create_calendar, credential_declaration=AUTH
 )
-ifind_contract_day = RowProviderFactory(
-    "ifind_contract_day", FUTURE_BAR, _create_contract_day, credential_declaration=AUTH
-)
-ifind_contract_catalog = RowProviderFactory(
-    "ifind_contract_catalog",
-    FUTURE_CONTRACT_CATALOG,
-    _create_contract_catalog,
-    credential_declaration=AUTH,
-)
-ifind_contract_observation = RowProviderFactory(
-    "ifind_contract_observation",
-    CONTRACT_OBSERVATION,
-    _create_contract_observation,
-    credential_declaration=AUTH,
-)
 ifind_execution_costs = costs.factory
 ifind_contract_bars = RowProviderFactory(
     "ifind_contract_bars",
@@ -895,9 +659,6 @@ DAL_PROVIDERS = {
     provider.provider_id: provider
     for provider in (
         ifind_calendar,
-        ifind_contract_day,
-        ifind_contract_catalog,
-        ifind_contract_observation,
         ifind_execution_costs,
         ifind_contract_bars,
         ifind_index_bars,

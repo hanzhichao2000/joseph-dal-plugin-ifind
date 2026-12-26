@@ -45,11 +45,9 @@ tests/test_member_sample.py
 tests/test_member_series.py
 tests/test_new_format_warm.py
 tests/test_minute_batches.py
-tests/test_old_cache_upgrade_first_cold.py
 tests/test_physical_cells_without_plan.py
 tests/test_product_batch_from_binding.py
 tests/test_providers.py
 tests/test_row_fetch.py
 tests/test_sector_catalog.py
-tests/test_shfe_rb_example.py
 uv.lock
