@@ -47,6 +47,12 @@ from .row_fetch import _cell_key, fetch_catalog_result, validate_catalog_cells
 _BAR = "future-bar"
 _CAT = "future-contract-catalog"
 _TERMS = "execution-terms"
+_AMOUNT_CNY = {
+    "source_units": "万元",
+    "units": "CNY",
+    "transform": "amount * 10000",
+    "conversion_version": "cffex-amount-cny-v1",
+}
 # The ordinary closing fee uses the same procedure indicators as opening,
 # following the existing execution-cost mapping. Fixed fees stay per lot.
 _FEES = {
@@ -117,6 +123,8 @@ def _bars(client, day, codes):
             raise ValueError(f"empty daily quote {day} {code}")
         if any(values[k] is not None and values[k] < 0 for k in ("volume", "amount")):
             raise ValueError("negative volume or amount")
+        if values["amount"] is not None:
+            values["amount"] *= 10000
         prices = [values[k] for k in ("open", "high", "low", "close") if values[k] is not None]
         if prices and (
             values["low"] not in (None, min(prices)) or values["high"] not in (None, max(prices))
@@ -127,6 +135,8 @@ def _bars(client, day, codes):
             k: {"endpoint": DAILY_ENDPOINT, "source_field": k, "unit": "ifind-native"}
             for k in clocks
         }
+        if values["amount"] is not None:
+            provenance["amount"].update(_AMOUNT_CNY, unit="CNY")
         for name, (field, _, unit) in fields.items():
             values[name] = _optional_native_number(basic[code], field)
             if values[name] is not None:
@@ -340,6 +350,8 @@ def _factory(name, cap):
                 "historical_enumeration requires a catalog and explicit trusted_cffex_http=True"
             )
         identity = {"futures_v2": 1, "tick_sha256": tick_sha256}
+        if cap == _BAR:
+            identity["amount_unit"] = _AMOUNT_CNY
         if historical_database:
             identity["availability_convention"] = _RESEARCH_CLOCKS[cap]
         if historical_enumeration:

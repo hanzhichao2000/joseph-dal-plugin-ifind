@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from joseph_dal import CoverageCell, discover_batch_providers, schemas, select_preflight
@@ -83,7 +83,7 @@ def test_sparse_union_warm_and_replay(tmp_path, vendor):
     ]
     assert len(rows) == 4
     assert all(
-        "multiplier" not in row and "margin_rate_long" not in row and row["amount"] == 1234
+        "multiplier" not in row and "margin_rate_long" not in row and row["amount"] == 1234 * 10000
         for row in rows
     )
     assert all(row["known_at"].date() > DAY and row["field_known_at"]["close"] for row in rows)
@@ -470,3 +470,296 @@ def test_bare_catalog_cell_is_rejected_before_vendor_calls(vendor, tmp_path):
         cat.provider.row_spec.fetch({CoverageCell("future-contract-catalog", DAY, "IF")})
     assert "CFFEX.IF" in str(exc.value)
     assert not vendor.calls
+
+
+IC_DAY = date(2023, 11, 27)
+IC_SYMBOL = "CFFEX.IC2312"
+IC_CELL = CoverageCell("future-bar", IC_DAY, IC_SYMBOL)
+V012_BAR_SOURCE = (
+    "ifind_contract_day:ba090f939bcc9f788f24047a4f3f18a25e58c750dc31622ede69e35e869bef9f"
+)
+V012_BAR_RESEARCH_SOURCE = (
+    "ifind_contract_day:116a6e91629bd3f1e57139120ed20ea038f8750288ebb019ead2192a423bb120"
+)
+V012_CAT_SOURCE = (
+    "ifind_contract_catalog:4ff1ea8b284b3e1a67bfdbf268d4e809a670313eb760d1df29bc00b3c6d338cd"
+)
+V012_TERMS_SOURCE = (
+    "ifind_execution_terms:ba090f939bcc9f788f24047a4f3f18a25e58c750dc31622ede69e35e869bef9f"
+)
+_AMOUNT_FIELDS = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "settle",
+    "open_interest",
+    "amount",
+    "amount_basis",
+)
+
+
+def _ic_vendor(monkeypatch, amount):
+    vendor = RecordingVendor()
+
+    def query(self, endpoint, payload):
+        data = vendor.query(endpoint, payload)
+        if "amount" in payload.get("indicators", "").split(","):
+            for item in data["tables"]:
+                item["table"]["amount"] = [amount]
+        return data
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    monkeypatch.setattr(
+        "joseph_dal_ifind.client._post", lambda *a, **kw: pytest.fail("live transport")
+    )
+    return vendor
+
+
+def _check_row_missing(reg, row, expected):
+    from joseph_dal.row_provider import check_missing
+
+    schema = default_registry().for_capability("future-bar")
+    assert (
+        check_missing(
+            reg.provider.row_spec, IC_CELL, row, conditional_fields=schema.conditional_fields
+        )
+        == expected
+    )
+
+
+def test_cffex_amount_normalized_to_cny(monkeypatch):
+    from decimal import Decimal
+
+    vendor = _ic_vendor(monkeypatch, 4832940.564)
+    reg = discover(BAR)
+    result = reg.provider.row_spec.fetch({IC_CELL})
+    assert len(result.rows) == 1 and result.covered_empty == frozenset()
+    row = result.rows[0]
+    assert Decimal(str(row["amount"])) == Decimal("48329405640.000")
+    assert row["amount"] == 48329405640.0
+    assert {k: row[k] for k in ("open", "high", "low", "close", "volume")} == {
+        "open": 200,
+        "high": 203,
+        "low": 199,
+        "close": 201,
+        "volume": 100,
+    }
+    assert row["settle"] == 202 and row["open_interest"] == 10
+    assert row["symbol"] == IC_SYMBOL and row["product"] == "CFFEX.IC"
+    assert row["amount_basis"] == "vendor_reported" and row["amount_exact"] is None
+    prov = row["provenance"]["amount"]
+    assert prov["unit"] == "CNY" and prov["units"] == "CNY"
+    assert prov["source_units"] == "万元"
+    assert prov["transform"] == "amount * 10000"
+    assert prov["conversion_version"] == "cffex-amount-cny-v1"
+    assert prov["source_field"] == "amount"
+    assert row["provenance"]["close"]["unit"] == "ifind-native"
+    assert "amount" not in row["missing"]
+    _check_row_missing(reg, row, ())
+    assert len(vendor.calls) == 2
+
+
+def test_cffex_amount_null_remains_missing(monkeypatch):
+    _ic_vendor(monkeypatch, None)
+    reg = discover(BAR)
+    result = reg.provider.row_spec.fetch({IC_CELL})
+    assert len(result.rows) == 1
+    row = result.rows[0]
+    assert row["amount"] is None
+    assert row["amount_basis"] is None
+    assert "amount" in row["missing"]
+    assert "amount" not in row["provenance"]
+    _check_row_missing(reg, row, ("amount",))
+
+
+def test_cffex_amount_warm_read_and_identity(monkeypatch, tmp_path):
+    vendor = _ic_vendor(monkeypatch, 4832940.564)
+    spec = discover(BAR).provider.row_spec
+    assert spec.source_identity != V012_BAR_SOURCE
+    research_spec = discover(BAR, historical_database=True).provider.row_spec
+    assert research_spec.source_identity != V012_BAR_RESEARCH_SOURCE
+    assert research_spec.source_identity != spec.source_identity
+    assert (
+        discover(CAT, tick_path="unused", tick_sha256="0" * 64).provider.row_spec.source_identity
+        == V012_CAT_SOURCE
+    )
+    assert discover(TERMS).provider.row_spec.source_identity == V012_TERMS_SOURCE
+
+    first = spec.fetch({IC_CELL}).rows[0]
+    second = spec.fetch({IC_CELL}).rows[0]
+    assert {k: first[k] for k in _AMOUNT_FIELDS} == {k: second[k] for k in _AMOUNT_FIELDS}
+    assert first["provenance"]["amount"] == second["provenance"]["amount"]
+
+    reg = discover(BAR)
+    cold = select_preflight(
+        {IC_CELL},
+        [BAR],
+        {BAR: reg},
+        work_dir=tmp_path / "cold-work",
+        cache_dir=tmp_path / "cache",
+    )[1]
+    assert cold.manifest["status"] == "success"
+    cold_rows = [
+        r
+        for rev in cold.revisions
+        for _, _, r in reg.provider.iter_events(rev.revision, "future-bar")
+    ]
+    assert len(cold_rows) == 1 and cold_rows[0]["amount"] == 48329405640.0
+    vendor.calls.clear()
+    warm = select_preflight(
+        {IC_CELL},
+        [BAR],
+        {BAR: reg},
+        work_dir=tmp_path / "warm-work",
+        cache_dir=tmp_path / "cache",
+    )[1]
+    assert warm.manifest["status"] == "success" and not vendor.calls
+    warm_rows = [
+        r
+        for rev in warm.revisions
+        for _, _, r in reg.provider.iter_events(rev.revision, "future-bar")
+    ]
+    assert warm_rows == cold_rows
+
+    vendor.calls.clear()
+    pinned = select_preflight(
+        {IC_CELL},
+        [BAR],
+        {BAR: reg},
+        work_dir=tmp_path / "pin-work",
+        manifest=cold.manifest,
+        read_policy="strict_local",
+    )[1]
+    assert pinned.manifest["status"] == "success" and not vendor.calls
+
+
+def test_cffex_amount_legacy_pin_not_merged_or_rewritten(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from joseph_dal.row_registration import register_row_provider
+    from test_legacy_cache_not_merged import tree_digests
+
+    _ic_vendor(monkeypatch, 4832940.564)
+    new_reg = discover(BAR)
+    new_spec = new_reg.provider.row_spec
+
+    def legacy_fetch(cells):
+        rows = list(new_spec.fetch(cells).rows)
+        for row in rows:
+            row["amount"] = 4832940.564
+            row["provenance"] = {k: v for k, v in row["provenance"].items() if k != "amount"} | {
+                "amount": {
+                    "endpoint": "cmd_history_quotation",
+                    "source_field": "amount",
+                    "unit": "ifind-native",
+                }
+            }
+        return rows
+
+    legacy_spec = replace(
+        new_spec,
+        source_identity=V012_BAR_SOURCE,
+        fetch=legacy_fetch,
+    )
+    legacy_reg = register_row_provider(legacy_spec, registry=default_registry())
+    cache_dir = tmp_path / "cache"
+    legacy = select_preflight(
+        {IC_CELL},
+        [BAR],
+        {BAR: legacy_reg},
+        work_dir=tmp_path / "legacy-work",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    legacy_root = legacy.revisions[0].revision._root
+    before = tree_digests(legacy_root)
+
+    current = select_preflight(
+        {IC_CELL},
+        [BAR],
+        {BAR: new_reg},
+        work_dir=tmp_path / "new-work",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert current.manifest["status"] == "success"
+    assert legacy_root not in {r.revision._root for r in current.revisions}
+    rows = [
+        r
+        for rev in current.revisions
+        for _, _, r in new_reg.provider.iter_events(rev.revision, "future-bar")
+    ]
+    assert len(rows) == 1 and rows[0]["amount"] == 48329405640.0
+    assert tree_digests(legacy_root) == before
+
+    old_pin_rows = [
+        r
+        for rev in legacy.revisions
+        for _, _, r in legacy_reg.provider.iter_events(rev.revision, "future-bar")
+    ]
+    assert len(old_pin_rows) == 1 and old_pin_rows[0]["amount"] == 4832940.564
+
+
+def test_cffex_amount_expansion_and_cache_false(monkeypatch, tmp_path):
+    vendor = _ic_vendor(monkeypatch, 4832940.564)
+    day2 = IC_DAY + timedelta(days=1)
+    cell1, cell2 = IC_CELL, CoverageCell("future-bar", day2, IC_SYMBOL)
+    cache_dir = tmp_path / "cache"
+
+    cold = select_preflight(
+        {cell1},
+        [BAR],
+        {BAR: discover(BAR)},
+        work_dir=tmp_path / "w1",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert cold.manifest["status"] == "success" and len(vendor.calls) == 2
+
+    vendor.calls.clear()
+    expanded = select_preflight(
+        {cell1, cell2},
+        [BAR],
+        {BAR: discover(BAR)},
+        work_dir=tmp_path / "w2",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert expanded.manifest["status"] == "success"
+    assert len(vendor.calls) == 2
+    quote_calls = [p for _, p in vendor.calls if "startdate" in p]
+    assert len(quote_calls) == 1 and quote_calls[0]["startdate"] == day2.isoformat()
+    basic_dates = {item["indiparams"][0] for _, p in vendor.calls for item in p.get("indipara", [])}
+    assert basic_dates == {day2.isoformat()}
+
+    vendor.calls.clear()
+    no_cache_dir = tmp_path / "cache-false"
+    memory = select_preflight(
+        {cell1},
+        [BAR],
+        {BAR: discover(BAR)},
+        work_dir=tmp_path / "w3",
+        cache_dir=no_cache_dir,
+        provider_settings={BAR: {"cache": False}},
+        persist_manifest=False,
+    )[1]
+    assert memory.manifest["status"] == "success"
+    assert memory.manifest["cache"]["effective"] is False
+    assert len(vendor.calls) == 2
+    assert not list(no_cache_dir.glob("provider-*"))
+    rows = [row for _, row in memory.events()]
+    assert len(rows) == 1 and rows[0]["amount"] == 48329405640.0
+    assert rows[0]["provenance"]["amount"]["units"] == "CNY"
+
+    vendor.calls.clear()
+    still_warm = select_preflight(
+        {cell1},
+        [BAR],
+        {BAR: discover(BAR)},
+        work_dir=tmp_path / "w4",
+        cache_dir=cache_dir,
+        persist_manifest=False,
+    )[1]
+    assert still_warm.manifest["status"] == "success" and not vendor.calls
