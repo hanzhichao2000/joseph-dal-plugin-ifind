@@ -75,6 +75,13 @@ sources. Credentials never belong in provider settings, and discovery with empty
 settings performs no credential lookup and no network access. Settings-dependent fetches
 validate their settings and demand before credential resolution.
 
+The client caches one access token per instance. When the vendor rejects it (HTTP 401 or
+provider status `-1302`), the client refreshes the token once and resends the request
+once; a second rejection raises `IfindAuthError`. A request that times out (20 s) is
+retried up to two more times with a short backoff and then raises `IfindTimeout`; other
+transport failures are not retried and raise `IfindError`. Both errors subclass
+`IfindError`, their messages never include tokens, and retries apply per request only.
+
 ## Provider inventory
 
 Provider objects are exposed in `joseph_dal_ifind.providers.DAL_PROVIDERS` and through
