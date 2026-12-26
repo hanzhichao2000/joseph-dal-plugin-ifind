@@ -128,6 +128,8 @@ def _post_once(endpoint: str, header: str, token: str, payload: dict | None) -> 
     except URLError as exc:
         if isinstance(exc.reason, TimeoutError):
             failure = "timeout"
+    except TimeoutError:
+        failure = "timeout"
     except (HTTPException, OSError, ValueError, TypeError):
         pass
     else:

@@ -309,3 +309,23 @@ def test_post_does_not_retry_other_transport_errors(monkeypatch):
         client._post("basic_data_service", "access_token", "t1", None)
     assert not isinstance(exc.value, client.IfindTimeout)
     assert len(opener.requests) == 1
+
+
+def test_post_retries_bare_timeout_error_then_succeeds(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener(
+        [TimeoutError("timed out"), TimeoutError("timed out"), {"errorcode": 0}]
+    )
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    assert client._post("basic_data_service", "access_token", "t1", None) == {"errorcode": 0}
+    assert len(opener.requests) == 3
+
+
+def test_post_gives_up_after_bare_timeout_error_retries(monkeypatch):
+    monkeypatch.setattr(client, "_RETRY_DELAYS", (0, 0))
+    opener = _ScriptedOpener([TimeoutError("timed out") for _ in range(5)])
+    monkeypatch.setattr(client, "build_opener", lambda *args: opener)
+    with pytest.raises(client.IfindTimeout) as exc:
+        client._post("basic_data_service", "access_token", "t1", None)
+    assert len(opener.requests) == 3
+    assert exc.value.__cause__ is None and exc.value.__context__ is None
