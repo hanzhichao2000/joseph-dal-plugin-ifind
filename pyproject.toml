@@ -22,6 +22,8 @@ dev = [
 
 [project.entry-points."joseph_dal.providers"]
 ifind_calendar = "joseph_dal_ifind.providers:ifind_calendar"
+ifind_commodity_contract_catalog = "joseph_dal_ifind.futures_v2:ifind_commodity_contract_catalog"
+ifind_commodity_contract_day = "joseph_dal_ifind.futures_v2:ifind_commodity_contract_day"
 ifind_contract_authority = "joseph_dal_ifind.providers:ifind_contract_authority"
 ifind_contract_bars = "joseph_dal_ifind.providers:ifind_contract_bars"
 ifind_contract_catalog = "joseph_dal_ifind.futures_v2:ifind_contract_catalog"

@@ -8,6 +8,7 @@ pyproject.toml
 src/joseph_dal_ifind/calendar.py
 src/joseph_dal_ifind/catalog.py
 src/joseph_dal_ifind/client.py
+src/joseph_dal_ifind/commodity_v2.py
 src/joseph_dal_ifind/contract_day.py
 src/joseph_dal_ifind/costs.py
 src/joseph_dal_ifind/daily_quotes.py
@@ -22,6 +23,7 @@ src/joseph_dal_ifind/row_fetch.py
 src/joseph_dal_ifind/shfe_units.py
 src/joseph_dal_ifind/universe.py
 tests/conftest.py
+tests/fixtures/commodity_sector_blocks.json
 tests/test_bare_if_refused.py
 tests/test_calendar.py
 tests/test_canonical_product_cells.py
@@ -30,6 +32,7 @@ tests/test_catalog.py
 tests/test_client.py
 tests/test_client_economics.py
 tests/test_commodity_offline.py
+tests/test_commodity_v2.py
 tests/test_contract_bars_intervals.py
 tests/test_contract_day.py
 tests/test_daily_quotes.py
