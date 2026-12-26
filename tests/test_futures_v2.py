@@ -102,34 +102,56 @@ def test_sparse_union_warm_and_replay(tmp_path, vendor):
     assert not vendor.calls
 
 
-def test_terms_no_quotes_or_null_defaults(tmp_path, monkeypatch, vendor):
-    reg = discover(TERMS)
-
-    unknown = True
-
+def _terms_rows(monkeypatch, vendor, *, fee, rate, close_today_fee, close_today_rate):
     def query(self, endpoint, payload):
         data = vendor.query(endpoint, payload)
         for item in data["tables"]:
             item["table"].update(
                 {field: [0.12 * scale] for field, scale in MARGIN_RATE_FIELDS.values()}
             )
-        if unknown:
-            data["tables"][0]["table"]["ths_transaction_procedure_fee_future"] = [None]
+            item["table"].update(
+                {
+                    "ths_transaction_procedure_fee_future": [fee],
+                    "ths_transaction_procedure_rate_future": [rate],
+                    "ths_to_transaction_procedure_fee_future": [close_today_fee],
+                    "ths_to_transaction_procedure_rate_future": [close_today_rate],
+                }
+            )
         return data
 
     monkeypatch.setattr(IfindClient, "_query", query)
+    reg = discover(TERMS)
     with contract_binding_scope(BIND):
         rows = list(reg.provider.row_spec.fetch({CoverageCell("execution-terms", DAY, None)}).rows)
+    return reg, rows
+
+
+FIXED_FEE_FIELDS = ("fixed_per_lot", "close_fixed_per_lot", "close_today_fixed_per_lot")
+
+
+def test_terms_null_fixed_fee_normalizes_to_zero_with_rate(tmp_path, monkeypatch, vendor):
+    reg, rows = _terms_rows(
+        monkeypatch,
+        vendor,
+        fee=None,
+        rate=0.023,
+        close_today_fee=None,
+        close_today_rate=0.23,
+    )
     assert len(vendor.calls) == 1 and vendor.calls[0][0] == "basic_data_service"
     assert all(
         row["rate"] == pytest.approx(0.000023)
+        and row["close_today_rate"] == pytest.approx(0.00023)
         and row["margin_rate_long"] == row["hedge_margin_rate_short"] == 0.12
         and "multiplier" not in row
         for row in rows
     )
-    assert rows[0]["fixed_per_lot"] == 0 and rows[1]["fixed_per_lot"] is None
-    assert "fixed_per_lot" in rows[1]["missing"]
-    unknown = False
+    for row in rows:
+        for name in FIXED_FEE_FIELDS:
+            assert row[name] == 0 and name not in row["missing"]
+            assert row["field_known_at"][name]
+            assert row["provenance"][name]["raw"] is None
+            assert row["provenance"][name]["fixed_fee_mapping"] == "null-to-zero"
     result = select_preflight(
         {CoverageCell("execution-terms", DAY, None)},
         [TERMS],
@@ -139,6 +161,66 @@ def test_terms_no_quotes_or_null_defaults(tmp_path, monkeypatch, vendor):
         contract_binding=BIND,
     )[1]
     assert result.manifest["status"] == "success"
+
+
+def test_terms_explicit_zero_fixed_fee_stays_native(monkeypatch, vendor):
+    _, rows = _terms_rows(
+        monkeypatch,
+        vendor,
+        fee=0.0,
+        rate=0.023,
+        close_today_fee=0.0,
+        close_today_rate=0.23,
+    )
+    for row in rows:
+        for name in FIXED_FEE_FIELDS:
+            assert row[name] == 0 and name not in row["missing"]
+            assert row["provenance"][name]["raw"] == 0.0
+            assert row["provenance"][name]["fixed_fee_mapping"] == "native"
+
+
+def test_terms_per_lot_only_fee_keeps_rate_missing(monkeypatch, vendor):
+    _, rows = _terms_rows(
+        monkeypatch,
+        vendor,
+        fee=3.0,
+        rate=None,
+        close_today_fee=3.0,
+        close_today_rate=None,
+    )
+    for row in rows:
+        for name in FIXED_FEE_FIELDS:
+            assert row[name] == 3.0
+            assert row["provenance"][name]["fixed_fee_mapping"] == "native"
+        assert row["rate"] is None and "rate" in row["missing"]
+
+
+@pytest.mark.parametrize(
+    ("fee", "rate"),
+    [(None, None), (0.0, 0.0), (0.0, None), (None, 0.0)],
+)
+def test_terms_rejects_invalid_open_fee_pair(monkeypatch, vendor, fee, rate):
+    with pytest.raises(ValueError, match="fixed_per_lot"):
+        _terms_rows(
+            monkeypatch,
+            vendor,
+            fee=fee,
+            rate=rate,
+            close_today_fee=None,
+            close_today_rate=0.23,
+        )
+
+
+def test_terms_close_today_fee_pair_is_guarded_independently(monkeypatch, vendor):
+    with pytest.raises(ValueError, match="close_today_fixed_per_lot"):
+        _terms_rows(
+            monkeypatch,
+            vendor,
+            fee=None,
+            rate=0.023,
+            close_today_fee=None,
+            close_today_rate=None,
+        )
 
 
 def test_catalog_pinned_tick(tmp_path, monkeypatch, vendor):
