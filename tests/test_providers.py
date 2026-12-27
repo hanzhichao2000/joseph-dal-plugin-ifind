@@ -1111,3 +1111,84 @@ def test_calendar_both_entries_reject_old_cache_expand_and_uncached(entry, monke
     assert not (tmp_path / "cache-memory").exists()
     assert not (tmp_path / "work-memory").exists()
     assert len(list(memory.events())) == 1
+
+
+def test_index_minute_readiness_is_bounded_by_declared_rows():
+    from joseph_dal_ifind.providers import index_minute_coverage
+
+    registration = discover("ifind_index_bars", {"ifind_index_bars": {}})
+    with pytest.raises(ValueError, match="unsupported.*interval 1"):
+        registration.provider.row_spec.fetch({CoverageCell(SPOT_BAR_MINUTE, DAY, INDEX, 1)})
+    a, b = (datetime(2025, month, 3, 2, 5, tzinfo=UTC) for month in (1, 3))
+    assert index_minute_coverage(INDEX, 1, [a])["status"] == "unsupported"
+    assert index_minute_coverage(INDEX, 5, [a], require_amount=True) == {
+        "status": "unverified",
+        "field": "amount",
+        "adapter": "unsupported",
+    }
+    assert index_minute_coverage(INDEX, 1, [a])["vendor"] == "unverified"
+    assert index_minute_coverage(INDEX, 5, [a, b])["status"] == "unverified"
+
+    def row(t):
+        return {
+            "instrument": INDEX,
+            "asset_type": "INDEX",
+            "tradable": False,
+            "interval": 5,
+            "bar_timestamp": t,
+            "known_at": t,
+            "volume": 100,
+            "open": 1,
+            "high": 1,
+            "low": 1,
+            "close": 1,
+        }
+
+    check = index_minute_coverage(INDEX, 5, [a, b], rows=[row(a)])
+    assert check == {"status": "gap", "missing": (b,)}
+    assert index_minute_coverage(INDEX, 5, [a, b], rows=[row(b), row(a)])["status"] == "ready"
+    for bad in [dict(row(a), asset_type="FUTURE"), dict(row(a), known_at=a - timedelta(minutes=1))]:
+        with pytest.raises(ValueError):
+            index_minute_coverage(INDEX, 5, [a], rows=[bad])
+    with pytest.raises(ValueError):
+        index_minute_coverage(INDEX, 5, [a], rows=[row(a), row(a)])
+
+
+def test_multimonth_index_manifest_exact_grid_and_offline_replay(monkeypatch, tmp_path):
+    from joseph_dal_ifind.providers import index_minute_coverage
+
+    vendor = Vendor()
+
+    def synthetic(endpoint, payload):
+        response = vendor.query(endpoint, payload)
+        day = payload["starttime"][:10]
+        response["tables"][0]["time"] = [f"{day} 10:00", f"{day} 10:05"]
+        return response
+
+    monkeypatch.setattr(IfindClient, "_query", staticmethod(synthetic))
+    reg = discover("ifind_index_bars", {"ifind_index_bars": {"historical_database": True}})
+    days = [date(2026, month, 4) for month in (9, 11, 12)]
+    cells = {CoverageCell(SPOT_BAR_MINUTE, d, INDEX, 5) for d in days}
+    result, rows = ingest_and_stream(reg, SPOT_BAR_MINUTE, cells, tmp_path, expected_events=6)
+    assert len(vendor.calls) == 3
+    source = _BatchSource(
+        reg,
+        reg.capabilities[SPOT_BAR_MINUTE],
+        "strict_local",
+        tmp_path / "offline",
+        tmp_path / "target",
+        on_gap="reject",
+    )
+    replay = preflight(cells, SourceSpec(source, manifest=result.manifest), persist_manifest=False)
+    stream = open_stream(replay.revisions, SPOT_BAR_MINUTE, reg.provider)
+    actual = []
+    while stream.peek() is not None:
+        actual.append(stream.next())
+    assert actual == rows and len(vendor.calls) == 3
+    grid = [
+        datetime.combine(day, datetime.min.time(), UTC) + timedelta(hours=2, minutes=m)
+        for day in days
+        for m in (0, 5)
+    ]
+    assert index_minute_coverage(INDEX, 5, grid, rows=actual)["status"] == "ready"
+    assert index_minute_coverage(INDEX, 5, grid, rows=actual[:-1])["status"] == "gap"

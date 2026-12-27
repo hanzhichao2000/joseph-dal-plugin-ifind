@@ -770,3 +770,19 @@ Days represent New York exchange sessions; the caller supplies trading days. Act
 acquisition timestamps are retained as field availability, not historical PIT.
 Corporate action events and payment dates are not supplied. Live coverage, including
 VEU and BND identity and historical ranges, requires separate authorized verification.
+
+### Offline index-minute coverage
+
+`joseph_dal_ifind.providers.index_minute_coverage(symbol, interval, expected,
+rows=rows, require_amount=False)` audits a caller-supplied grid of aware period ends
+against the corresponding DAL-admitted index slice. Preserve the revision pin and
+calendar with the result. The current adapter reports `unsupported` for 1-minute
+index bars. Minute amount is absent from the adapter and vendor availability is
+`unverified`. Neither request can proceed. No vendor entitlement is inferred.
+Do not substitute futures bars or volume. Adding support requires the vendor
+interval, amount field and units, bar-end and availability evidence and replay tests.
+
+For 5-minute OHLCV, omitted rows mean `unverified`. A provided iterable returns
+`gap` with missing period ends or `ready` for that exact grid only. The grid can
+span months. Duplicates and unexpected bars fail. Check each instrument separately.
+An observed window never certifies other windows or decision-time visibility.
