@@ -751,6 +751,26 @@ response compatibility, quotas and historical publication times remain
 unverified. A failed batch returns no partial result. Retrying through DAL
 can reuse already prepared days.
 
+The root package exposes `DAL_PROVIDERS` for discovery, containing the V2 factories. `ifind_execution_terms` is also
+available through the installed provider entry points and `futures_v2`. Existing
+legacy provider entry points remain available; consumer migration has not been
+established, so they are not retired. Discovery does not require credentials.
+
+### US ETF daily bars
+
+`ifind_spot_daily_bars` is a V2 `spot-bar` provider for `NYSE_ARCA.SPY`,
+`NYSE_ARCA.VEU`, `NASDAQ.BND`, and `NYSE_ARCA.BIL`, mapped explicitly to
+`SPY.P`, `VEU.P`, `BND.O`, and `BIL.P`. Before 2018-07-26 BND uses
+`BND-1.P`; its adjusted close is scaled by the ratio of the two codes’ CPS=1
+closes on 2018-07-26, acquired for each request requiring the old segment. It batches THS_HQ `history_data`
+requests for raw OHLC and volume (shares), then separately requests
+`CPS=1` close (dividend-reinvested, anchored at listing) as `adj_close`.
+Missing requested prices, volume, or adjusted close fail; raw close never replaces adjusted close. Amount is not supplied.
+Days represent New York exchange sessions; the caller supplies trading days. Actual
+acquisition timestamps are retained as field availability, not historical PIT.
+Corporate action events and payment dates are not supplied. Live coverage, including
+VEU and BND identity and historical ranges, requires separate authorized verification.
+
 ### Offline index-minute coverage
 
 `joseph_dal_ifind.providers.index_minute_coverage(symbol, interval, expected,

@@ -68,6 +68,7 @@ CAT_DAY = date(2026, 12, 4)
 CONST_DAY = date(2020, 1, 2)
 CUTOFF = datetime(2026, 12, 4, 10, tzinfo=UTC)
 EXPECTED = {
+    "ifind_execution_terms": "execution-terms",
     "ifind_calendar": TRADING_CALENDAR,
     "ifind_commodity_contract_catalog": FUTURE_CONTRACT_CATALOG,
     "ifind_commodity_contract_day": FUTURE_BAR,
@@ -78,6 +79,7 @@ EXPECTED = {
     "ifind_index_bars": SPOT_BAR_MINUTE,
     "ifind_contract_authority": FUTURE_CONTRACT_AUTHORITY,
     "ifind_index_daily_bars": SPOT_BAR,
+    "ifind_spot_daily_bars": SPOT_BAR,
     "ifind_index_constituents": INDEX_CONSTITUENTS,
     "ifind_member_positions": FUTURE_MEMBER_POSITIONS,
 }
@@ -279,7 +281,9 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
     assert {ep.name for ep in plugin_eps} == set(EXPECTED)
     for ep in plugin_eps:
         declared = ep.load()
-        module = futures_v2 if ep.module == "joseph_dal_ifind.futures_v2" else providers
+        from importlib import import_module
+
+        module = import_module(ep.module)
         assert declared is module.DAL_PROVIDERS[ep.name]
         assert isinstance(declared, RowProviderFactory)
         assert declared.provider_id == ep.name
@@ -294,7 +298,7 @@ def test_entry_points_discover_same_objects_without_settings_or_credentials(monk
     registrations = discover_batch_providers(
         [providers], schemas=default_registry(), controlled=True
     )
-    legacy_names = set(EXPECTED) - set(futures_v2.DAL_PROVIDERS)
+    legacy_names = set(EXPECTED) - set(futures_v2.DAL_PROVIDERS) - {"ifind_spot_daily_bars"}
     assert set(registrations) == legacy_names
     for name, registration in registrations.items():
         declaration = registration.capabilities[EXPECTED[name]]
