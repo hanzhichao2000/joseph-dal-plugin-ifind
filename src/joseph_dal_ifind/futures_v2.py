@@ -67,6 +67,13 @@ _TERMS_MAPPING = {
     "close_fixed_per_lot": _FEES["fixed_per_lot"],
     **MARGIN_RATE_FIELDS,
 }
+# IF per-lot fees pair with their proportional rates; a source null normalizes
+# to zero only with a positive paired rate. Other products retain explicit values.
+_FEE_PAIRS = (
+    ("fixed_per_lot", "rate"),
+    ("close_fixed_per_lot", "close_rate"),
+    ("close_today_fixed_per_lot", "close_today_rate"),
+)
 
 
 def _basic(client, day, codes, fields):
@@ -176,6 +183,20 @@ def _terms(client, day, codes):
                 "divisor": divisor,
                 "unit": "per_lot" if name.endswith("per_lot") else "ratio",
             }
+        is_if = canonical_contract_product(code, reference_date=day) == "CFFEX.IF"
+        for fixed, rate in _FEE_PAIRS:
+            raw_rate = provenance[rate]["raw"]
+            if provenance[fixed]["raw"] is None:
+                if not is_if:
+                    raise ValueError(f"unconfirmed null fee mapping for {code}")
+                if not raw_rate:
+                    raise ValueError(f"missing {fixed} without a positive {rate} for {code}")
+                values[fixed] = 0.0
+                provenance[fixed]["fixed_fee_mapping"] = "null-to-zero"
+            else:
+                provenance[fixed]["fixed_fee_mapping"] = "native"
+                if is_if and values[fixed] == 0 and not raw_rate:
+                    raise ValueError(f"{fixed} and {rate} cannot both be zero for {code}")
         yield (
             code,
             _stamp(
