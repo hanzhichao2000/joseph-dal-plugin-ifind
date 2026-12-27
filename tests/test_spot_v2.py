@@ -153,5 +153,36 @@ def test_bnd_old_code_calibration(monkeypatch):
         .rows[0]
     )
     assert row["close"] == 100 and row["adj_close"] == 200
-    assert len(calls) == 3 and calls[0]["codes"] == "BND-1.P"
-    assert calls[2]["codes"] == "BND-1.P,BND.O"
+    assert len(calls) == 3 and calls[1]["codes"] == "BND-1.P"
+    assert calls[0]["codes"] == "BND-1.P,BND.O"
+
+
+def test_calibration_precedes_cross_month_observations(monkeypatch):
+    def query(self, endpoint, payload):
+        body = payload["reqBody"]
+        fields = body["indicators"].split(",")
+        days = (
+            [body["startdate"]]
+            if body["startdate"] == "2018-07-26"
+            else ["2017-01-03", "2017-02-03", "2017-03-03"]
+        )
+        return {
+            "tables": [
+                {
+                    "thscode": code,
+                    "time": days,
+                    "table": {field: [100] * len(days) for field in fields},
+                }
+                for code in body["codes"].split(",")
+            ]
+        }
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    cells = {
+        CoverageCell("spot-bar", date(2017, month, 3), symbol)
+        for month in (1, 2, 3)
+        for symbol in ("NASDAQ.BND", "NYSE_ARCA.SPY")
+    }
+    rows = create(credentials=credentials).fetch(cells).rows
+    timestamps = [r["timestamp"] for r in rows]
+    assert timestamps == sorted(timestamps)

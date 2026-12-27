@@ -100,15 +100,6 @@ def create(*, credentials):
                 UTC
             )
 
-        raw, adj, raw_times, adj_times = {}, {}, {}, {}
-        for year in sorted({c.day.year for c in cells}):
-            group = {c for c in cells if c.day.year == year}
-            part, stamp = request(group, ("open", "high", "low", "close", "volume"))
-            raw.update(part)
-            raw_times.update({key: stamp for key in part})
-            part, stamp = request(group, ("close",), True)
-            adj.update(part)
-            adj_times.update({key: stamp for key in part})
         factor, calibration_at = 1.0, None
         if any(c.symbol == "NASDAQ.BND" and c.day < BND_SWITCH for c in cells):
             codes = ("BND-1.P", "BND.O")
@@ -133,6 +124,15 @@ def create(*, credentials):
             if old <= 0 or new <= 0:
                 raise ValueError("invalid BND calibration")
             factor = new / old
+        raw, adj, raw_times, adj_times = {}, {}, {}, {}
+        for year in sorted({c.day.year for c in cells}):
+            group = {c for c in cells if c.day.year == year}
+            part, stamp = request(group, ("open", "high", "low", "close", "volume"))
+            raw.update(part)
+            raw_times.update({key: stamp for key in part})
+            part, stamp = request(group, ("close",), True)
+            adj.update(part)
+            adj_times.update({key: stamp for key in part})
         rows = []
         for cell in sorted(cells, key=lambda c: (c.day, c.symbol)):
             key = (_code(cell), cell.day)
