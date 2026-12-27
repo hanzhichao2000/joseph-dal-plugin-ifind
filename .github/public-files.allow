@@ -55,3 +55,5 @@ tests/test_row_fetch.py
 tests/test_sector_catalog.py
 uv.lock
 src/joseph_dal_ifind/__init__.py
+src/joseph_dal_ifind/spot_v2.py
+tests/test_spot_v2.py
