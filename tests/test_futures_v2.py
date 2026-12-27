@@ -179,7 +179,7 @@ def test_terms_explicit_zero_fixed_fee_stays_native(monkeypatch, vendor):
             assert row["provenance"][name]["fixed_fee_mapping"] == "native"
 
 
-def test_terms_per_lot_only_fee_keeps_rate_missing(monkeypatch, vendor):
+def test_terms_per_lot_only_fee_infers_zero_rate(monkeypatch, vendor):
     _, rows = _terms_rows(
         monkeypatch,
         vendor,
@@ -192,7 +192,11 @@ def test_terms_per_lot_only_fee_keeps_rate_missing(monkeypatch, vendor):
         for name in FIXED_FEE_FIELDS:
             assert row[name] == 3.0
             assert row["provenance"][name]["fixed_fee_mapping"] == "native"
-        assert row["rate"] is None and "rate" in row["missing"]
+        for name in ("rate", "close_rate", "close_today_rate"):
+            assert row[name] == 0.0 and name not in row["missing"]
+            assert row["provenance"][name]["raw"] is None
+            assert row["provenance"][name]["rate_mapping"] == "null-to-zero"
+            assert row["field_known_at"][name]
 
 
 @pytest.mark.parametrize(
@@ -670,7 +674,7 @@ def test_cffex_amount_warm_read_and_identity(monkeypatch, tmp_path):
         discover(CAT, tick_path="unused", tick_sha256="0" * 64).provider.row_spec.source_identity
         == V012_CAT_SOURCE
     )
-    assert discover(TERMS).provider.row_spec.source_identity == V012_TERMS_SOURCE
+    assert discover(TERMS).provider.row_spec.source_identity != V012_TERMS_SOURCE
 
     first = spec.fetch({IC_CELL}).rows[0]
     second = spec.fetch({IC_CELL}).rows[0]
@@ -850,46 +854,150 @@ def test_cffex_amount_expansion_and_cache_false(monkeypatch, tmp_path):
     assert still_warm.manifest["status"] == "success" and not vendor.calls
 
 
-def test_terms_rejects_unconfirmed_product_null_fee(monkeypatch):
-    from joseph_dal_ifind import futures_v2
+def _fee_table(fixed, rate, today_fixed, today_rate):
+    return {
+        "ths_transaction_procedure_fee_future": [fixed],
+        "ths_transaction_procedure_rate_future": [rate],
+        "ths_to_transaction_procedure_fee_future": [today_fixed],
+        "ths_to_transaction_procedure_rate_future": [today_rate],
+        **{field: [0.12 * divisor] for field, divisor in MARGIN_RATE_FIELDS.values()},
+    }
 
-    monkeypatch.setattr(
-        futures_v2,
-        "_basic",
-        lambda client, day, codes, fields: (
-            {codes[0]: {field: [0.023 if "rate" in field else None] for field in fields}},
-            None,
-        ),
+
+def test_bound_terms_one_batch_and_warm_replay(tmp_path, monkeypatch, vendor):
+    from joseph_dal_ifind.contract_day import vendor_contract_from_canonical
+    from joseph_dal_ifind.model import SECTOR_BLOCKS
+
+    symbols = tuple(product + "2612" for product in SECTOR_BLOCKS)
+    assert {"CFFEX.IH2612", "CFFEX.IC2612", "CFFEX.IM2612", "CFFEX.T2612", "SHFE.rb2612"} <= set(
+        symbols
     )
-    with pytest.raises(ValueError, match="unconfirmed null fee mapping"):
-        list(futures_v2._terms(None, DAY, ["IH2612.CFE"]))
+    contracts = {vendor_contract_from_canonical(s): s for s in symbols}
+    # Physical bindings outside the sector catalog must not require block IDs.
+    extra = {
+        "XY2612.CFE": "CFFEX.XY2612",
+        "NI2612.SHF": "SHFE.ni2612",
+        "PP2612.DCE": "DCE.pp2612",
+        "SR612.CZC": "CZCE.SR2612",
+        "SC2612.INE": "INE.sc2612",
+    }
+    assert all(s[:-4] not in SECTOR_BLOCKS for s in extra.values())
+    contracts.update(extra)
+    symbols += tuple(extra.values())
+    binding = ContractBinding(by_day={DAY: symbols})
+    calls = []
 
-
-@pytest.mark.parametrize("rate", [0.0, None])
-def test_terms_non_if_explicit_zero_fixed_fee_remains_native(monkeypatch, rate):
-    from joseph_dal_ifind import futures_v2
-
-    monkeypatch.setattr(
-        futures_v2,
-        "_basic",
-        lambda client, day, codes, fields: (
-            {
-                codes[0]: {
-                    field: [
-                        rate
-                        if "procedure_rate" in field
-                        else 0.0
-                        if "procedure_fee" in field
-                        else None
-                    ]
-                    for field in fields
+    def query(self, endpoint, payload):
+        codes = payload["codes"].split(",")
+        assert endpoint == "basic_data_service"
+        assert codes == sorted(contracts)
+        calls.append(codes)
+        return {
+            "tables": [
+                {
+                    "thscode": code,
+                    "table": _fee_table(None, 0.023, None, 0.23)
+                    if code.startswith("I") and code.endswith(".CFE")
+                    else _fee_table(3, None, 1, None),
                 }
-            },
-            datetime(2026, 12, 11, tzinfo=UTC),
-        ),
-    )
-    _, row = next(futures_v2._terms(None, DAY, ["IH2612.CFE"]))
-    for field in FIXED_FEE_FIELDS:
-        assert row[field] == 0.0
-        assert row["provenance"][field]["raw"] == 0.0
-        assert row["provenance"][field]["fixed_fee_mapping"] == "native"
+                for code in codes
+            ]
+        }
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    reg = discover(TERMS)
+    demand = {CoverageCell("execution-terms", DAY, None)}
+    with contract_binding_scope(binding):
+        rows = list(reg.provider.row_spec.fetch(demand).rows)
+    assert len(calls) == 1
+    assert {r["symbol"] for r in rows} == set(symbols)
+    for row in rows:
+        by_rate = row["symbol"].startswith("CFFEX.I")
+        for fixed, rate in zip(
+            FIXED_FEE_FIELDS, ("rate", "close_rate", "close_today_rate"), strict=True
+        ):
+            name, other, label = (
+                (fixed, rate, "fixed_fee_mapping") if by_rate else (rate, fixed, "rate_mapping")
+            )
+            assert row[name] == 0 and row[other] > 0
+            assert row["field_known_at"][name] == row["field_known_at"][other]
+            prov = row["provenance"][name]
+            assert prov["raw"] is None and prov[label] == "null-to-zero"
+            assert prov["paired_field"] == other and prov["mapping_version"] == "paired-fees-v2"
+    calls.clear()
+    for step in ("cold", "warm"):
+        result = select_preflight(
+            demand,
+            [TERMS],
+            {TERMS: reg},
+            work_dir=tmp_path / step,
+            cache_dir=tmp_path / "cache",
+            contract_binding=binding,
+        )[1]
+        assert result.manifest["status"] == "success"
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "code", ["IH2612.CFE", "IC2612.CFE", "IM2612.CFE", "T2612.CFE", "RB2612.SHF"]
+)
+@pytest.mark.parametrize("pair", [(None, None), (0, 0), (0, None), (None, 0)])
+@pytest.mark.parametrize("today", [False, True])
+def test_each_fee_pair_requires_positive_evidence(monkeypatch, code, pair, today):
+    from joseph_dal_ifind import futures_v2
+
+    table = _fee_table(1, 0.023, *pair) if today else _fee_table(*pair, 1, 0.023)
+    monkeypatch.setattr(futures_v2, "_basic", lambda *_: ({code: table}, datetime.now(UTC)))
+    with pytest.raises(
+        ValueError, match="close_today_fixed_per_lot" if today else "for fixed_per_lot"
+    ):
+        list(futures_v2._terms(None, DAY, [code]))
+
+
+@pytest.mark.parametrize("code", ["IH2612.CFE", "IC2612.CFE", "IM2612.CFE"])
+def test_terms_native_and_missing_indicator(monkeypatch, code):
+    from joseph_dal_ifind import futures_v2
+
+    table = _fee_table(2, 0.023, 0, 0.23)
+    monkeypatch.setattr(futures_v2, "_basic", lambda *_: ({code: table}, datetime.now(UTC)))
+    _, row = next(futures_v2._terms(None, DAY, [code]))
+    assert row["fixed_per_lot"] == row["close_fixed_per_lot"] == 2
+    assert row["close_today_fixed_per_lot"] == 0
+    assert all(row["provenance"][f]["fixed_fee_mapping"] == "native" for f in FIXED_FEE_FIELDS)
+    del table["ths_transaction_procedure_fee_future"]
+    with pytest.raises(ValueError, match="missing fixed_per_lot indicator"):
+        list(futures_v2._terms(None, DAY, [code]))
+
+
+@pytest.mark.parametrize(
+    "symbol", ["GFEX.si2612", "DCE.pp2613", "INE.sc", "SC2612.INE", "SHFE.NI2612"]
+)
+def test_unmappable_terms_contract_rejected_before_transport(vendor, symbol):
+    with (
+        contract_binding_scope(ContractBinding(by_day={DAY: (symbol,)})),
+        pytest.raises(ValueError),
+    ):
+        discover(TERMS).provider.row_spec.fetch({CoverageCell("execution-terms", DAY, None)})
+    assert not vendor.calls
+
+
+@pytest.mark.parametrize("contracts", [("CZCE.MA3612",), ("CZCE.MA2612", "CZCE.MA3612")])
+def test_terms_rejects_wrong_decade_before_transport(vendor, contracts):
+    with (
+        contract_binding_scope(ContractBinding(by_day={DAY: contracts})),
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        discover(TERMS).provider.row_spec.fetch({CoverageCell("execution-terms", DAY, None)})
+    assert not vendor.calls
+
+
+def test_terms_mapping_versions_both_clock_modes():
+    from joseph_dal_ifind.providers import _digest_identity
+
+    for research in (False, True):
+        identity = {"futures_v2": 1, "tick_sha256": None}
+        if research:
+            identity["availability_convention"] = "assumed-preopen-0900-shanghai-v1"
+        actual = discover(TERMS, historical_database=research).provider.row_spec.source_identity
+        assert actual != _digest_identity(TERMS, identity)
+        assert actual == _digest_identity(TERMS, {**identity, "mapping_version": "paired-fees-v2"})

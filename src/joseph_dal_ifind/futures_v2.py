@@ -3,7 +3,7 @@
 import hashlib
 import json
 from collections import defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from joseph_dal.contract_binding import current_contract_binding
@@ -28,6 +28,8 @@ from .contract_day import (
     bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
+    decode_vendor_contract,
+    encode_vendor_contract,
     post_eod_clock,
     preopen_availability,
     reject_bare_product,
@@ -67,8 +69,7 @@ _TERMS_MAPPING = {
     "close_fixed_per_lot": _FEES["fixed_per_lot"],
     **MARGIN_RATE_FIELDS,
 }
-# IF per-lot fees pair with their proportional rates; a source null normalizes
-# to zero only with a positive paired rate. Other products retain explicit values.
+_FEE_MAPPING_VERSION = "paired-fees-v2"
 _FEE_PAIRS = (
     ("fixed_per_lot", "rate"),
     ("close_fixed_per_lot", "close_rate"),
@@ -93,12 +94,12 @@ def _basic(client, day, codes, fields):
     return _basic_tables(response, codes, day.isoformat()), datetime.now(UTC)
 
 
-def _stamp(day, code, values, clocks, provenance):
+def _stamp(day, code, values, clocks, provenance, *, bound_symbol=None):
     known = max(clocks.values())
     return {
         **values,
         "day": day,
-        "symbol": canonical_physical_symbol(code, reference_date=day),
+        "symbol": bound_symbol or canonical_physical_symbol(code, reference_date=day),
         "known_at": known,
         "timestamp": known,
         "field_known_at": clocks,
@@ -163,13 +164,46 @@ def _bars(client, day, codes):
         yield code, row
 
 
+def _normalize_fee_pairs(values, provenance, code):
+    # A positive component supports only its own explicitly null counterpart.
+    for fixed, rate in _FEE_PAIRS:
+        if not (values[fixed] or values[rate]):
+            raise ValueError(f"no positive fee component for {fixed} and {rate} on {code}")
+        for name, other, label in (
+            (fixed, rate, "fixed_fee_mapping"),
+            (rate, fixed, "rate_mapping"),
+        ):
+            if values[name] is None:
+                values[name] = 0.0
+                provenance[name].update(
+                    {
+                        label: "null-to-zero",
+                        "paired_field": other,
+                        "mapping_version": _FEE_MAPPING_VERSION,
+                    }
+                )
+            else:
+                provenance[name][label] = "native"
+
+
+def _terms_symbol(code, day):
+    # The normalizer chooses the first delivery month strictly after its
+    # reference. Include the current month for still-listed CZCE contracts.
+    reference = day.replace(day=1) - timedelta(days=1) if code.endswith(".CZC") else day
+    exchange, product, digits = decode_vendor_contract(code, reference)
+    return f"{exchange.value}.{product}{digits}"
+
+
 def _terms(client, day, codes):
+    symbols = {code: _terms_symbol(code, day) for code in codes}
     fields = {field: ("TD",) for field, _ in _TERMS_MAPPING.values()}
     basic, stamp = _basic(client, day, codes, fields)
     for code in codes:
         values = {"effective_from": day, "effective_to": day}
         provenance = {}
         for name, (field, divisor) in _TERMS_MAPPING.items():
+            if name not in MARGIN_RATE_FIELDS and field not in basic[code]:
+                raise ValueError(f"missing {name} indicator for {code}")
             raw = _optional_native_number(basic[code], field)
             if raw is not None and (
                 raw < 0 or (name in MARGIN_RATE_FIELDS and not 0 < raw <= divisor)
@@ -183,20 +217,7 @@ def _terms(client, day, codes):
                 "divisor": divisor,
                 "unit": "per_lot" if name.endswith("per_lot") else "ratio",
             }
-        is_if = canonical_contract_product(code, reference_date=day) == "CFFEX.IF"
-        for fixed, rate in _FEE_PAIRS:
-            raw_rate = provenance[rate]["raw"]
-            if provenance[fixed]["raw"] is None:
-                if not is_if:
-                    raise ValueError(f"unconfirmed null fee mapping for {code}")
-                if not raw_rate:
-                    raise ValueError(f"missing {fixed} without a positive {rate} for {code}")
-                values[fixed] = 0.0
-                provenance[fixed]["fixed_fee_mapping"] = "null-to-zero"
-            else:
-                provenance[fixed]["fixed_fee_mapping"] = "native"
-                if is_if and values[fixed] == 0 and not raw_rate:
-                    raise ValueError(f"{fixed} and {rate} cannot both be zero for {code}")
+        _normalize_fee_pairs(values, provenance, code)
         yield (
             code,
             _stamp(
@@ -205,6 +226,7 @@ def _terms(client, day, codes):
                 values,
                 {k: stamp for k, v in values.items() if v is not None},
                 provenance,
+                bound_symbol=symbols[code],
             ),
         )
 
@@ -231,7 +253,12 @@ def _plan(cap, cells):
         if cap == _TERMS:
             if cell.symbol is not None or not binding or not binding.for_cell(cell):
                 raise ValueError("execution-terms requires day-only catalog binding")
-            codes = [vendor_contract_from_canonical(s) for s in binding.for_cell(cell)]
+            codes = []
+            for symbol in binding.for_cell(cell):
+                code = encode_vendor_contract(symbol)
+                if _terms_symbol(code, cell.day) != symbol:
+                    raise ValueError(f"ambiguous execution-terms contract {symbol}")
+                codes.append(code)
         else:
             if not isinstance(cell.symbol, str):
                 raise ValueError("daily bar requires a contract or product")
@@ -242,7 +269,8 @@ def _plan(cap, cells):
             if not codes:
                 raise ValueError("empty product binding")
         for code in codes:
-            _require_cffex_production(code)
+            if cap != _TERMS:
+                _require_cffex_production(code)
             plan[cell.day][code].append(cell)
     return plan
 
@@ -371,6 +399,8 @@ def _factory(name, cap):
                 "historical_enumeration requires a catalog and explicit trusted_cffex_http=True"
             )
         identity = {"futures_v2": 1, "tick_sha256": tick_sha256}
+        if cap == _TERMS:
+            identity["mapping_version"] = _FEE_MAPPING_VERSION
         if cap == _BAR:
             identity["amount_unit"] = _AMOUNT_CNY
         if historical_database:
