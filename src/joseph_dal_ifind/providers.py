@@ -8,6 +8,7 @@ validate their demand before credentials are resolved.
 
 import hashlib
 import json
+import math
 import re
 from datetime import date, datetime, time
 from pathlib import Path
@@ -342,6 +343,45 @@ def _create_contract_bars(
     )
 
 
+INDEX_BAR_INTERVALS = (5,)
+
+
+def index_minute_coverage(symbol, interval, expected, *, rows=None, require_amount=False):
+    """Audit a caller-declared grid from admitted index rows, without acquisition."""
+    validate_index_symbol(symbol)
+    if type(interval) is not int or interval not in INDEX_BAR_INTERVALS:
+        return {"status": "unsupported", "scope": "adapter", "vendor": "unverified"}
+    if require_amount:
+        return {"status": "unverified", "field": "amount", "adapter": "unsupported"}
+    grid = tuple(expected)
+    if not grid or any(not isinstance(t, datetime) or t.utcoffset() is None for t in grid):
+        raise ValueError("expected a nonempty aware bar grid")
+    missing = set(grid)
+    if len(missing) != len(grid):
+        raise ValueError("duplicate expected time")
+    if rows is None:
+        return {"status": "unverified"}
+    for row in rows:
+        end, known = row.get("bar_timestamp"), row.get("known_at")
+        if (
+            row.get("instrument") != symbol
+            or row.get("interval") != interval
+            or row.get("asset_type") != "INDEX"
+            or row.get("tradable") is not False
+            or end not in missing
+            or not isinstance(known, datetime)
+            or known.utcoffset() is None
+            or known < end
+            or any(
+                type(row.get(k)) not in (int, float) or not math.isfinite(row[k])
+                for k in ("open", "high", "low", "close", "volume")
+            )
+        ):
+            raise ValueError("invalid, duplicate or unexpected index bar")
+        missing.remove(end)
+    return {"status": "gap" if missing else "ready", "missing": tuple(sorted(missing))}
+
+
 def _create_index_bars(
     *,
     credentials,
@@ -376,10 +416,11 @@ def _create_index_bars(
                 cell.capability_id != SPOT_BAR_MINUTE
                 or cell.day is None
                 or not isinstance(cell.symbol, str)
-                or cell.interval != 5
+                or cell.interval not in INDEX_BAR_INTERVALS
             ):
                 raise ValueError(
-                    "ifind_index_bars requires exchange-qualified index symbols and interval 5"
+                    f"unsupported ifind_index_bars request at interval {cell.interval!r}; "
+                    "expected exchange-qualified index symbols and interval 5"
                 )
             validate_index_symbol(cell.symbol)
             bounds = _session_bounds(cell.day, start, end)
@@ -399,7 +440,7 @@ def _create_index_bars(
         fetch,
         source=source,
         cell_key=cell_key,
-        supported_intervals=(5,),
+        supported_intervals=INDEX_BAR_INTERVALS,
         auth_source=auth_source,
     )
 

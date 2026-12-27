@@ -750,3 +750,19 @@ the combined field requests, sparse batching and cached retries. Live
 response compatibility, quotas and historical publication times remain
 unverified. A failed batch returns no partial result. Retrying through DAL
 can reuse already prepared days.
+
+### Offline index-minute coverage
+
+`joseph_dal_ifind.providers.index_minute_coverage(symbol, interval, expected,
+rows=rows, require_amount=False)` audits a caller-supplied grid of aware period ends
+against the corresponding DAL-admitted index slice. Preserve the revision pin and
+calendar with the result. The current adapter reports `unsupported` for 1-minute
+index bars. Minute amount is absent from the adapter and vendor availability is
+`unverified`. Neither request can proceed. No vendor entitlement is inferred.
+Do not substitute futures bars or volume. Adding support requires the vendor
+interval, amount field and units, bar-end and availability evidence and replay tests.
+
+For 5-minute OHLCV, omitted rows mean `unverified`. A provided iterable returns
+`gap` with missing period ends or `ready` for that exact grid only. The grid can
+span months. Duplicates and unexpected bars fail. Check each instrument separately.
+An observed window never certifies other windows or decision-time visibility.
