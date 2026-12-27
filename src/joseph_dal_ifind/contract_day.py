@@ -97,7 +97,7 @@ def _reject_vendor_contract(contract) -> None:
     raise ValueError("expected a supported physical futures contract")
 
 
-def _parse_vendor_contract(
+def decode_vendor_contract(
     contract: str, reference_date: date, maturity_date: date | None = None
 ) -> tuple[Exchange, str, str]:
     """Return (exchange, product, YYMM) for a vendor code, with joseph-api deciding shape.
@@ -136,8 +136,15 @@ def _parse_vendor_contract(
     code = _FOUR_DIGIT_CODE.fullmatch(normalized)
     if code is None:
         raise ValueError(f"vendor contract {contract!r} did not normalize to a four-digit code")
-    _require_enabled(exchange, normalized[:-4])
     return exchange, normalized[:-4], normalized[-4:]
+
+
+def _parse_vendor_contract(
+    contract: str, reference_date: date, maturity_date: date | None = None
+) -> tuple[Exchange, str, str]:
+    exchange, product, digits = decode_vendor_contract(contract, reference_date, maturity_date)
+    _require_enabled(exchange, product)
+    return exchange, product, digits
 
 
 def canonical_physical_symbol(
@@ -148,8 +155,7 @@ def canonical_physical_symbol(
     return f"{exchange.value}.{product}{year_month}"
 
 
-def vendor_contract_from_canonical(symbol: str) -> str:
-    """Map a supported canonical physical identity to its vendor contract."""
+def _encode_contract(symbol: str) -> tuple[Exchange, str, str]:
     match = CANONICAL_CONTRACT.fullmatch(symbol) if isinstance(symbol, str) else None
     if match is None:
         raise ValueError("expected a supported canonical physical symbol; raw symbols are rejected")
@@ -161,9 +167,21 @@ def vendor_contract_from_canonical(symbol: str) -> str:
         raise ValueError(
             f"canonical physical symbol {symbol!r} is not a valid {exchange.value} symbol: {error}"
         ) from None
-    _require_enabled(exchange, normalized[:-4])
     digits = normalized[-3:] if exchange is Exchange.CZCE else normalized[-4:]
-    return f"{normalized[:-4].upper()}{digits}.{EXCHANGE_SUFFIX[exchange.value]}"
+    vendor = f"{normalized[:-4].upper()}{digits}.{EXCHANGE_SUFFIX[exchange.value]}"
+    return exchange, normalized[:-4], vendor
+
+
+def encode_vendor_contract(symbol: str) -> str:
+    """Translate a known physical symbol independently of sector discovery."""
+    return _encode_contract(symbol)[2]
+
+
+def vendor_contract_from_canonical(symbol: str) -> str:
+    """Map a physical identity under the existing catalog and daily product policy."""
+    exchange, product, vendor = _encode_contract(symbol)
+    _require_enabled(exchange, product)
+    return vendor
 
 
 def contract_product(contract: str, *, reference_date: date) -> str:

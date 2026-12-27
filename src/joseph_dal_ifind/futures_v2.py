@@ -28,13 +28,15 @@ from .contract_day import (
     bound_vendor_contracts,
     canonical_contract_product,
     canonical_physical_symbol,
+    decode_vendor_contract,
+    encode_vendor_contract,
     post_eod_clock,
     preopen_availability,
     reject_bare_product,
     validate_closed_trade_date,
     vendor_contract_from_canonical,
 )
-from .model import AUTH, SECTOR_BLOCKS
+from .model import AUTH
 from .providers import (
     COMMODITY_V2_MESSAGE,
     _day_only_key,
@@ -188,13 +190,12 @@ def _terms_symbol(code, day):
     # The normalizer chooses the first delivery month strictly after its
     # reference. Include the current month for still-listed CZCE contracts.
     reference = day.replace(day=1) - timedelta(days=1) if code.endswith(".CZC") else day
-    return canonical_physical_symbol(code, reference_date=reference)
+    exchange, product, digits = decode_vendor_contract(code, reference)
+    return f"{exchange.value}.{product}{digits}"
 
 
 def _terms(client, day, codes):
-    for code in codes:
-        if canonical_contract_product(code, reference_date=day) not in SECTOR_BLOCKS:
-            raise ValueError(f"unsupported execution-terms contract {code}")
+    symbols = {code: _terms_symbol(code, day) for code in codes}
     fields = {field: ("TD",) for field, _ in _TERMS_MAPPING.values()}
     basic, stamp = _basic(client, day, codes, fields)
     for code in codes:
@@ -225,7 +226,7 @@ def _terms(client, day, codes):
                 values,
                 {k: stamp for k, v in values.items() if v is not None},
                 provenance,
-                bound_symbol=_terms_symbol(code, day),
+                bound_symbol=symbols[code],
             ),
         )
 
@@ -254,7 +255,7 @@ def _plan(cap, cells):
                 raise ValueError("execution-terms requires day-only catalog binding")
             codes = []
             for symbol in binding.for_cell(cell):
-                code = vendor_contract_from_canonical(symbol)
+                code = encode_vendor_contract(symbol)
                 if _terms_symbol(code, cell.day) != symbol:
                     raise ValueError(f"ambiguous execution-terms contract {symbol}")
                 codes.append(code)

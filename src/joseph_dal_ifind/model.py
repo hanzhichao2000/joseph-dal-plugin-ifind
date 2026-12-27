@@ -32,7 +32,7 @@ SUFFIX_EXCHANGE = {
 }
 EXCHANGE_SUFFIX = {exchange.value: suffix for suffix, exchange in SUFFIX_EXCHANGE.items()}
 
-# Verified iFinD sector blocks per enabled product; a product is acquirable only when listed.
+# Verified iFinD sector blocks per enabled product; bound execution terms do not require a block.
 # Each entry was resolved through the vendor's block search and a p03291 membership check.
 SECTOR_BLOCKS = {
     "CFFEX.IF": "091004001",

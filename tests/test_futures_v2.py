@@ -864,7 +864,7 @@ def _fee_table(fixed, rate, today_fixed, today_rate):
     }
 
 
-def test_all_registered_terms_one_batch_and_warm_replay(tmp_path, monkeypatch, vendor):
+def test_bound_terms_one_batch_and_warm_replay(tmp_path, monkeypatch, vendor):
     from joseph_dal_ifind.contract_day import vendor_contract_from_canonical
     from joseph_dal_ifind.model import SECTOR_BLOCKS
 
@@ -873,6 +873,17 @@ def test_all_registered_terms_one_batch_and_warm_replay(tmp_path, monkeypatch, v
         symbols
     )
     contracts = {vendor_contract_from_canonical(s): s for s in symbols}
+    # Physical bindings outside the sector catalog must not require block IDs.
+    extra = {
+        "XY2612.CFE": "CFFEX.XY2612",
+        "NI2612.SHF": "SHFE.ni2612",
+        "PP2612.DCE": "DCE.pp2612",
+        "SR612.CZC": "CZCE.SR2612",
+        "SC2612.INE": "INE.sc2612",
+    }
+    assert all(s[:-4] not in SECTOR_BLOCKS for s in extra.values())
+    contracts.update(extra)
+    symbols += tuple(extra.values())
     binding = ContractBinding(by_day={DAY: symbols})
     calls = []
 
@@ -958,9 +969,12 @@ def test_terms_native_and_missing_indicator(monkeypatch, code):
         list(futures_v2._terms(None, DAY, [code]))
 
 
-def test_unknown_terms_contract_rejected_before_transport(vendor):
+@pytest.mark.parametrize(
+    "symbol", ["GFEX.si2612", "DCE.pp2613", "INE.sc", "SC2612.INE", "SHFE.NI2612"]
+)
+def test_unmappable_terms_contract_rejected_before_transport(vendor, symbol):
     with (
-        contract_binding_scope(ContractBinding(by_day={DAY: ("CFFEX.XY2612",)})),
+        contract_binding_scope(ContractBinding(by_day={DAY: (symbol,)})),
         pytest.raises(ValueError),
     ):
         discover(TERMS).provider.row_spec.fetch({CoverageCell("execution-terms", DAY, None)})

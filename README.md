@@ -28,13 +28,14 @@ plugin version. Sections below that describe those paths are historical.
 Production DAL acquisition on this line serves CFFEX futures inputs through the V2
 schemas: `future-bar` (daily bars without multiplier, lifecycle dates or margin rates),
 `future-contract-catalog` (with `multiplier` from the vendor and `tick_size` from pinned tick evidence)
-and `execution-terms`. The terms provider also accepts bound physical commodity
-contracts for registered products. On `ifind_contract_day` and `ifind_contract_catalog`, commodity
+and `execution-terms`. For execution terms, a bound physical symbol only needs a
+round trip through the iFinD code mapping. No sector block is required.
+On `ifind_contract_day` and `ifind_contract_catalog`, commodity
 cells, the iFinD sector catalog mode and `contract-observation` remain rejected; see the
 BREAKING note above. The separate V2 commodity providers below cover non-CFFEX daily
 and catalog reads under their own contracts. Installations that still need the legacy
 commodity slice, sector catalog or observation rows stay on their locked plugin
-version. INE is registered at the suffix layer but no INE product is enabled, and GFEX
+version. INE supports bound execution terms but has no enabled sector products. GFEX
 is unregistered (no `GFE` suffix): `.GFE` codes are rejected as an unregistered suffix.
 
 ## Installation and credentials
@@ -246,7 +247,7 @@ V2 identities defined in `joseph_dal_ifind.futures_v2`.
 - `historical_database`: boolean selecting the vendor historical-database request mode and
   its declared clock convention where that mode is supported. On the re-pointed
   `ifind_contract_day` and `ifind_contract_catalog` it selects the V2 research-clock mode
-  described under "Opt-in CFFEX futures schemas"; the catalog additionally requires
+  described under "V2 futures schemas"; the catalog additionally requires
   `trusted_cffex_http=true`. Commodity daily, observation and sector-catalog rules below
   belong to the locked version.
 - `source`: retired on this line — the V2 catalog factory accepts neither `exchange` nor
@@ -385,7 +386,7 @@ calling a vendor or resolving credentials.
 
 The legacy `future-bar`, sector-catalog and `contract-observation` semantics below
 describe the locked version (see BREAKING above). V2 `future-bar`, catalog and
-execution-terms rows are described under "Opt-in CFFEX futures schemas".
+execution-terms rows are described under "V2 futures schemas".
 
 - `future-bar`: daily rows carry the canonical exchange-qualified contract symbol
   (`CFFEX.IF2612`), canonical exchange-qualified `product` (`CFFEX.IF`, or `SHFE.rb` for
@@ -600,7 +601,7 @@ catalog rows therefore anchor the three-digit year to the contract's own vendor 
 date and reject a code that disagrees with it, and daily rows take their identity from the
 canonical cell or the DAL catalog binding instead of re-expanding the vendor code. This
 plugin imports those normalizers and keeps only iFinD-specific knowledge: the exchange-to-suffix table (`CFE`, `SHF`, `DCE`, `CZC`, `INE`), the product
-allowlist (`SECTOR_BLOCKS` keys) and the sector blocks themselves. A suffix may be
+allowlist for discovery and daily reads (`SECTOR_BLOCKS` keys) and the sector blocks themselves. A suffix may be
 registered only for an exchange whose spec joseph-api declares; the module refuses to
 import otherwise. Vendor codes are uppercase as iFinD returns them (`MA701.CZC`,
 `AL2701.SHF`, `I2701.DCE`); canonical identity follows joseph-api case (`CZCE.MA2701`,
@@ -729,7 +730,9 @@ providers = discover_batch_providers(
   divided by 1000, fixed fees are per lot, speculative margin percentages
   are divided by 100 and hedge ratios retained.
   Three-digit CZCE codes must round-trip to the bound physical contract,
-  including its delivery month. For all registered futures products, each opening, ordinary closing and
+  including its delivery month. For example, a binding for `INE.sc2612` maps
+  to `SC2612.INE` without a sector entry. Vendor coverage still depends on
+  the actual response. Each opening, ordinary closing and
   same-day closing pair must have at least one positive component. Preserve
   explicit values. Convert an explicit null per-lot fee paired with a positive
   rate to zero, or an explicit null rate paired with a positive per-lot fee
