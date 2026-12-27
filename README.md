@@ -15,8 +15,7 @@ v2 schema: no `multiplier`, `listing_date`, `maturity_date` or margin rates — 
 `multiplier`/`tick_size` and the listing dates from the v2 `future-contract-catalog`,
 and rates and directional margins from `execution-terms`. The catalog factory requires
 pinned tick evidence (`tick_path`, `tick_sha256`). `ifind_contract_observation` is
-removed; V2 has no `contract-observation` capability. Commodity daily cells and
-non-CFFEX catalog cells are rejected before any vendor call with "commodity acquisition
+removed; V2 has no `contract-observation` capability. The CFFEX daily and catalog factories reject commodity cells before any vendor call with "commodity acquisition
 is not available on the V2 path (CFFEX only); use the originally locked plugin version
 for the previous behavior". V2 commodity scope uses separate provider IDs
 (`ifind_commodity_contract_catalog` and `ifind_commodity_contract_day`, below) rather
@@ -29,7 +28,8 @@ plugin version. Sections below that describe those paths are historical.
 Production DAL acquisition on this line serves CFFEX futures inputs through the V2
 schemas: `future-bar` (daily bars without multiplier, lifecycle dates or margin rates),
 `future-contract-catalog` (with `multiplier` from the vendor and `tick_size` from pinned tick evidence)
-and `execution-terms`. On `ifind_contract_day` and `ifind_contract_catalog`, commodity
+and `execution-terms`. The terms provider also accepts bound physical commodity
+contracts for registered products. On `ifind_contract_day` and `ifind_contract_catalog`, commodity
 cells, the iFinD sector catalog mode and `contract-observation` remain rejected; see the
 BREAKING note above. The separate V2 commodity providers below cover non-CFFEX daily
 and catalog reads under their own contracts. Installations that still need the legacy
@@ -652,7 +652,7 @@ actual observation time, so a newly acquired historical calendar is not known at
 historical dates. Calendar source identities include market and version; old calendar
 revisions do not satisfy the new source. Matching counts do not prove upstream completeness.
 
-## Opt-in CFFEX futures schemas
+## V2 futures schemas
 
 The `joseph_dal_ifind.futures_v2` module owns the `ifind_contract_day`,
 `ifind_contract_catalog` and `ifind_execution_terms` factories, and the installed
@@ -702,8 +702,8 @@ providers = discover_batch_providers(
   Cached revisions and pins under the old source identity do not satisfy
   `local_first` demand under the new source and are never merged or rewritten;
   old pins remain readable with their original source identity. The
-  `ifind_contract_catalog` and `ifind_execution_terms` source identities and the
-  commodity V2 providers are unchanged. DAL/Lake publication records
+  `ifind_contract_catalog` and commodity V2 providers are unchanged. Execution
+  terms have a separate fee mapping identity described below. DAL/Lake publication records
   publisher-supplied `units`/`source_units`/`transform` metadata without
   converting values, so existing Lake snapshots built from the old native source
   keep their old scale until republished from the new source.
@@ -727,13 +727,21 @@ providers = discover_batch_providers(
   batch per day uses the existing procedure fee mapping for opening and
   ordinary closing, and separate same-day closing indicators. Rates are
   divided by 1000, fixed fees are per lot, speculative margin percentages
-  are divided by 100 and hedge ratios retained. A null per-lot fee
-  normalizes to zero only for confirmed `CFFEX.IF` contracts when its paired
-  proportional rate is positive, keeping the raw null and a `null-to-zero`
-  mapping label in provenance. IF pairs with two missing, two zero, or mixed
-  zero/missing values fail closed. Other products with null fixed fees are
-  rejected; their explicit fixed fees retain the existing behavior. Other
-  nulls remain missing. Effective dates cover only the requested day. The
+  are divided by 100 and hedge ratios retained.
+  Three-digit CZCE codes must round-trip to the bound physical contract,
+  including its delivery month. For all registered futures products, each opening, ordinary closing and
+  same-day closing pair must have at least one positive component. Preserve
+  explicit values. Convert an explicit null per-lot fee paired with a positive
+  rate to zero, or an explicit null rate paired with a positive per-lot fee
+  to zero. This is a plugin inference. Provenance retains the raw null,
+  paired field, mapping version and `null-to-zero` label. An absent indicator,
+  two nulls, two zeros or a zero paired with null cannot prove the charge
+  or an exemption and fail closed. Margin handling is unchanged.
+  The `paired-fees-v2` source identity applies only to execution terms, for
+  both observed and research clocks. Rebuild terms caches including IF;
+  existing pins retain their original identity. Use the original plugin
+  version for historical receipts. No product-specific fee schedule is
+  synthesized. Effective dates cover only the requested day. The
   adapter has no account-specific fee overrides.
 
 Acquisition clocks cannot certify historical decision-time availability.
