@@ -103,22 +103,21 @@ class CatalogEnumeration(_Payload):
                 raise ValueError("invalid CFFEX historical daily document")
         product = self.product.removeprefix("CFFEX.")
         for line in lines[1:]:
-            values = line.split(",")
             if self.document_format == "historical-daily-csv":
-                values[0] = values[0].strip()
-                if not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
+                code = line.partition(",")[0].strip()
+                if not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", code):
                     if any(
-                        values[0].startswith(prefix)
+                        code.startswith(prefix)
                         for prefix in ("IF", "IC", "IM", "IH", "IO", "MO", "HO", "TS", "TF", "TL")
                         if prefix != product
                     ):
                         continue
-                    if values[0].startswith(product):
+                    if code.startswith(product):
                         raise ValueError("malformed target product in CFFEX historical row")
-                    if values[0].startswith("小计") or values[0].startswith("合计"):
+                    if code.startswith(("小计", "合计")):
                         continue
-                    if values[0] and (
-                        values[0][:2]
+                    if code and (
+                        code[:2]
                         in {
                             "IF",
                             "IC",
@@ -131,13 +130,14 @@ class CatalogEnumeration(_Payload):
                             "TF",
                             "TL",
                         }
-                        or values[0].startswith("T")
+                        or code.startswith("T")
                     ):
                         continue
                     raise ValueError("invalid CFFEX historical row")
-                if len(values) != 14:
+                if len(line.split(",")) != 14:
                     raise ValueError("invalid CFFEX historical row width")
                 continue
+            values = line.split(",")
             if len(values) != 12 or not re.fullmatch(rf"{re.escape(product)}[0-9]{{4}}", values[0]):
                 raise ValueError("invalid or foreign CFFEX quote row")
             try:

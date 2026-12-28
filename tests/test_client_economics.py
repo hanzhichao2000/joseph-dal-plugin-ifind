@@ -294,6 +294,30 @@ def test_historical_t_product_allows_other_t_prefixes():
     assert value.contracts == ("T2209.CFE",)
 
 
+def test_historical_filter_reads_only_the_code_of_unrelated_rows():
+    class Row(str):
+        def split(self, sep=None, maxsplit=-1):
+            if self.startswith(("IC", "小计")) and maxsplit != 1:
+                pytest.fail("non-target fields were split")
+            return super().split(sep, maxsplit)
+
+    class Document(str):
+        def splitlines(self, keepends=False):
+            return list(map(Row, super().splitlines(keepends)))
+
+    document = historical_document().replace("IF2209", "IC2209")
+    original = historical_enumeration(document)
+    watched = original.model_copy(update={"document": Document(document)})
+    watched.validate_document()
+    assert watched.contracts == ("IF2208.CFE",)
+    assert _acquisition_payload(watched) == _acquisition_payload(original)
+
+
+def test_historical_target_still_requires_full_row():
+    with pytest.raises(ValueError, match="historical row width"):
+        historical_enumeration(historical_document() + "\nIF2212,1")
+
+
 def test_historical_malformed_target_product_row_is_rejected():
     document = historical_document().replace("IF2209", "IF2207X")
 

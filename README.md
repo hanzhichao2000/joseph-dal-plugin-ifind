@@ -715,6 +715,9 @@ providers = discover_batch_providers(
   `historical_enumeration=true` and `trusted_cffex_http=true` on the v2 catalog.
   This selects the dated CFFEX daily CSV with a distinct source identity.
   One fetch reuses the monthly archive across dates and products in that month.
+  The historical reader checks the contract code before splitting a row into
+  fields. Only rows for the requested product are split to check the 14-column width.
+  Acquisition evidence still binds the complete, unmodified daily CSV.
   Missing archive entries fail without a quote fallback. Unlike the legacy
   `historical_database` option, this changes only the enumeration source.
   Lifecycle fields and completeness retain observation clocks.
