@@ -428,6 +428,55 @@ def test_historical_archive_transport_reads_daily_csv(monkeypatch):
     assert result.acquisition_proof is not None
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("bad_day", [None, 20, 23])
+def test_history_same_month_uses_each_daily_header(monkeypatch, reverse, bad_day):
+    documents = {}
+    for day, width in zip((20, 23), (14, 15) if reverse else (15, 14), strict=True):
+        header = historical_document().splitlines()[0]
+        if width == 15:
+            header = header.replace(",Delta", ",隐含波动率(%),Delta")
+        row_width = 29 - width if day == bad_day else width
+        documents[day] = header + "\nIF2001," + ",".join(["1"] * (row_width - 1))
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for day, document in documents.items():
+            info = zipfile.ZipInfo(f"201912{day}_1.csv", date_time=(2019, 12, 31, 16, 0, 0))
+            archive.writestr(info, document.encode("gb18030"))
+    body = buffer.getvalue()
+    calls = []
+
+    class Response:
+        status = 200
+
+        def read(self, limit):
+            return body[:limit]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class Opener:
+        def open(self, url, timeout):
+            calls.append(url)
+            return Response()
+
+    monkeypatch.setattr(client, "build_opener", lambda *args: Opener())
+    session = client.IfindClient("unused", trusted_cffex_http=True, reuse_history_archive=True)
+    for day in sorted(documents, key=lambda day: day == bad_day):
+        if day == bad_day:
+            with pytest.raises(client.IfindError, match="valid CFFEX historical enumeration"):
+                session._fetch_history_enumeration(date(2019, 12, day), "CFFEX.IF")
+        else:
+            sample = session._fetch_history_enumeration(date(2019, 12, day), "CFFEX.IF")
+            assert sample.document == documents[day]
+            assert sample.contracts == ("IF2001.CFE",)
+    assert len(calls) == 1
+
+
 @pytest.fixture
 def history_opens(monkeypatch):
     calls = []
