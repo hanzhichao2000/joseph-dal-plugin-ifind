@@ -716,7 +716,9 @@ providers = discover_batch_providers(
   This selects the dated CFFEX daily CSV with a distinct source identity.
   One fetch reuses the monthly archive across dates and products in that month.
   The historical reader checks the contract code before splitting a row into
-  fields. Only rows for the requested product are split to check the 14-column width.
+  fields. Only rows for the requested product are split to check the width matching
+  the exact 14-column or 15-column historical header (the latter includes
+  `隐含波动率(%)` before `Delta`).
   Acquisition evidence still binds the complete, unmodified daily CSV.
   Missing archive entries fail without a quote fallback. Unlike the legacy
   `historical_database` option, this changes only the enumeration source.

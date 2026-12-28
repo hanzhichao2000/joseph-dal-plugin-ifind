@@ -294,7 +294,8 @@ def test_historical_t_product_allows_other_t_prefixes():
     assert value.contracts == ("T2209.CFE",)
 
 
-def test_historical_filter_reads_only_the_code_of_unrelated_rows():
+@pytest.mark.parametrize("width", [14, 15])
+def test_historical_filter_reads_only_the_code_of_unrelated_rows(width):
     class Row(str):
         def split(self, sep=None, maxsplit=-1):
             if self.startswith(("IC", "小计")) and maxsplit != 1:
@@ -306,6 +307,8 @@ def test_historical_filter_reads_only_the_code_of_unrelated_rows():
             return list(map(Row, super().splitlines(keepends)))
 
     document = historical_document().replace("IF2209", "IC2209")
+    if width == 15:
+        document = document.replace(",Delta", ",隐含波动率(%),Delta").replace(",12,--", ",12,--,--")
     original = historical_enumeration(document)
     watched = original.model_copy(update={"document": Document(document)})
     watched.validate_document()
@@ -316,6 +319,28 @@ def test_historical_filter_reads_only_the_code_of_unrelated_rows():
 def test_historical_target_still_requires_full_row():
     with pytest.raises(ValueError, match="historical row width"):
         historical_enumeration(historical_document() + "\nIF2212,1")
+
+
+def test_historical_15_column_header_and_rows():
+    header = "合约代码,今开盘,最高价,最低价,成交量,成交金额,持仓量,持仓变化,今收盘,今结算,前结算,涨跌1,涨跌2,隐含波动率(%),Delta"
+    document = header + "\nIF2208,1,2,3,4,5,6,7,8,9,10,11,12,--,--"
+    assert historical_enumeration(document).contracts == ("IF2208.CFE",)
+
+
+@pytest.mark.parametrize("header_width,row_width", [(14, 15), (15, 14)])
+def test_historical_rejects_cross_width_rows(header_width, row_width):
+    header = historical_document().splitlines()[0]
+    if header_width == 15:
+        header = header.replace(",Delta", ",隐含波动率(%),Delta")
+    document = header + "\nIF2208," + ",".join(["1"] * (row_width - 1))
+    with pytest.raises(ValueError, match="historical row width"):
+        historical_enumeration(document)
+
+
+def test_historical_rejects_other_15_column_header():
+    header = historical_document().splitlines()[0].replace(",Delta", ",其他,Delta")
+    with pytest.raises(ValueError, match="historical daily document"):
+        historical_enumeration(header + "\nIF2208," + ",".join(["1"] * 14))
 
 
 def test_historical_malformed_target_product_row_is_rejected():
