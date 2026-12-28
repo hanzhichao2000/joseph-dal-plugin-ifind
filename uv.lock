@@ -39,15 +39,15 @@ dependencies = [
 
 [[package]]
 name = "joseph-dal"
-version = "0.4.8"
-source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=v0.4.8#0b574374de9d6a2ed14ebc0300022e00a1bd0916" }
+version = "0.4.9"
+source = { git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=v0.4.9#fa8b0f0fa6223c618438c5510e0c017625165fd9" }
 dependencies = [
     { name = "joseph-api" },
 ]
 
 [[package]]
 name = "joseph-dal-ifind"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "." }
 dependencies = [
     { name = "joseph-api" },
@@ -65,7 +65,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "joseph-api", git = "https://github.com/hanzhichao2000/joseph-api.git?rev=v0.2.2" },
-    { name = "joseph-dal", git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=v0.4.8" },
+    { name = "joseph-dal", git = "https://github.com/hanzhichao2000/joseph-dal.git?rev=v0.4.9" },
     { name = "pyarrow", specifier = ">=19" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
