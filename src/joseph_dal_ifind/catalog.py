@@ -43,6 +43,7 @@ _QUOTE_HEADER = (
     "bprice,bamount,sprice,samount,volume,position"
 )
 _HISTORY_HEADER = "合约代码,今开盘,最高价,最低价,成交量,成交金额,持仓量,持仓变化,今收盘,今结算,前结算,涨跌1,涨跌2,Delta"
+_HISTORY_HEADER_15 = _HISTORY_HEADER.removesuffix("Delta") + "隐含波动率(%),Delta"
 _ACQUISITION_KEY = secrets.token_bytes(32)
 
 
@@ -98,7 +99,7 @@ class CatalogEnumeration(_Payload):
                 or self.archive_sha256 is None
                 or self.csv_name != f"{self.day:%Y%m%d}_1.csv"
                 or not lines
-                or lines[0] != _HISTORY_HEADER
+                or lines[0] not in (_HISTORY_HEADER, _HISTORY_HEADER_15)
             ):
                 raise ValueError("invalid CFFEX historical daily document")
         product = self.product.removeprefix("CFFEX.")
@@ -134,7 +135,7 @@ class CatalogEnumeration(_Payload):
                     ):
                         continue
                     raise ValueError("invalid CFFEX historical row")
-                if len(line.split(",")) != 14:
+                if len(line.split(",")) != (14 if lines[0] == _HISTORY_HEADER else 15):
                     raise ValueError("invalid CFFEX historical row width")
                 continue
             values = line.split(",")
