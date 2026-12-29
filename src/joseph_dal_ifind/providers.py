@@ -27,7 +27,7 @@ from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProvi
 from joseph_dal.schemas import default_registry
 
 from . import costs
-from .client import IfindClient
+from .client import _BUDGET_UNSET, IfindClient, validate_transport_budget
 from .contract_day import (
     SHANGHAI,
     bound_vendor_contracts,
@@ -147,7 +147,8 @@ def _day_only_key(capability):
     return key
 
 
-def _create_calendar(*, credentials, marketcode="212020001"):
+def _create_calendar(*, credentials, marketcode="212020001", transport_budget=_BUDGET_UNSET):
+    validate_transport_budget(transport_budget)
     from .calendar import calendar_source
 
     source = calendar_source(marketcode)
@@ -164,7 +165,7 @@ def _create_calendar(*, credentials, marketcode="212020001"):
                 or cell.symbol is not None
             ):
                 raise ValueError("expected dated trading-calendar cells without symbols")
-        client = IfindClient(resolve_token())
+        client = IfindClient(resolve_token(), transport_budget=transport_budget)
         return RowFetchResult(fetch_calendar(cells, client=client, marketcode=marketcode))
 
     return _spec(
@@ -255,7 +256,9 @@ def _create_contract_bars(
     session_end="15:00",
     historical_database=False,
     minute_batch_size=1,
+    transport_budget=_BUDGET_UNSET,
 ):
+    validate_transport_budget(transport_budget)
     if contracts_by_day is not None:
         raise ValueError(
             "contracts_by_day is retired; use DAL catalog binding for product/day-only "
@@ -322,7 +325,7 @@ def _create_contract_bars(
                 validate_daily_contract(cell.day, vendor, historical_database=historical_database)
                 _require_cffex_production(vendor)
                 demands.append((cell, (vendor,), bounds))
-        client = IfindClient(resolve_token())
+        client = IfindClient(resolve_token(), transport_budget=transport_budget)
         return _minute_result(client, demands, minute_batch_size, historical_database)
 
     def cell_key(row):
@@ -389,7 +392,9 @@ def _create_index_bars(
     session_end="15:00",
     historical_database=False,
     minute_batch_size=1,
+    transport_budget=_BUDGET_UNSET,
 ):
+    validate_transport_budget(transport_budget)
     _require_bool(historical_database, "historical_database")
     _validate_minute_batch_size(minute_batch_size)
     start = _parse_time(session_start, "session_start")
@@ -425,7 +430,7 @@ def _create_index_bars(
             validate_index_symbol(cell.symbol)
             bounds = _session_bounds(cell.day, start, end)
             demands.append((cell, (cell.symbol,), bounds))
-        client = IfindClient(resolve_token())
+        client = IfindClient(resolve_token(), transport_budget=transport_budget)
         return _minute_result(client, demands, minute_batch_size, historical_database)
 
     def cell_key(row):
@@ -450,7 +455,9 @@ def _create_index_daily(
     credentials,
     trusted_cffex_http=False,
     reuse_history_archive=False,
+    transport_budget=_BUDGET_UNSET,
 ):
+    validate_transport_budget(transport_budget)
     _require_bool(trusted_cffex_http, "trusted_cffex_http")
     _require_bool(reuse_history_archive, "reuse_history_archive")
     resolve_token, auth_source = _lazy_credentials(credentials)
@@ -472,6 +479,7 @@ def _create_index_daily(
             resolve_token(),
             trusted_cffex_http=trusted_cffex_http,
             reuse_history_archive=reuse_history_archive,
+            transport_budget=transport_budget,
         )
         return RowFetchResult(fetch_index_daily(cells, client=client))
 
@@ -508,7 +516,8 @@ def _parse_index_codes(index_codes):
     return mapping
 
 
-def _create_index_constituents(*, credentials, index_codes=None):
+def _create_index_constituents(*, credentials, index_codes=None, transport_budget=_BUDGET_UNSET):
+    validate_transport_budget(transport_budget)
     mapping = _parse_index_codes(index_codes)
     source = _digest_identity(
         "ifind_index_constituents", {"index_codes": mapping if mapping is not None else None}
@@ -534,7 +543,7 @@ def _create_index_constituents(*, credentials, index_codes=None):
                 raise ValueError(
                     f"ifind_index_constituents has no configured mapping for {cell.symbol!r}"
                 )
-        client = IfindClient(resolve_token())
+        client = IfindClient(resolve_token(), transport_budget=transport_budget)
         return RowFetchResult(fetch_index_constituents(cells, client=client, index_codes=mapping))
 
     def cell_key(row):
