@@ -807,3 +807,29 @@ For 5-minute OHLCV, omitted rows mean `unverified`. A provided iterable returns
 `gap` with missing period ends or `ready` for that exact grid only. The grid can
 span months. Duplicates and unexpected bars fail. Check each instrument separately.
 An observed window never certifies other windows or decision-time visibility.
+
+### Explicit request budgets
+
+A host that supports bounded acquisition may pass a single-source, single-scope
+binding as `provider_settings["<provider_id>"]["transport_budget"]`. The binding must expose
+`attempt(endpoint, payload)` as a context manager that checks the physical request
+against its endpoint and JSON payload whitelist, durably reserves before entering,
+records success or failure on exit, and fails closed if authorization, reservation
+or its evidence cannot be established. Authentication has `payload=None`; headers
+and tokens are never passed to the binding. A logical calendar request may expand
+its physical date range to obtain neighboring-session evidence, so each expanded
+request must be separately authorized by the host. The host owns authorization, binding identity and durable
+cross-process accounting. The plugin does not discover a budget implicitly.
+Each iFinD HTTPS attempt, including authentication, token refresh, pagination and
+timeout retries, enters this context separately. An unresolved reservation must
+remain charged by the host. Ordinary calls without this setting remain supported;
+a host enforcing a limit must reject any execution path that cannot pass it.
+
+Supported factories are `ifind_calendar`, `ifind_contract_bars`, `ifind_index_bars`,
+`ifind_index_daily_bars`, `ifind_index_constituents`, `ifind_spot_daily_bars`,
+`ifind_contract_day`, `ifind_execution_terms`, and `ifind_execution_costs`.
+`ifind_contract_catalog` rejects the setting at factory creation because its
+CFFEX enumeration uses a separate source. Other factories do not advertise the
+setting and reject it at factory creation. Direct CFFEX enumeration also rejects
+it before sending. A budget binding does not make an older host or plugin capable
+of enforcing a limit; compatibility and enforcement must be checked by the host.

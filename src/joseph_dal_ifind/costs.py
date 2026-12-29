@@ -18,6 +18,7 @@ from .contract_day import (
     vendor_contract_from_binding,
 )
 from .model import AUTH, ContractCode, Number, _Payload
+from .transport_budget import _BUDGET_UNSET, validate_transport_budget
 
 Nonnegative = Annotated[Number, Field(ge=0)]
 Positive = Annotated[Number, Field(gt=0)]
@@ -138,7 +139,10 @@ def _source_identity(historical_database):
     return "ifind-execution-costs:" + hashlib.sha256(_encode_identity(identity)).hexdigest()
 
 
-def _create(*, credentials, contracts_by_day=None, historical_database=False):
+def _create(
+    *, credentials, contracts_by_day=None, historical_database=False, transport_budget=_BUDGET_UNSET
+):
+    validate_transport_budget(transport_budget)
     if contracts_by_day is not None:
         raise ValueError(
             "contracts_by_day is retired; use DAL catalog binding for product/day-only "
@@ -189,7 +193,7 @@ def _create(*, credentials, contracts_by_day=None, historical_database=False):
         from .client import IfindClient
         from .row_fetch import fetch_execution_costs
 
-        client = IfindClient(resolve_token())
+        client = IfindClient(resolve_token(), transport_budget=transport_budget)
         return fetch_execution_costs(
             cells,
             client=client,

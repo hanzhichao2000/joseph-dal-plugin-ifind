@@ -11,6 +11,7 @@ from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProvi
 from joseph_dal.schemas import default_registry
 
 from .client import (
+    _BUDGET_UNSET,
     BASIC_DAY_FIELDS,
     BASIC_ENDPOINT,
     DAILY_ENDPOINT,
@@ -22,6 +23,7 @@ from .client import (
     _native_number,
     _native_value,
     _optional_native_number,
+    validate_transport_budget,
 )
 from .commodity_v2 import COMMODITY_DAL_PROVIDERS
 from .contract_day import (
@@ -383,7 +385,11 @@ def _factory(name, cap):
         trusted_cffex_http=False,
         historical_enumeration=False,
         historical_database=False,
+        transport_budget=_BUDGET_UNSET,
     ):
+        validate_transport_budget(transport_budget)
+        if transport_budget is not _BUDGET_UNSET and cap == _CAT:
+            raise ValueError("transport_budget does not support CFFEX catalog enumeration")
         if type(historical_database) is not bool:
             raise ValueError("historical_database must be a boolean")
         if cap == _CAT and historical_database:
@@ -450,7 +456,7 @@ def _factory(name, cap):
                 and post_eod_clock(max(plan)) > datetime.now(UTC)
             ):
                 raise ValueError("daily research requires the post-EOD cutoff to have passed")
-            client = IfindClient(token())
+            client = IfindClient(token(), transport_budget=transport_budget)
             rows = []
             for day, group in sorted(plan.items()):
                 acquire = _bars if cap == _BAR else _terms

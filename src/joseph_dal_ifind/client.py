@@ -48,6 +48,7 @@ from .contract_day import (
 from .costs import CostProvenance, ExecutionCostRow, ExecutionCostSample
 from .index_identity import INDEX_PRODUCTS
 from .model import Bars, CandidateSet, ContractList, IndexBars, PriceBar, validate_interval
+from .transport_budget import _BUDGET_UNSET, validate_transport_budget
 
 BASE_URL = "https://quantapi.51ifind.com/api/v1/"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -150,10 +151,21 @@ def _post_once(endpoint: str, header: str, token: str, payload: dict | None) -> 
     raise IfindError(f"iFinD {endpoint} request failed or returned an invalid response")
 
 
-def _post(endpoint: str, header: str, token: str, payload: dict | None = None) -> dict:
+def _post(
+    endpoint: str,
+    header: str,
+    token: str,
+    payload: dict | None = None,
+    *,
+    transport_budget=_BUDGET_UNSET,
+) -> dict:
+    validate_transport_budget(transport_budget)
     for attempt in range(_TIMEOUT_ATTEMPTS):
         try:
-            return _post_once(endpoint, header, token, payload)
+            if transport_budget is _BUDGET_UNSET:
+                return _post_once(endpoint, header, token, payload)
+            with transport_budget.attempt(endpoint, payload):
+                return _post_once(endpoint, header, token, payload)
         except IfindTimeout:
             if attempt + 1 >= _TIMEOUT_ATTEMPTS:
                 raise
@@ -194,7 +206,10 @@ class IfindClient:
         trusted_cffex_http: bool = False,
         reuse_history_archive: bool = False,
         historical_enumeration: bool = False,
+        transport_budget=_BUDGET_UNSET,
     ) -> None:
+        validate_transport_budget(transport_budget)
+        self._transport_budget = transport_budget
         self._historical_enumeration = historical_enumeration
         self._reuse_history_archive = reuse_history_archive
         self._history_archive: _HistoryArchive | None = None
@@ -202,8 +217,13 @@ class IfindClient:
         self._trusted_cffex_http = trusted_cffex_http
         self._access_token: str | None = None
 
+    def _send(self, endpoint, header, token, payload=None):
+        if self._transport_budget is _BUDGET_UNSET:
+            return _post(endpoint, header, token, payload)
+        return _post(endpoint, header, token, payload, transport_budget=self._transport_budget)
+
     def _fetch_access_token(self) -> str:
-        response = _post("get_access_token", "refresh_token", self._refresh_token)
+        response = self._send("get_access_token", "refresh_token", self._refresh_token)
         data = response.get("data")
         token = data.get("access_token") if isinstance(data, dict) else None
         if not isinstance(token, str) or not token:
@@ -214,10 +234,10 @@ class IfindClient:
         if self._access_token is None:
             self._access_token = self._fetch_access_token()
         try:
-            return _post(endpoint, "access_token", self._access_token, payload)
+            return self._send(endpoint, "access_token", self._access_token, payload)
         except IfindAuthError:
             self._access_token = self._fetch_access_token()
-            return _post(endpoint, "access_token", self._access_token, payload)
+            return self._send(endpoint, "access_token", self._access_token, payload)
 
     def fetch_contracts(self, candidates: CandidateSet) -> ContractList:
         day = candidates.trade_date.isoformat()
@@ -603,6 +623,8 @@ class IfindClient:
             ) from None
 
     def _fetch_exchange_enumeration(self, trade_date: date, product: str) -> CatalogEnumeration:
+        if self._transport_budget is not _BUDGET_UNSET:
+            raise IfindError("transport_budget does not support CFFEX enumeration")
         code = product.removeprefix("CFFEX.")
         if not re.fullmatch(r"[A-Z]{1,3}", code):
             raise ValueError("invalid CFFEX product")
@@ -647,6 +669,8 @@ class IfindClient:
             raise IfindError("iFinD could not acquire a valid CFFEX enumeration") from None
 
     def _history_zip(self, day: date) -> _HistoryArchive:
+        if self._transport_budget is not _BUDGET_UNSET:
+            raise IfindError("transport_budget does not support CFFEX enumeration")
         if not self._trusted_cffex_http:
             raise ValueError("CFFEX plaintext transport requires explicit trust")
         url = f"http://www.cffex.com.cn/sj/historysj/{day:%Y%m}/zip/{day:%Y%m}.zip"

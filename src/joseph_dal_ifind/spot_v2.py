@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProviderSpec
 from joseph_dal.schemas import default_registry
 
-from .client import IfindClient
+from .client import _BUDGET_UNSET, IfindClient, validate_transport_budget
 from .model import AUTH
 from .providers import _digest_identity, _lazy_credentials
 from .row_fetch import _cell_key
@@ -59,7 +59,8 @@ def _decode(response, codes, fields, requested=None):
     return result
 
 
-def create(*, credentials):
+def create(*, credentials, transport_budget=_BUDGET_UNSET):
+    validate_transport_budget(transport_budget)
     token, auth_source = _lazy_credentials(credentials)
     schema = default_registry().for_capability("spot-bar")
 
@@ -76,7 +77,7 @@ def create(*, credentials):
                 raise ValueError("unsupported ETF daily cell")
             if cell.day.weekday() >= 5:
                 raise ValueError("ETF session must be a trading day")
-        client = IfindClient(token())
+        client = IfindClient(token(), transport_budget=transport_budget)
 
         def request(group, fields, adjusted=False):
             codes = sorted({_code(c) for c in group})
