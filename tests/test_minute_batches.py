@@ -154,19 +154,74 @@ def test_invalid_size_before_http(vendor, size):
 def test_batch_clock_is_not_delayed_by_later_requests(vendor, monkeypatch):
     from datetime import UTC, datetime
 
-    from joseph_dal_ifind import row_fetch
+    from joseph_dal_ifind import client
 
-    class Clock:
+    class Clock(datetime):
+        fromisoformat = staticmethod(datetime.fromisoformat)
+
         @staticmethod
         def now(tz):
             return datetime(2025, 1, len(vendor.calls), tzinfo=UTC)
 
-    monkeypatch.setattr(row_fetch, "datetime", Clock)
+    monkeypatch.setattr(client, "datetime", Clock)
     rows = registration(2, historical_database=False).provider.row_spec.fetch(cells([0, 1])).rows
     assert [row["known_at"].day for row in rows] == [1, 1, 2, 2]
+
+
+@pytest.mark.parametrize("size", [1, 16])
+@pytest.mark.parametrize("interval", [1, 5])
+def test_late_response_and_research_bar_end(vendor, monkeypatch, size, interval):
+    from datetime import UTC, datetime, timedelta
+
+    from joseph_dal_ifind import client
+
+    end = datetime(2024, 1, 2, 1, 35, tzinfo=UTC)
+    cutoff = end + timedelta(minutes=1)
+    received = cutoff + timedelta(minutes=2)
+
+    class Clock(datetime):
+        fromisoformat = staticmethod(datetime.fromisoformat)
+
+        @classmethod
+        def now(cls, tz):
+            return received
+
+    monkeypatch.setattr(client, "datetime", Clock)
+    requested = cells([0], interval=interval)
+    for research in (False, True):
+        spec = registration(size, historical_database=research).provider.row_spec
+        rows = spec.fetch(requested).rows
+        assert len(rows) == 2
+        for row in rows:
+            assert row["bar_timestamp"] == end
+            assert row["observed_at"] == received.isoformat()
+            assert row["known_at"] == row["timestamp"] == (end if research else received)
+            assert (row["known_at"] <= cutoff) is research
+            assert row["availability_convention"] == (
+                "historical-viewpoint-bar-end-not-real-time-arrival" if research else None
+            )
 
 
 def test_full_session_params(vendor):
     registration(16).provider.row_spec.fetch(cells([0, 1]))
     params = vendor.calls[0]["functionpara"]
     assert (params["startTime"], params["endTime"]) == ("09:30:00", "15:00:00")
+
+
+def test_observed_fetch_rejects_research_sample_or_missing_clock(vendor):
+    from datetime import time
+
+    from joseph_dal_ifind.providers import _session_bounds
+    from joseph_dal_ifind.row_fetch import minute_rows
+
+    (cell,) = cells([0], CONTRACTS[:1])
+    code = "IF2401.CFE"
+
+    sample = IfindClient("unused").fetch_bars(
+        DAY, code, *_session_bounds(DAY, time(9, 30), time(15)), historical_database=True
+    )
+    with pytest.raises(ValueError, match="research"):
+        list(minute_rows(cell, code, sample, False))
+    unstamped = sample.model_copy(update={"observed_at": None, "availability_convention": None})
+    with pytest.raises(ValueError, match="observation"):
+        list(minute_rows(cell, code, unstamped, False))

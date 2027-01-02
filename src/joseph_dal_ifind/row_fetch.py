@@ -60,9 +60,9 @@ def _lookup_day(mapping, day):
     return None
 
 
-def _row_clock(value, default):
+def _row_clock(value):
     if value is None:
-        return default
+        return datetime.now(UTC)
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
     if not isinstance(value, datetime) or value.utcoffset() is None:
@@ -174,15 +174,20 @@ def minute_rows(cell, instrument, sample, historical_database):
         sample.availability_convention != "historical-viewpoint-bar-end-not-real-time-arrival"
     ):
         raise ValueError("bar-end visibility convention is required")
-    if cell.capability_id == FUTURE_BAR_MINUTE and sample.contract != instrument:
-        raise ValueError("bar response has mismatched instrument")
+    if cell.capability_id == FUTURE_BAR_MINUTE:
+        if sample.contract != instrument:
+            raise ValueError("bar response has mismatched instrument")
+        if not historical_database and sample.availability_convention is not None:
+            raise ValueError("research bar-end visibility requires historical_database")
+        if sample.observed_at is None:
+            raise ValueError("contract bars require an observation clock")
     if cell.capability_id == SPOT_BAR_MINUTE and sample.index != instrument:
         raise ValueError("index-bar response has mismatched coordinates")
     for bar in sample.rows:
         if sample.availability_convention == "historical-viewpoint-bar-end-not-real-time-arrival":
             clock = bar.timestamp
         else:
-            observed = _row_clock(sample.observed_at, datetime.now(UTC))
+            observed = _row_clock(sample.observed_at)
             clock = max(observed, bar.timestamp)
         row = {
             "day": cell.day,
@@ -249,7 +254,9 @@ def validate_catalog_cells(cells, *, source="exchange"):
     return cells
 
 
-def _catalog_samples(cells, *, client, historical_database, source, completeness=None):
+def _catalog_samples(
+    cells, *, client, historical_database, source, completeness=None, enumerations=None
+):
     """Yield (cell, row) per row; (cell, None) marks a sector cell emptied by lifecycle.
 
     For the exchange source, `completeness` (when given) collects each requested cell's
@@ -274,6 +281,17 @@ def _catalog_samples(cells, *, client, historical_database, source, completeness
                 if len(known) != 1:
                     raise ValueError("catalog sample needs exactly one completeness row per cell")
                 completeness[cell] = known[0]
+            if enumerations is not None:
+                (item,) = sample.enumerations
+                if (item.day, item.product) != (cell.day, cell.symbol):
+                    raise ValueError("catalog enumeration differs from requested cell")
+                enumerations[cell] = {
+                    "source": item.source,
+                    "sha256": item.content_digest,
+                    "archive_sha256": item.archive_sha256,
+                    "observed_at": item.observed_at.isoformat(),
+                    "source_modified_at": item.source_modified_at.isoformat(),
+                }
         for row in rows:
             if (row.day, row.product) != (cell.day, cell.symbol):
                 raise ValueError("catalog response contains an unrequested cell")
@@ -293,7 +311,9 @@ def fetch_catalog(cells, *, client, historical_database=False, source="exchange"
             yield _catalog_row(row)
 
 
-def fetch_catalog_result(cells, *, client, historical_database=False, source="exchange"):
+def fetch_catalog_result(
+    cells, *, client, historical_database=False, source="exchange", enumerations=None
+):
     """Return rows, covered-empty cells and, for the exchange source, per-cell completeness."""
     cells = validate_catalog_cells(cells, source=source)
     rows = []
@@ -306,6 +326,7 @@ def fetch_catalog_result(cells, *, client, historical_database=False, source="ex
         historical_database=historical_database,
         source=source,
         completeness=completeness,
+        enumerations=enumerations,
     ):
         if row is None:
             empty.add(cell)

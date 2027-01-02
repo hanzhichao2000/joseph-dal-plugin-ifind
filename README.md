@@ -455,8 +455,14 @@ execution-terms rows are described under "V2 futures schemas".
   observed clock or the historical effective-day pre-open convention. Rows are compatible
   with DAL `ExecutionCostInputs`.
 - `future-bar-minute`: rows carry bar-end `bar_timestamp`, `instrument` (canonical
-  physical symbol such as `CFFEX.IF2612`), explicit `interval` (1 or 5, as requested) and OHLCV. In `historical_database` mode
-  one-minute rows keep the same bar-end clock convention as five-minute rows. A canonical
+  physical symbol such as `CFFEX.IF2612`), explicit `interval` (1 or 5, as requested) and OHLCV.
+  One local UTC observation (`observed_at`) is recorded per response, including
+  batched contracts and dates. Default `known_at` and `timestamp` use the later
+  of that observation and the bar end. A 09:35 bar observed at 09:38 is unavailable
+  at 09:36. Only explicit `historical_database=true` uses the bar end for replay,
+  marked `historical-viewpoint-bar-end-not-real-time-arrival`, with the actual
+  observation retained. The adapter rejects missing observations and research
+  samples supplied to an observed request. A canonical
   CFFEX product cell (`CFFEX.IF`) fetches its DAL-bound contracts (interval 1 or 5) and emits rows
   with canonical `subject` and `product` (`CFFEX.IF`) and `cell_key` mapping to the
   canonical minute product cell. A canonical physical cell (`CFFEX.IF2612`) fetches that
@@ -564,10 +570,15 @@ execution costs now require `current_contract_binding()` with a matching entry;
 physical daily and minute cells map directly from their canonical symbol. The
 plan parser and every plan fallback branch are removed.
 
-No-plan source identity is preserved exactly. All three factories keep the identity
-key `contracts_by_day` with JSON `null` (`None`) in their `source_identity` input and
-do not apply a global identity bump. With default settings (and default
-`historical_database=false` / session bounds for bars), the source identities are:
+The following identities describe the retirement release. For new observed
+contract minutes, `observation_clock=minute-response-v1` separates revisions
+that retain the response clock from those with missing observations. The new
+default source is
+`ifind_contract_bars:a2c048656cf0039cf777c41e32e39b7840c735ac6b65420cb43e9ca6f30447c6`.
+Historical minute sources retain their identities. See the V2 section for
+current daily sources. Keep old pins with the matching reader and source.
+
+At retirement, the default no-plan identities were:
 
 - `ifind_contract_day`:
   `ifind_contract_day:0f59d5d53c364f904c6ca667b1021211e6260f78af78318e2cf7fd1931df7944`
@@ -576,12 +587,11 @@ do not apply a global identity bump. With default settings (and default
 - `ifind_execution_costs`:
   `ifind-execution-costs:728f1fa56e3e0bf51d480277c6113493126d71a050f1827bdfddabb6ba43b986`
 
-Existing no-plan cached revisions therefore warm-serve without a cold start, and
-cold/warm/day-expansion behavior is unchanged. Old plan-based source digests included
+Warm reuse requires the same source. Old plan-based source digests included
 the non-null plan and differ from these no-plan digests:
 
 - unpinned `local_first` no-plan demand never merges or reuses an old plan-source
-  revision; it fetches once cold under the unchanged no-plan source and then serves
+  revision; it fetches once cold under the current no-plan source and then serves
   warm from it;
 - old pin files, expected records, receipts and revision payloads are never rewritten
   or repaired by this build;
@@ -693,12 +703,18 @@ providers = discover_batch_providers(
   `vendor_reported` or `estimated` for a present `amount`) with
   `amount_exact=None`. A null vendor `amount` stays `None` without raising,
   remains named in `missing`, and keeps `amount_basis=None`.
-- `ifind_contract_day` folds this `amount_unit` conversion descriptor into its
-  `source_identity` (both default observed-clock mode and
-  `historical_database=true` research-clock mode). Consequently its default
-  `source_identity` is
+- Daily `observed_at` records the later local observation of the quote and
+  basic-data responses, even when both settlement and open interest are null.
+  Missing values get no field clock. In observed mode, `known_at` remains the
+  maximum clock of supplied values. For the 17:00 Shanghai research convention,
+  each supplied field must have been observed at or after 17:00.
+- `ifind_contract_day` includes both `amount_unit` and
+  `observation_clock=quote-and-basic-v1` in its observed and research source
+  identities. The default is now
+  `ifind_contract_day:6d6eef360531eeff20056c3436d2762186e131fef577a72d2a78ddf9b8ae9d2b`.
+  Previous sources include the normalized
   `ifind_contract_day:6d38a411aad28fbb705cf724e9454d49b010b1c658b464e462cb6d51ba14604b`
-  instead of the pre-normalization
+  and the pre-normalization
   `ifind_contract_day:ba090f939bcc9f788f24047a4f3f18a25e58c750dc31622ede69e35e869bef9f`.
   Cached revisions and pins under the old source identity do not satisfy
   `local_first` demand under the new source and are never merged or rewritten;
@@ -833,3 +849,72 @@ CFFEX enumeration uses a separate source. Other factories do not advertise the
 setting and reject it at factory creation. Direct CFFEX enumeration also rejects
 it before sending. A budget binding does not make an older host or plugin capable
 of enforcing a limit; compatibility and enforcement must be checked by the host.
+
+### Controlled CFFEX catalog scopes
+
+`joseph_dal_ifind.futures_v2.prepare_catalog_scopes` provides an opt-in catalog
+rule identity and a pinned product/day evidence manifest. Each scope supplies
+`day`, `product`, a complete `contracts` list, `tick_path`, and `tick_sha256`.
+The returned `manifest_bytes` must be persisted and independently pinned; pass
+both `frozen_manifest` and `frozen_manifest_sha256` on subsequent calls.
+Append accepts unchanged existing scopes and fetches only new scopes. Rebuild
+requires a pinned parent and replaces only explicitly supplied existing scopes.
+Set `trusted_cffex_http`, `historical_enumeration`, and `historical_database`
+at preparation time. `prepared.create_provider(credentials=...)` returns a row
+provider for the permitted scopes. Evidence is revalidated at fetch and the
+actual roster must match the supplied members, including empty scopes.
+
+This is a controlled production interface: callers must verify frozen scopes
+before cache selection. For corrections they must isolate the row cache and
+exclude superseded Lake coverage before building and pinning a new revision.
+The new provider defaults to `cache_default=False`. Enable caching only in an
+explicitly fresh, isolated cache root through the controlled production entry
+point. The plugin cannot enforce those boundaries on arbitrary DAL calls. Existing
+catalog settings and historical pins retain their prior identity and behavior.
+
+Use canonical ISO dates and one of `CFFEX.IF`, `CFFEX.IH`, `CFFEX.IC` or
+`CFFEX.IM`. An empty member list requires explicit covered-empty evidence and
+a completeness clock. The projection version covers product mapping, membership,
+units and completeness. Change that version when those rules change.
+
+Keep the exact manifest bytes together with the selected DAL revision records
+and the Lake snapshot pin. Retain the original evidence files. A move or JSON
+reformat with identical selected members, ticks and instants keeps the original
+pin on append. Request `mode="rebuild"` for a replacement receipt, even at the
+same value, or for changes to a member, lifecycle, multiplier or field clock.
+Submit only the affected product-days. Replace their complete exports in the
+publication input, retain unaffected pinned exports and read by the returned
+new pin. Never use an automatic backfill over the old coverage for a correction.
+A fresh row cache alone leaves that coverage intact. The provider cannot detect
+unreported upstream changes to frozen days.
+
+The scoped catalog identity also binds its production layout: timezone
+`Asia/Shanghai`, units `index-points/CNY-per-point`, transform `identity`,
+and symbol mapping `canonical-cffex-v1`. A parent manifest with a different
+layout is rejected; use a separate source sequence for changed rules.
+
+For a Lake controlled production call, the caller can pass a `prepare(path,
+digest)` callback to `joseph_dal_lake.backfill.produce_catalog`. The callback
+passes the supplied path and digest as `frozen_manifest` and
+`frozen_manifest_sha256` to `prepare_catalog_scopes`, using the declared scopes,
+mode and rules, then returns the registered `prepared.create_provider(...)`
+and `prepared.manifest_bytes`. The caller must supply the exact parent snapshot
+and evidence digest, authorize the exact target leaf, and retain both pins. The
+host checks the layout and owns publication, isolated caches, and rejection of
+partial revision replacements. The callback does not discover corrections or
+establish the authority of the supplied roster and tick evidence.
+
+Scoped tick records accept exactly `day`, `symbol`, `tick_size` and `known_at`.
+Unit or mapping overrides inside a record are rejected. The rule identity binds
+the catalog schema, market, exchange and completeness convention. This optional
+integration requires a Lake build exposing the controlled production function.
+
+The scoped producer records the enumeration source, document digest, archive
+digest when applicable, observation and source modification times with each
+nonempty row. It retains the source completeness time and publishes completeness
+no earlier than the latest dependent row under the selected clock convention.
+For an empty scope also supply `enumeration_sha256` pinned independently to the
+archive digest, or to the document digest for direct quotes. The acquired sample
+must attest the empty set and match that digest. The original enumeration and
+tick files remain the caller's archival responsibility. Use product-day tick
+files to bound the bytes checked during preparation and each isolated fetch.
