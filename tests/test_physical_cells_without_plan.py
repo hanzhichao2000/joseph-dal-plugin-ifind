@@ -34,7 +34,7 @@ RETIRED_MESSAGE = (
 )
 BASELINE_NO_PLAN_SOURCES = {
     "ifind_contract_bars": (
-        "ifind_contract_bars:3a52fc43ba6e4c7062f71e094a3853ff829cb9106addf9baa20283fb5878dc2b"
+        "ifind_contract_bars:a2c048656cf0039cf777c41e32e39b7840c735ac6b65420cb43e9ca6f30447c6"
     ),
     "ifind_execution_costs": (
         "ifind-execution-costs:728f1fa56e3e0bf51d480277c6113493126d71a050f1827bdfddabb6ba43b986"

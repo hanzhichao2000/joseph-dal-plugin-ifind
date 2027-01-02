@@ -277,6 +277,8 @@ def _create_contract_bars(
         "product_identity_version": PRODUCT_IDENTITY_VERSION,
         "cell_source_version": DIRECT_PHYSICAL_IDENTITY_VERSION,
     }
+    if not historical_database:
+        identity["observation_clock"] = "minute-response-v1"
     source = _digest_identity("ifind_contract_bars", identity)
     resolve_token, auth_source = _lazy_credentials(credentials)
 

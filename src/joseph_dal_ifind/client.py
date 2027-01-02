@@ -991,7 +991,7 @@ class IfindClient:
                 "functionpara": params,
             },
         )
-        observed = datetime.now(UTC) if historical_database else None
+        observed = datetime.now(UTC) if historical_database or not index else None
         samples = {}
         try:
             tables = response["tables"]
@@ -1102,7 +1102,7 @@ class IfindClient:
                     if historical_database
                     else None
                 ),
-                observed_at=datetime.now(UTC) if historical_database else None,
+                observed_at=datetime.now(UTC),
             )
         except (KeyError, TypeError, ValueError):
             pass

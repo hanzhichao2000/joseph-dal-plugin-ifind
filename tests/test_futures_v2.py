@@ -3,8 +3,15 @@ import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from joseph_dal import CoverageCell, discover_batch_providers, schemas, select_preflight
+from joseph_dal import (
+    CoverageCell,
+    MemoryPreflight,
+    discover_batch_providers,
+    schemas,
+    select_preflight,
+)
 from joseph_dal.contract_binding import ContractBinding, contract_binding_scope
+from joseph_dal.row_provider import RowFetchResult
 from joseph_dal.schemas import default_registry
 from test_client_economics import (
     DAY,
@@ -16,6 +23,7 @@ from test_client_economics import (
 )
 from test_physical_cells_without_plan import RecordingVendor
 
+from joseph_dal_ifind import futures_v2
 from joseph_dal_ifind.client import MARGIN_RATE_FIELDS, IfindClient
 
 pytestmark = pytest.mark.skipif(not hasattr(schemas, "EXECUTION_TERMS"), reason="requires v2 DAL")
@@ -255,8 +263,41 @@ def test_catalog_pinned_tick(tmp_path, monkeypatch, vendor):
         {cell}, [CAT], {CAT: reg}, work_dir=tmp_path / "work", cache_dir=tmp_path / "cache"
     )[1]
     assert prepared.manifest["status"] == "success"
+    # The scoped producer must not reinterpret a legacy file-pinned revision.
+    from joseph_dal.row_registration import register_row_provider
+
+    scope = {
+        "day": DAY.isoformat(),
+        "product": cell.symbol,
+        "contracts": [A, B],
+        "tick_path": str(path),
+        "tick_sha256": pin,
+    }
+    scoped = futures_v2.prepare_catalog_scopes(scopes=[scope])
+    monkeypatch.setattr(futures_v2, "_lazy_credentials", lambda _: (lambda: "test", dict))
+    spec = scoped.create_provider(credentials=None)
+    assert spec.source != reg.provider.row_spec.source
+    assert spec.cache_default is False
+    fresh = register_row_provider(spec, registry=default_registry())
+    vendor.calls.clear()
+    memory = select_preflight(
+        {cell}, [CAT], {CAT: fresh}, work_dir=tmp_path / "memory", persist_manifest=False
+    )[1]
+    assert vendor.calls and isinstance(memory, MemoryPreflight)
     vendor.calls.clear()
     path.write_text("[]")
+    replay = select_preflight(
+        {cell},
+        [CAT],
+        {CAT: reg},
+        work_dir=tmp_path / "replay",
+        read_policy="strict_local",
+        manifest=prepared.manifest,
+    )[1]
+    assert replay.manifest["status"] == "success"
+    assert [r.revision.record for r in replay.revisions] == [
+        r.revision.record for r in prepared.revisions
+    ]
     with pytest.raises(ValueError, match="digest"):
         reg.provider.row_spec.fetch({cell})
     assert not vendor.calls
@@ -461,6 +502,66 @@ def test_research_fields_preserve_observed_times(tmp_path, vendor, name, hour):
         contract_binding=BIND,
     )[1]
     assert prepared.manifest["status"] == "success"
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_daily_missing_basic_values_keep_response_clock(monkeypatch, research):
+    from joseph_dal_ifind import futures_v2
+
+    vendor = RecordingVendor()
+    quote = datetime.combine(DAY, datetime.min.time(), UTC) + timedelta(hours=10)
+    basic = quote + timedelta(minutes=5)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return basic if len(vendor.calls) == 2 else quote
+
+    def query(self, endpoint, payload):
+        response = vendor.query(endpoint, payload)
+        if endpoint == "basic_data_service":
+            response["tables"][0]["table"] = {
+                "ths_open_interest_future": [None],
+                "ths_settle_adj_future": [None],
+            }
+        return response
+
+    monkeypatch.setattr(IfindClient, "_query", query)
+    monkeypatch.setattr(futures_v2, "datetime", Clock)
+    spec = discover(BAR, historical_database=research).provider.row_spec
+    (row,) = spec.fetch({CoverageCell("future-bar", DAY, A)}).rows
+    assert len(vendor.calls) == 2
+    assert row["observed_at"] == basic.isoformat()
+    assert row["known_at"] == (futures_v2.post_eod_clock(DAY) if research else quote)
+    assert row["field_known_at"]["close"] == row["known_at"]
+    if research:
+        assert row["source_field_known_at"]["close"] == quote.isoformat()
+    for key in ("open_interest", "settle"):
+        assert key in row["missing"] and key not in row["field_known_at"]
+
+
+def test_research_daily_rejects_early_field_despite_late_row_observation():
+    from joseph_dal_ifind import futures_v2 as mod
+
+    day = date(2026, 12, 10)
+    cutoff = mod.post_eod_clock(day)
+    row = {
+        "day": day,
+        "observed_at": (cutoff + timedelta(hours=1)).isoformat(),
+        "field_known_at": {
+            "close": cutoff - timedelta(minutes=1),
+            "settle": cutoff + timedelta(hours=1),
+        },
+    }
+    with pytest.raises(ValueError, match="field observation precedes"):
+        mod._research_row(row, "future-bar")
+    row["field_known_at"]["close"] = cutoff + timedelta(minutes=1)
+    projected = mod._research_row(row, "future-bar")
+    assert projected["known_at"] == cutoff
+    assert projected["observed_at"] == row["observed_at"]
+    assert (
+        projected["source_field_known_at"]["close"] == (cutoff + timedelta(minutes=1)).isoformat()
+    )
 
 
 def test_research_rejects_relabel_and_early_data():
@@ -1001,3 +1102,332 @@ def test_terms_mapping_versions_both_clock_modes():
         actual = discover(TERMS, historical_database=research).provider.row_spec.source_identity
         assert actual != _digest_identity(TERMS, identity)
         assert actual == _digest_identity(TERMS, {**identity, "mapping_version": "paired-fees-v2"})
+
+
+SCOPE_DAY = "2024-05-20"
+SCOPE_PRODUCT = "CFFEX.IF"
+SCOPE_SYMBOL = "CFFEX.IF2406"
+
+
+def _scope_ticks(tmp_path, *, value=0.2, name="ticks.json", pretty=False):
+    path = tmp_path / name
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "day": SCOPE_DAY,
+                    "symbol": SCOPE_SYMBOL,
+                    "tick_size": value,
+                    "known_at": "2024-05-01T00:00:00+00:00",
+                }
+            ],
+            indent=2 if pretty else None,
+        )
+    )
+    return {
+        "day": SCOPE_DAY,
+        "product": SCOPE_PRODUCT,
+        "contracts": [SCOPE_SYMBOL],
+        "tick_path": str(path),
+        "tick_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _scope_parent(tmp_path, prepared):
+    path = tmp_path / "manifest.json"
+    path.write_bytes(prepared.manifest_bytes)
+    return {
+        "frozen_manifest": path,
+        "frozen_manifest_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def test_append_preserves_old_pin_and_rejects_change(tmp_path):
+    first = _scope_ticks(tmp_path)
+    original = futures_v2.prepare_catalog_scopes(scopes=[first])
+    previous = _scope_parent(tmp_path, original)
+    reformatted = _scope_ticks(tmp_path, name="other.json", pretty=True)
+    result = futures_v2.prepare_catalog_scopes(scopes=[reformatted], **previous)
+    assert result.manifest_bytes == original.manifest_bytes
+    provider = result.create_provider(credentials=None)
+    assert provider.cache_default is False
+    with pytest.raises(ValueError, match="authorized"):
+        provider.fetch(
+            {CoverageCell("future-contract-catalog", date.fromisoformat(SCOPE_DAY), SCOPE_PRODUCT)}
+        )
+    with pytest.raises(ValueError, match="changed"):
+        futures_v2.prepare_catalog_scopes(scopes=[_scope_ticks(tmp_path, value=0.3)], **previous)
+    with pytest.raises(ValueError, match="digest"):
+        futures_v2.prepare_catalog_scopes(
+            scopes=[], frozen_manifest=previous["frozen_manifest"], frozen_manifest_sha256="0" * 64
+        )
+    with pytest.raises(ValueError, match="rule"):
+        futures_v2.prepare_catalog_scopes(scopes=[], trusted_cffex_http=True, **previous)
+
+
+def test_rebuild_requires_parent_and_existing_scope(tmp_path):
+    first = _scope_ticks(tmp_path)
+    with pytest.raises(ValueError, match="parent"):
+        futures_v2.prepare_catalog_scopes(scopes=[first], mode="rebuild")
+    previous = _scope_parent(tmp_path, futures_v2.prepare_catalog_scopes(scopes=[first]))
+    revised = _scope_ticks(tmp_path, value=0.3)
+    rebuilt = futures_v2.prepare_catalog_scopes(scopes=[revised], mode="rebuild", **previous)
+    assert json.loads(rebuilt.manifest_bytes)["scopes"][0]["members"][0]["tick_size"] == 0.3
+    new = dict(revised, day="2024-05-21", contracts=[])
+    with pytest.raises(ValueError, match="cannot add"):
+        futures_v2.prepare_catalog_scopes(scopes=[new], mode="rebuild", **previous)
+
+
+def test_fetch_checks_members_and_revalidates_file(tmp_path, monkeypatch):
+    source = _scope_ticks(tmp_path)
+    prepared = futures_v2.prepare_catalog_scopes(scopes=[source])
+    monkeypatch.setattr(futures_v2, "_lazy_credentials", lambda _: (lambda: "test", dict))
+    provider = prepared.create_provider(credentials=None)
+    cell = CoverageCell("future-contract-catalog", date.fromisoformat(SCOPE_DAY), SCOPE_PRODUCT)
+    monkeypatch.setattr(futures_v2, "IfindClient", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        futures_v2,
+        "_catalog",
+        lambda *args: RowFetchResult(
+            [{"day": cell.day, "product": SCOPE_PRODUCT, "symbol": SCOPE_SYMBOL}],
+            completeness={cell: datetime.now(UTC)},
+        ),
+    )
+    assert next(iter(provider.fetch({cell}).rows))["symbol"] == SCOPE_SYMBOL
+    monkeypatch.setattr(
+        futures_v2,
+        "_catalog",
+        lambda *args: RowFetchResult(
+            [], covered_empty=frozenset({cell}), completeness={cell: datetime.now(UTC)}
+        ),
+    )
+    with pytest.raises(ValueError, match="members"):
+        provider.fetch({cell})
+    (tmp_path / "ticks.json").write_text("[]")
+    with pytest.raises(ValueError, match="digest"):
+        provider.fetch({cell})
+
+
+def test_multiple_files_cannot_override_other_scope(tmp_path, monkeypatch):
+    first = _scope_ticks(tmp_path)
+    other_day = "2024-05-21"
+    path = tmp_path / "overlap.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "day": SCOPE_DAY,
+                    "symbol": SCOPE_SYMBOL,
+                    "tick_size": 99,
+                    "known_at": "2024-05-01T00:00:00+00:00",
+                },
+                {
+                    "day": other_day,
+                    "symbol": SCOPE_SYMBOL,
+                    "tick_size": 0.4,
+                    "known_at": "2024-05-01T00:00:00+00:00",
+                },
+            ]
+        )
+    )
+    second = {
+        "day": other_day,
+        "product": SCOPE_PRODUCT,
+        "contracts": [SCOPE_SYMBOL],
+        "tick_path": str(path),
+        "tick_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    prepared = futures_v2.prepare_catalog_scopes(scopes=[first, second])
+    monkeypatch.setattr(futures_v2, "_lazy_credentials", lambda _: (lambda: "test", dict))
+    monkeypatch.setattr(futures_v2, "IfindClient", lambda *args, **kwargs: None)
+    cells = {
+        CoverageCell("future-contract-catalog", date.fromisoformat(day), SCOPE_PRODUCT)
+        for day in (SCOPE_DAY, other_day)
+    }
+
+    def catalog(client, cells, ticks, pins, historical):
+        assert ticks[date.fromisoformat(SCOPE_DAY), "IF2406.CFE"][0] == 0.2
+        assert ticks[date.fromisoformat(other_day), "IF2406.CFE"][0] == 0.4
+        assert (
+            pins[date.fromisoformat(SCOPE_DAY), SCOPE_PRODUCT]["tick_sha256"]
+            == first["tick_sha256"]
+        )
+        assert (
+            pins[date.fromisoformat(other_day), SCOPE_PRODUCT]["tick_sha256"]
+            == second["tick_sha256"]
+        )
+        now = datetime.now(UTC)
+        return RowFetchResult(
+            [
+                {
+                    "day": c.day,
+                    "product": c.symbol,
+                    "symbol": SCOPE_SYMBOL,
+                }
+                for c in cells
+            ],
+            completeness={c: now for c in cells},
+        )
+
+    monkeypatch.setattr(futures_v2, "_catalog", catalog)
+    assert len(prepared.create_provider(credentials=None).fetch(cells).rows) == 2
+
+
+def test_scope_clock_and_members_cannot_change_during_append(tmp_path):
+    first = _scope_ticks(tmp_path)
+    original = futures_v2.prepare_catalog_scopes(scopes=[first])
+    previous = _scope_parent(tmp_path, original)
+    path = tmp_path / "ticks.json"
+    path.write_text(path.read_text().replace("00:00:00", "01:00:00"))
+    updated = dict(first, tick_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    for changed in (updated, dict(updated, contracts=[])):
+        with pytest.raises(ValueError, match="changed"):
+            futures_v2.prepare_catalog_scopes(scopes=[changed], **previous)
+    rebuilt = futures_v2.prepare_catalog_scopes(scopes=[updated], mode="rebuild", **previous)
+    assert rebuilt.manifest_bytes != original.manifest_bytes
+    assert (
+        rebuilt.create_provider(credentials=None).source
+        == original.create_provider(credentials=None).source
+    )
+    with pytest.raises(ValueError, match="canonical"):
+        futures_v2.prepare_catalog_scopes(scopes=[dict(updated, day="20240520")], **previous)
+
+
+def test_catalog_scope_identity_binds_production_layout(tmp_path):
+    prepared = futures_v2.prepare_catalog_scopes(scopes=[_scope_ticks(tmp_path)])
+    assert json.loads(prepared.manifest_bytes)["rules"]["layout"] == {
+        "timezone": "Asia/Shanghai",
+        "units": "index-points/CNY-per-point",
+        "transform": "identity",
+        "symbol_mapping": "canonical-cffex-v1",
+    }
+    from joseph_dal_ifind.providers import _digest_identity
+
+    rules = json.loads(prepared.manifest_bytes)["rules"]
+    spec = prepared.create_provider(credentials={})
+    assert spec.source_identity == _digest_identity(
+        "ifind_contract_catalog", {"catalog_scopes": 1, **rules}
+    )
+
+
+def test_catalog_parent_rejects_changed_production_layout(tmp_path):
+    prepared = futures_v2.prepare_catalog_scopes(scopes=[_scope_ticks(tmp_path)])
+    parent = json.loads(prepared.manifest_bytes)
+    parent["rules"]["layout"]["units"] = "other-units"
+    raw = futures_v2._encode(parent)
+    path = tmp_path / "changed-parent.json"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="parent manifest rule mismatch"):
+        futures_v2.prepare_catalog_scopes(
+            scopes=[], frozen_manifest=path, frozen_manifest_sha256=hashlib.sha256(raw).hexdigest()
+        )
+
+
+def test_catalog_rejects_contract_from_another_product(tmp_path):
+    scope = _scope_ticks(tmp_path)
+    scope["product"] = "CFFEX.IH"
+    with pytest.raises(ValueError, match="contract does not belong to scope"):
+        futures_v2.prepare_catalog_scopes(scopes=[scope])
+
+
+@pytest.mark.parametrize("field", ["units", "symbol_mapping"])
+def test_scoped_ticks_reject_undeclared_semantics(tmp_path, field):
+    source = _scope_ticks(tmp_path)
+    path = tmp_path / "ticks.json"
+    tick = json.loads(path.read_bytes())[0]
+    tick[field] = "conflict"
+    path.write_text(json.dumps([tick]))
+    source["tick_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="tick fields"):
+        futures_v2.prepare_catalog_scopes(scopes=[source])
+
+
+def test_controlled_ordinary_catalog_binds_enumeration_and_latest_clock(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cell = CoverageCell("future-contract-catalog", DAY, "CFFEX.IF")
+    listing = datetime(2026, 12, 14, tzinfo=UTC)
+    multiplier = listing + timedelta(days=1)
+    source = enumeration()
+    raw = futures_v2._encode(
+        [
+            {
+                "day": DAY.isoformat(),
+                "symbol": symbol,
+                "tick_size": 0.2,
+                "known_at": listing.isoformat(),
+            }
+            for symbol in (A, B)
+        ]
+    )
+    path = tmp_path / "tick.json"
+    path.write_bytes(raw)
+    entry = {
+        "day": DAY.isoformat(),
+        "product": cell.symbol,
+        "contracts": [A, B],
+        "tick_path": str(path),
+        "tick_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    monkeypatch.setattr(futures_v2, "_lazy_credentials", lambda _: (lambda: "test", dict))
+    monkeypatch.setattr(IfindClient, "_fetch_exchange_enumeration", lambda *a: source)
+    monkeypatch.setattr(IfindClient, "_query_catalog_lifecycle", lambda *a: catalog_response())
+
+    def basic(client, day, codes, fields):
+        return {code: {"ths_contract_multiplier": [300]} for code in codes}, multiplier
+
+    monkeypatch.setattr(futures_v2, "_basic", basic)
+    original = IfindClient.fetch_catalog
+
+    def fetch(client, day, product, **kwargs):
+        sample = original(client, day, product, **kwargs)
+        return SimpleNamespace(
+            rows=tuple(
+                row.model_copy(
+                    update={
+                        "known_at": listing,
+                        "field_known_at": dict.fromkeys(row.field_known_at, listing),
+                    }
+                )
+                for row in sample.rows
+            ),
+            completeness=(SimpleNamespace(day=day, product=product, known_at=listing),),
+            enumerations=sample.enumerations,
+        )
+
+    monkeypatch.setattr(IfindClient, "fetch_catalog", fetch)
+    prepared = futures_v2.prepare_catalog_scopes(scopes=[entry], trusted_cffex_http=True)
+    result = prepared.create_provider(credentials=None).fetch({cell})
+    assert result.completeness[cell] == multiplier
+    for row in result.rows:
+        assert row["source_completeness_at"] == listing.isoformat()
+        assert row["provenance"]["enumeration"]["sha256"] == source.content_digest
+        assert row["provenance"]["enumeration"]["observed_at"] == source.observed_at.isoformat()
+
+
+def test_scoped_empty_requires_independent_enumeration_pin(tmp_path, monkeypatch):
+    entry = dict(_scope_ticks(tmp_path), contracts=[])
+    with pytest.raises(ValueError, match="pinned enumeration"):
+        futures_v2.prepare_catalog_scopes(scopes=[entry])
+    cell = CoverageCell("future-contract-catalog", date.fromisoformat(SCOPE_DAY), SCOPE_PRODUCT)
+    stamp = datetime(2025, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(futures_v2, "_lazy_credentials", lambda _: (lambda: "test", dict))
+    monkeypatch.setattr(futures_v2, "IfindClient", lambda *a, **kw: None)
+
+    def empty(cells, *, client, enumerations):
+        enumerations[cell] = {"archive_sha256": None, "sha256": "a" * 64}
+        return RowFetchResult([], frozenset(cells), completeness={cell: stamp})
+
+    monkeypatch.setattr(futures_v2, "fetch_catalog_result", empty)
+
+    def fetch(digest):
+        prepared = futures_v2.prepare_catalog_scopes(
+            scopes=[dict(entry, enumeration_sha256=digest)]
+        )
+        return prepared.create_provider(credentials=None).fetch({cell})
+
+    with pytest.raises(ValueError, match="matching enumeration"):
+        fetch("b" * 64)
+    result = fetch("a" * 64)
+    assert result.covered_empty == {cell}
+    assert result.completeness == {cell: stamp}

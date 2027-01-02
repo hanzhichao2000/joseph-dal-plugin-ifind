@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from joseph_dal import CoverageCell
 from joseph_dal.contract_binding import current_contract_binding
 from joseph_dal.row_provider import RowFetchResult, RowProviderFactory, RowProviderSpec
 from joseph_dal.schemas import default_registry
@@ -43,6 +44,7 @@ from .providers import (
     COMMODITY_V2_MESSAGE,
     _day_only_key,
     _digest_identity,
+    _encode,
     _lazy_credentials,
     _require_cffex_production,
 )
@@ -96,7 +98,7 @@ def _basic(client, day, codes, fields):
     return _basic_tables(response, codes, day.isoformat()), datetime.now(UTC)
 
 
-def _stamp(day, code, values, clocks, provenance, *, bound_symbol=None):
+def _stamp(day, code, values, clocks, provenance, *, observed_at, bound_symbol=None):
     known = max(clocks.values())
     return {
         **values,
@@ -105,7 +107,7 @@ def _stamp(day, code, values, clocks, provenance, *, bound_symbol=None):
         "known_at": known,
         "timestamp": known,
         "field_known_at": clocks,
-        "observed_at": known.isoformat(),
+        "observed_at": observed_at.isoformat(),
         "provenance": provenance,
         "missing": [key for key, value in values.items() if value is None],
     }
@@ -154,7 +156,7 @@ def _bars(client, day, codes):
                 provenance[name] = {"endpoint": BASIC_ENDPOINT, "source_field": field, "unit": unit}
         if values["open_interest"] is not None and values["open_interest"] < 0:
             raise ValueError("negative open interest")
-        row = _stamp(day, code, values, clocks, provenance)
+        row = _stamp(day, code, values, clocks, provenance, observed_at=max(observed, stamp))
         row.update(
             product=canonical_contract_product(code, reference_date=day),
             amount_basis="vendor_reported" if values["amount"] is not None else None,
@@ -228,6 +230,7 @@ def _terms(client, day, codes):
                 values,
                 {k: stamp for k, v in values.items() if v is not None},
                 provenance,
+                observed_at=stamp,
                 bound_symbol=symbols[code],
             ),
         )
@@ -277,12 +280,14 @@ def _plan(cap, cells):
     return plan
 
 
-def _ticks(path, pin):
+def _ticks(path, pin, *, scoped=False):
     raw = Path(path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError("tick_size evidence digest mismatch")
     result = {}
     for item in json.loads(raw):
+        if scoped and set(item) != {"day", "symbol", "tick_size", "known_at"}:
+            raise ValueError("unexpected scoped tick fields")
         code = vendor_contract_from_canonical(item["symbol"])
         _require_cffex_production(code)
         key = (date.fromisoformat(item["day"]), code)
@@ -310,6 +315,8 @@ def _research_row(row, cap):
     if datetime.fromisoformat(row["observed_at"]) < assumption:
         raise ValueError("observation precedes the assumed research cutoff")
     original = row["field_known_at"]
+    if cap == _BAR and any(value < assumption for value in original.values()):
+        raise ValueError("field observation precedes the assumed research cutoff")
     clocks = {key: value if key == "tick_size" else assumption for key, value in original.items()}
     known = max(clocks.values())
     return {
@@ -324,7 +331,18 @@ def _research_row(row, cap):
 
 
 def _catalog(client, cells, ticks, pin, historical_database):
-    result = fetch_catalog_result(cells, client=client)
+    scoped = isinstance(pin, dict)
+    enumerations = {}
+    options = {"enumerations": enumerations} if scoped else {}
+    result = fetch_catalog_result(cells, client=client, **options)
+    if scoped:
+        if enumerations.keys() != cells:
+            raise ValueError("missing catalog enumeration evidence")
+        for cell in result.covered_empty:
+            receipt = enumerations[cell]
+            expected = pin[cell.day, cell.symbol].get("enumeration_sha256")
+            if expected != (receipt["archive_sha256"] or receipt["sha256"]):
+                raise ValueError("empty catalog requires a matching enumeration digest")
     groups = defaultdict(dict)
     for row in result.rows:
         code = vendor_contract_from_canonical(row["symbol"])
@@ -341,19 +359,20 @@ def _catalog(client, cells, ticks, pin, historical_database):
             if multiplier <= 0:
                 raise ValueError(f"invalid multiplier for {code}")
             tick, known = ticks[day, code]
+            row_pin = pin[day, row["product"]]["tick_sha256"] if scoped else pin
             clocks = {**row["field_known_at"], "multiplier": stamp, "tick_size": known}
             rows.append(
                 {
                     **row,
                     "multiplier": multiplier,
                     "tick_size": tick,
-                    "tick_sha256": pin,
+                    "tick_sha256": row_pin,
                     "field_known_at": clocks,
                     "known_at": max(clocks.values()),
                     "timestamp": max(clocks.values()),
                     "observed_at": stamp.isoformat(),
                     "provenance": {
-                        "tick_size": {"sha256": pin},
+                        "tick_size": {"sha256": row_pin},
                         "multiplier": {"source_field": field, "unit": unit},
                     },
                 }
@@ -362,15 +381,18 @@ def _catalog(client, cells, ticks, pin, historical_database):
     if historical_database:
         # Keep archive validation on its original clock. Only the resulting
         # research view assumes that the roster was available before trading.
-        by_key = {(cell.day, cell.symbol): cell for cell in completeness}
         # Empty scopes have no row on which to preserve the source clock.
         completeness = {
             cell: clock if cell in result.covered_empty else preopen_availability(cell.day)
             for cell, clock in completeness.items()
         }
         rows = [_research_row(row, _CAT) for row in rows]
+    if scoped or historical_database:
+        completeness = dict(completeness)
         for row in rows:
-            cell = by_key[row["day"], row["product"]]
+            cell = CoverageCell(_CAT, row["day"], row["product"])
+            if scoped:
+                row["provenance"]["enumeration"] = enumerations[cell]
             row["source_completeness_at"] = result.completeness[cell].isoformat()
             completeness[cell] = max(completeness[cell], row["known_at"])
     return RowFetchResult(rows, result.covered_empty, completeness=completeness)
@@ -409,6 +431,7 @@ def _factory(name, cap):
             identity["mapping_version"] = _FEE_MAPPING_VERSION
         if cap == _BAR:
             identity["amount_unit"] = _AMOUNT_CNY
+            identity["observation_clock"] = "quote-and-basic-v1"
         if historical_database:
             identity["availability_convention"] = _RESEARCH_CLOCKS[cap]
         if historical_enumeration:
@@ -482,6 +505,248 @@ def _factory(name, cap):
         )
 
     return RowProviderFactory(name, cap, create, credential_declaration=AUTH)
+
+
+_INDEX_PRODUCTS = frozenset({"CFFEX.IF", "CFFEX.IH", "CFFEX.IC", "CFFEX.IM"})
+
+
+def _scope_key(scope):
+    day = date.fromisoformat(scope["day"])
+    product = scope["product"]
+    validate_catalog_cells([CoverageCell(_CAT, day, product)])
+    if day.isoformat() != scope["day"] or product not in _INDEX_PRODUCTS:
+        raise ValueError("expected a canonical ISO day and a CFFEX index product")
+    validate_closed_trade_date(day)
+    return scope["day"], product
+
+
+def _scope_evidence(scope):
+    fields = {"day", "product", "tick_path", "tick_sha256", "contracts"}
+    if scope.get("contracts") == [] and "enumeration_sha256" in scope:
+        fields.add("enumeration_sha256")
+    if set(scope) != fields:
+        raise ValueError("expected exact catalog scope fields")
+    key, product = _scope_key(scope)
+    day = date.fromisoformat(key)
+    contracts = scope["contracts"]
+    if not isinstance(contracts, list) or len(set(contracts)) != len(contracts):
+        raise ValueError("contracts must be a unique list")
+    ticks = _ticks(scope["tick_path"], scope["tick_sha256"], scoped=True)
+    selected = []
+    scoped_ticks = {}
+    for symbol in sorted(contracts):
+        code = vendor_contract_from_canonical(symbol)
+        if canonical_contract_product(code, reference_date=day) != product:
+            raise ValueError("contract does not belong to scope")
+        if (day, code) not in ticks:
+            raise ValueError("missing scoped tick evidence")
+        value, known = ticks[day, code]
+        scoped_ticks[day, code] = (value, known)
+        selected.append(
+            {"symbol": symbol, "tick_size": value, "known_at": known.astimezone(UTC).isoformat()}
+        )
+    result = {
+        "day": day.isoformat(),
+        "product": product,
+        "members": selected,
+        "tick_sha256": scope["tick_sha256"],
+    }
+    if "enumeration_sha256" in scope:
+        digest = scope["enumeration_sha256"]
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+        ):
+            raise ValueError("invalid empty catalog enumeration digest")
+        result["enumeration_sha256"] = digest
+    return result, scoped_ticks
+
+
+class PreparedCatalogScopes:
+    """Caller-pinned evidence for one controlled production step."""
+
+    def __init__(self, manifest, inputs):
+        self._manifest_bytes = _encode(manifest)
+        self._inputs = dict(inputs)
+
+    @property
+    def manifest_bytes(self):
+        return self._manifest_bytes
+
+    def create_provider(self, *, credentials):
+        manifest = json.loads(self.manifest_bytes)
+        rules = manifest["rules"]
+        token, auth_source = _lazy_credentials(credentials)
+        schema = default_registry().for_capability(_CAT)
+        scopes = {(item["day"], item["product"]): item for item in manifest["scopes"]}
+
+        def fetch(cells):
+            cells = frozenset(cells)
+            validate_catalog_cells(cells)
+            if any(cell.interval is not None for cell in cells):
+                raise ValueError("catalog scopes require product-day cells")
+            keys = {(cell.day.isoformat(), cell.symbol) for cell in cells}
+            if not keys <= self._inputs.keys():
+                raise ValueError("scope not authorized for this fetch")
+            ticks, pins = {}, {}
+            for key in keys:
+                evidence, scoped_ticks = _scope_evidence(self._inputs[key])
+                if evidence != scopes[key]:
+                    raise ValueError("scope evidence changed after preparation")
+                day = date.fromisoformat(key[0])
+                ticks.update(scoped_ticks)
+                pins[day, key[1]] = evidence
+            if not cells:
+                return RowFetchResult(())
+            result = _catalog(
+                IfindClient(
+                    token(),
+                    trusted_cffex_http=rules["trusted_cffex_http"],
+                    historical_enumeration=rules["historical_enumeration"],
+                    reuse_history_archive=rules["historical_enumeration"],
+                ),
+                cells,
+                ticks,
+                pins,
+                rules["historical_database"],
+            )
+            actual = {key: set() for key in keys}
+            if set(result.completeness) != cells or not set(result.covered_empty) <= cells:
+                raise ValueError("catalog completeness missing for scope")
+            if any(
+                not isinstance(clock, datetime) or clock.utcoffset() is None
+                for clock in result.completeness.values()
+            ):
+                raise ValueError("catalog completeness requires aware clocks")
+            for row in result.rows:
+                key = row["day"].isoformat(), row["product"]
+                if key not in actual or row["symbol"] in actual[key]:
+                    raise ValueError("unexpected or duplicate catalog member")
+                actual[key].add(row["symbol"])
+            for cell in cells:
+                key = cell.day.isoformat(), cell.symbol
+                if (cell in result.covered_empty) != (not actual[key]):
+                    raise ValueError("empty catalog scope lacks completeness evidence")
+                if actual[key] != {item["symbol"] for item in scopes[key]["members"]}:
+                    raise ValueError("catalog members differ from frozen scope")
+            return result
+
+        return RowProviderSpec(
+            provider_id="ifind_contract_catalog",
+            capability_id=_CAT,
+            fields=schema.fields,
+            pit_fields=schema.pit_fields,
+            fetch=fetch,
+            cell_key=_cell_key(_CAT),
+            auth_source=auth_source,
+            cache_default=False,
+            source_identity=_digest_identity(
+                "ifind_contract_catalog", {"catalog_scopes": 1, **rules}
+            ),
+        )
+
+
+def prepare_catalog_scopes(
+    *,
+    scopes,
+    frozen_manifest=None,
+    frozen_manifest_sha256=None,
+    mode="append",
+    trusted_cffex_http=False,
+    historical_enumeration=False,
+    historical_database=False,
+):
+    """Freeze product-day members and tick clocks before any DAL cache selection.
+
+    An unchanged overlap keeps the original file pin. Use rebuild to require a
+    different receipt even if its projected members and tick clocks are equal.
+    """
+    if mode not in ("append", "rebuild"):
+        raise ValueError("unsupported scope mode")
+    if any(
+        type(v) is not bool
+        for v in (trusted_cffex_http, historical_enumeration, historical_database)
+    ):
+        raise ValueError("catalog rules must be booleans")
+    if (historical_enumeration or historical_database) and not trusted_cffex_http:
+        raise ValueError("historical catalog requires trusted CFFEX HTTP")
+    if historical_database:
+        historical_enumeration = True
+    rules = {
+        "trusted_cffex_http": trusted_cffex_http,
+        "historical_enumeration": historical_enumeration,
+        "historical_database": historical_database,
+        "capability": _CAT,
+        "schema_version": default_registry().for_capability(_CAT).schema_version,
+        "market": "CN",
+        "exchange": "CFFEX",
+        "completeness_rule": "exact-members-or-attested-empty-v1",
+        "layout": {
+            "timezone": "Asia/Shanghai",
+            "units": "index-points/CNY-per-point",
+            "transform": "identity",
+            "symbol_mapping": "canonical-cffex-v1",
+        },
+        "projection_rule": "cffex-catalog-v1",
+        "clock_rule": _RESEARCH_CLOCKS[_CAT] if historical_database else "observed-v1",
+        "enumeration_rule": "cffex-history-daily-csv-v1"
+        if historical_enumeration
+        else "cffex-quote-v1",
+    }
+    previous = {}
+    if (frozen_manifest is None) != (frozen_manifest_sha256 is None):
+        raise ValueError("parent manifest and sha256 are both required")
+    if frozen_manifest is not None:
+        raw = Path(frozen_manifest).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != frozen_manifest_sha256:
+            raise ValueError("parent manifest digest mismatch")
+        parent = json.loads(raw)
+        if (
+            set(parent) != {"version", "rules", "scopes"}
+            or _encode(parent) != raw
+            or type(parent["version"]) is not int
+            or parent["version"] != 1
+            or _encode(parent["rules"]) != _encode(rules)
+        ):
+            raise ValueError("parent manifest rule mismatch")
+        for item in parent["scopes"]:
+            if (
+                set(item) - {"enumeration_sha256"} != {"day", "product", "members", "tick_sha256"}
+                or not isinstance(item["members"], list)
+                or not isinstance(item["tick_sha256"], str)
+                or len(item["tick_sha256"]) != 64
+                or any(ch not in "0123456789abcdef" for ch in item["tick_sha256"])
+            ):
+                raise ValueError("invalid parent scope evidence")
+            previous[_scope_key(item)] = item
+        if len(previous) != len(parent["scopes"]):
+            raise ValueError("duplicate parent scope")
+    if mode == "rebuild" and frozen_manifest is None:
+        raise ValueError("rebuild requires a pinned parent")
+    result, inputs = dict(previous), {}
+    seen = set()
+    for source in scopes:
+        evidence, _ = _scope_evidence(source)
+        key = evidence["day"], evidence["product"]
+        if key in seen:
+            raise ValueError("duplicate scope")
+        seen.add(key)
+        if mode == "rebuild" and key not in previous:
+            raise ValueError("rebuild cannot add a scope")
+        if mode == "append" and key in previous:
+            old = previous[key]
+            if _encode(old["members"]) != _encode(evidence["members"]) or old.get(
+                "enumeration_sha256"
+            ) != evidence.get("enumeration_sha256"):
+                raise ValueError("existing scope changed; rebuild required")
+            continue
+        if not evidence["members"] and "enumeration_sha256" not in evidence:
+            raise ValueError("empty catalog requires a pinned enumeration digest")
+        result[key] = evidence
+        inputs[key] = {**source, "contracts": list(source["contracts"])}
+    manifest = {"version": 1, "rules": rules, "scopes": [result[key] for key in sorted(result)]}
+    return PreparedCatalogScopes(manifest, inputs)
 
 
 DAL_PROVIDERS = {
